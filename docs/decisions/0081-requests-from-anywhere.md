@@ -1,6 +1,6 @@
 # 0081. Requests from anywhere: lists, not integrations
 
-Status: Proposed, 2026-11-28. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 6).
 
 ## Context

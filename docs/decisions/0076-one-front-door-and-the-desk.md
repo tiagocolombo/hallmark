@@ -1,6 +1,6 @@
 # 0076. One front door and the desk
 
-Status: Proposed, 2026-11-28. Amends 0024, 0029, 0044, 0068, 0070. Part of
+Status: Accepted, 2026-11-28. Amends 0024, 0029, 0044, 0068, 0070. Part of
 the 0.4 plan ([docs/plans/v0.4.md](../plans/v0.4.md), sections 1 and 1a).
 
 ## Context

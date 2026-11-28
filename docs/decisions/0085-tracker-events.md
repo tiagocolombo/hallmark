@@ -1,6 +1,6 @@
 # 0085. Tracker events: rank, labels, assignees, relations, priorities
 
-Status: Proposed, 2026-11-28. Amends 0068. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0068. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 6).
 
 ## Context

@@ -1,6 +1,6 @@
 # 0078. Engines: headless runs on any model
 
-Status: Proposed, 2026-11-28. Supersedes 0006 in part; amends 0013. Part of
+Status: Accepted, 2026-11-28. Supersedes 0006 in part; amends 0013. Part of
 the 0.4 plan ([docs/plans/v0.4.md](../plans/v0.4.md), section 3).
 
 ## Context

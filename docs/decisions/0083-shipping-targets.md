@@ -1,6 +1,6 @@
 # 0083. Shipping targets: local or GitHub
 
-Status: Proposed, 2026-11-28. Amends 0010, 0045, 0048. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0010, 0045, 0048. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 10).
 
 ## Context

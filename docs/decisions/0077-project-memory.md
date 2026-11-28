@@ -1,6 +1,6 @@
 # 0077. Project memory
 
-Status: Proposed, 2026-11-28. Amends 0021, 0027, 0066. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0021, 0027, 0066. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 2).
 
 ## Context

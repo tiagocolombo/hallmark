@@ -1,6 +1,6 @@
 # 0087. Measured quality: the benchmark, evals and receipts
 
-Status: Proposed, 2026-11-28. Amends 0065. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0065. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), *How we know it's the best*).
 
 ## Context

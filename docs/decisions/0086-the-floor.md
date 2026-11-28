@@ -1,6 +1,6 @@
 # 0086. The floor: orchestrators, workers and the Exchange
 
-Status: Proposed, 2026-11-28. Supersedes the proposed 0069; amends 0020,
+Status: Accepted, 2026-11-28. Supersedes the proposed 0069; amends 0020,
 0070. Part of the 0.4 plan ([docs/plans/v0.4.md](../plans/v0.4.md), section
 1b).
 

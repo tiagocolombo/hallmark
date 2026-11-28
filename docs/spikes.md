@@ -550,3 +550,31 @@ product code depends on them.
 
 M4's first item reruns these probes and saves their outputs as fixtures
 under `tests/fixtures/antigravity/`, with paths sanitized.
+
+## S3. The planning cost baseline
+
+- Date: 2026-11-28. From this repository's own journal: `hall usage --by
+  role --since 30d` and `--by item`, list prices.
+
+| Role | Runs | Cost | Per run |
+| --- | --- | --- | --- |
+| `intake` (the Lead) | 5 | $0.21 | $0.042 |
+| `pm` | 3 | $0.005 | $0.002 |
+| `dev` (sessions) | 82 records | $69.00 | — |
+| `reviewer` | 35 | $48.94 | $1.40 |
+| `fixer` | 33 | $9.66 | $0.29 |
+| `librarian` | 17 | $0.21 | $0.013 |
+
+- Items over the same 30 days: 12. The median cost was $5.20 per item
+  (p25 $1.66, p75 $13.59, max $34.60).
+- **Planning today costs about $0.05 per request, about 1% of a median
+  item.** The 0.4 target (planning and desk runs together under 10% of an
+  issue's build and review, ADR 0076) leaves room for about $0.50 per
+  request at today's median. That's the budget for the PM, the Lead, core
+  memory and a few desk messages.
+- **Gap found:** planning runs are booked to room `front` with no item, so
+  `hall usage --item` can't show what an issue's planning cost. 0.4 must
+  book planning and desk runs to the issues they create or touch, or the
+  receipt (ADR 0087) and the M2 target can't be measured per issue.
+- The sample is small (5 Lead runs, most requests made with `--no-split`).
+  M2 measures it again on a bootstrapped repository.

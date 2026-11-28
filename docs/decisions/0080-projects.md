@@ -1,6 +1,6 @@
 # 0080. Projects: a registry hall can create, add or clone
 
-Status: Proposed, 2026-11-28. Amends 0037. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0037. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 5).
 
 ## Context
