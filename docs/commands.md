@@ -119,7 +119,7 @@ A reason or note you give (`hall retry --reason`, `hall continue --reason` when 
 
 | Command | Does |
 | --- | --- |
-| `hall daemon start\|stop\|status\|run` | The review loop. `start --at-login`; `run --once --only <workers>` |
+| `hall daemon start\|stop\|status\|run` | The review loop for every registered repo. `start --at-login`; `run --once --only <workers>`. Each poll it opens every registered repo once; one whose directory is gone or that isn't set up (`hall init`) gets no worker jobs until it's back. `daemon.log` says so once when that starts (`<name>: skipped until it's back: …`) and once when it ends (`<name>: back`), and `status` shows it as `missing` or `not_initialized`. `hall daemon run --once` reports it as a skipped repo ([ADR 0089](decisions/0089-the-daemon-skips-a-missing-repo-once.md)). |
 | `hall daemon resume` | Lifts a pause (Claude's usage or session limit, or the daily budget) before its time: the loop retries now. |
 | `hall budget` | The caps at four levels, with today's spend. `--set key=value`; `--grant [<tokens>]` lets the loop go past the daily cap today without changing it ([ADR 0028](decisions/0028-grant-the-daily-budget.md)) |
 | `hall notify test` | Sends a test notification to every channel. `--channel` |

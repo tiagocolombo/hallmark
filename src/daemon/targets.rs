@@ -92,3 +92,110 @@ pub fn open(t: &Target) -> std::result::Result<Repo, Skip> {
 pub fn same(a: &Path, b: &Path) -> bool {
     paths::display(&paths::normalize(a)) == paths::display(&paths::normalize(b))
 }
+
+/// What happened to a registered repository between two rounds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// It started being skipped, or skipped for another reason.
+    Skipped(Target, Skip),
+    /// It was skipped and its workers can start again.
+    Back(Target),
+}
+
+/// Remembers which registered repositories are skipped, so the daemon opens
+/// each one once a round and starts no worker for a skipped one, and says
+/// so once when it starts and once when it ends, not every round (ADR 0089).
+#[derive(Debug, Default)]
+pub struct Skips {
+    skipped: std::collections::BTreeMap<String, Skip>,
+}
+
+impl Skips {
+    /// Sorts one round's repositories, each opened once (`Ok` with what the
+    /// workers need, `Err` with why it's skipped), into those the workers
+    /// serve and the changes since the last round. A repository no longer
+    /// registered is forgotten without a change.
+    pub fn sort<T>(
+        &mut self,
+        round: Vec<(Target, std::result::Result<T, Skip>)>,
+    ) -> (Vec<(Target, T)>, Vec<Change>) {
+        let mut served = Vec::new();
+        let mut changes = Vec::new();
+        let mut now = std::collections::BTreeMap::new();
+        for (t, opened) in round {
+            let key = paths::display(&t.path);
+            match opened {
+                Ok(v) => {
+                    if self.skipped.contains_key(&key) {
+                        changes.push(Change::Back(t.clone()));
+                    }
+                    served.push((t, v));
+                }
+                Err(skip) => {
+                    if self.skipped.get(&key) != Some(&skip) {
+                        changes.push(Change::Skipped(t.clone(), skip.clone()));
+                    }
+                    now.insert(key, skip);
+                }
+            }
+        }
+        self.skipped = now;
+        (served, changes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(name: &str) -> Target {
+        Target {
+            name: name.into(),
+            path: PathBuf::from(format!("/repos/{name}")),
+        }
+    }
+
+    #[test]
+    fn a_skipped_repo_is_reported_once_until_it_is_back() {
+        let mut skips = Skips::default();
+        let round = |gone: bool| {
+            vec![
+                (t("app"), Ok(1)),
+                (t("old"), if gone { Err(Skip::Missing) } else { Ok(2) }),
+            ]
+        };
+
+        // First round: the gone repo gets no workers, and one change.
+        let (served, changes) = skips.sort(round(true));
+        assert_eq!(served, vec![(t("app"), 1)]);
+        assert_eq!(changes, vec![Change::Skipped(t("old"), Skip::Missing)]);
+
+        // Later rounds while it's still gone: nothing to say.
+        for _ in 0..3 {
+            let (served, changes) = skips.sort(round(true));
+            assert_eq!(served, vec![(t("app"), 1)]);
+            assert!(changes.is_empty());
+        }
+
+        // It's back: its workers are served again, and one change says so.
+        let (served, changes) = skips.sort(round(false));
+        assert_eq!(served, vec![(t("app"), 1), (t("old"), 2)]);
+        assert_eq!(changes, vec![Change::Back(t("old"))]);
+        let (_, changes) = skips.sort(round(false));
+        assert!(changes.is_empty());
+    }
+
+    #[test]
+    fn a_new_reason_is_a_new_change_and_an_unregistered_repo_is_forgotten() {
+        let mut skips = Skips::default();
+        skips.sort(vec![(t("x"), Err::<(), _>(Skip::Missing))]);
+        // The directory came back without Hallmark set up: say so.
+        let (_, changes) = skips.sort(vec![(t("x"), Err::<(), _>(Skip::NotInitialized))]);
+        assert_eq!(changes, vec![Change::Skipped(t("x"), Skip::NotInitialized)]);
+        // Removed from the registry: no "back", and no memory of it.
+        let (served, changes) = skips.sort(Vec::<(Target, std::result::Result<(), Skip>)>::new());
+        assert!(served.is_empty() && changes.is_empty());
+        let (_, changes) = skips.sort(vec![(t("x"), Ok(()))]);
+        assert!(changes.is_empty(), "a repo registered again isn't 'back'");
+    }
+}

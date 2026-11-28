@@ -515,6 +515,54 @@ fn a_slow_repo_does_not_hold_the_others() {
     );
 }
 
+/// A registered repo that's gone gets no worker jobs: the log says so once,
+/// not once per worker per round, and once more when it's back (ADR 0089).
+#[cfg(unix)]
+#[test]
+fn a_missing_repo_is_logged_once_and_comes_back() {
+    let env = Env::initialized();
+    let reg = env.home.join("repos.json");
+    let later = env.root.join("later");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&reg).unwrap()).unwrap();
+    v["repos"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "later", "path": p(&later)}));
+    std::fs::write(&reg, v.to_string()).unwrap();
+    let script = env.script(json!([]));
+    let _guard = StopOnDrop(&env);
+    let r = bg(&env, &script, &["daemon", "start"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    let log =
+        || std::fs::read_to_string(env.home.join("daemon").join("daemon.log")).unwrap_or_default();
+    let lines = |needle: &str| log().lines().filter(|l| l.contains(needle)).count();
+    let wait = |what: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        while !what() && std::time::Instant::now() < deadline {
+            hallmark::daemon::nap(std::time::Duration::from_millis(100));
+        }
+    };
+    wait(&|| lines("later: skipped") > 0);
+    // Many 200ms rounds later, still one line, and no per-worker skips.
+    hallmark::daemon::nap(std::time::Duration::from_millis(1500));
+    assert_eq!(lines("later: skipped until it's back"), 1, "{}", log());
+    assert_eq!(lines("later: skipped"), 1, "{}", log());
+    let entry = || {
+        read_state(&env)["repos"]
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["name"] == "later").cloned())
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(entry()["result"], "missing", "status says why");
+
+    // It's set up now: one line says so, and its workers run again.
+    second_repo(&env, "later");
+    wait(&|| lines("later: back") > 0 && entry()["result"] != "missing");
+    assert_eq!(lines("later: back"), 1, "{}", log());
+    assert_ne!(entry()["result"], "missing", "{}", log());
+}
+
 #[test]
 fn resume_lifts_a_pause_before_its_time() {
     let env = Env::initialized();
