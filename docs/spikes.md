@@ -548,5 +548,5 @@ product code depends on them.
    - which file Antigravity reads its rules from;
    - Linux and Windows behaviour.
 
-The raw outputs are kept with the spike notes for M4, which turns them into
-fixtures under `tests/fixtures/antigravity/` in its first item.
+M4's first item reruns these probes and saves their outputs as fixtures
+under `tests/fixtures/antigravity/`, with paths sanitized.
