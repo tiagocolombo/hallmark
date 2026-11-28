@@ -59,7 +59,17 @@ Git always runs underneath, and a remote is optional.
   stack, and the person only answers product questions.
 - The foundation item is the riskiest step: scaffolding inside a sandbox
   needs registries, toolchain installs and caches. M0 spikes it in every
-  harness before anything depends on it.
+  harness before anything depends on it. Spike S1 (docs/spikes.md), on
+  Claude, found three conditions:
+  - blueprints name the network domains **and** the cache paths their
+    tools need;
+  - toolchains under the home directory must be executable in the sandbox,
+    which hall's read block prevents today;
+  - the work order scaffolds into a subdirectory, because the harness's own
+    files keep the working directory from ever being empty.
+
+  With those three handled, a Sonnet Builder scaffolded and verified a Vite
+  app in 30 seconds for $0.26.
 - `.hallmark/` turns the factory's behaviour into reviewed code, so it can
   improve itself without editing itself live.
 - Existing repositories keep working as added projects, with target

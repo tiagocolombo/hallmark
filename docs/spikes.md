@@ -448,3 +448,52 @@ pointer to `hall export`.
   `HALL_HEADLESS` now leaves it to the runner.
 - Cosmetic: sub-cent costs printed as `$0.00`, and a push without a PR read
   "PR opened"; both fixed.
+
+# 0.4, M0: spikes
+
+The spikes [the 0.4 plan](plans/v0.4.md#milestones) relies on, run the same
+way as Step 0: throwaway repos, real CLIs, results written down before any
+product code depends on them.
+
+## S1. A Builder scaffolding a new project in the sandbox
+
+- Date: 2026-11-28. Claude Code 2.1.332 on macOS (Seatbelt), `--model
+  sonnet`, Node 25 from fnm (installed under the home directory).
+- The run: an empty git repo, `claude -p` with **hall's own sandbox
+  settings** (`runner::settings` with the default `[sandbox]`), told to
+  scaffold a React + TypeScript app with `npm create vite@latest`, install,
+  add vitest with one test, run the test and the build, and report each step
+  without writing package files by hand.
+
+| Run | Settings changed from hall's | Result |
+| --- | --- | --- |
+| a | none | `operation not permitted: npm`: nothing runs |
+| c | none (Haiku, `node`, `npm`, `git --version` only) | `node` and `npm` refused; `git` (from the nix store) runs |
+| c′ | `blockReadsOutsideWorkingDirectories: false` | all three run |
+| d | as c′ | `npm error code E403 … GET https://registry.npmjs.org/create-vite`: no network |
+| e | as c′, `domains = ["registry.npmjs.org"]`, `allow_write = ["~/.npm"]` | the registry is reached; `create-vite` cancels, the directory isn't empty |
+| f | as e, told to scaffold into `./_scaffold` and move the files up | **scaffold, install, test and build all ok**, 14 turns, 30 s, $0.26 |
+
+**Findings:**
+
+1. **`blockReadsOutsideWorkingDirectories: true` stops sandboxed commands
+   from executing binaries outside the run's directories and the system
+   paths.** Toolchains installed under the home directory (fnm, nvm,
+   rustup's `~/.cargo/bin`, mise, pyenv) can't run at all in a headless run
+   today. This is a 0.3 bug too: a fixer can't run such a repo's gates. The
+   fix needs a probe of its own: a way to make toolchain directories
+   readable and executable without making them writable, or without opening
+   reads elsewhere.
+2. **The network allowlist works as designed.** One registry domain and its
+   cache directory were enough for npm. Blueprints (ADR 0080) must name both
+   the domains and the cache paths (`~/.npm`, `~/.cargo/registry`, …).
+3. **Claude Code writes `.claude/.cc-writes/` into the working directory**,
+   so the directory is never empty, and generators that refuse a non-empty
+   directory (create-vite in non-interactive mode) cancel. The foundation
+   item's work order must say to scaffold into a subdirectory and move the
+   files up, or hall must pre-create the scaffold. The package then takes
+   the subdirectory's name, which the work order should name.
+4. With those three handled, a Sonnet Builder scaffolds and verifies a
+   standard stack in about 30 seconds for about $0.26. That makes the
+   foundation item viable for a non-developer on Claude. Gemini CLI's
+   sandbox needs the same spike (S2).
