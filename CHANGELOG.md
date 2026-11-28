@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.32](https://github.com/tiagocolombo/hallmark/compare/v0.3.31...v0.3.32) - 2026-11-28
+
+### Fixed
+
+- Daemon: check each repo once a round, and log a missing one once ([#200](https://github.com/tiagocolombo/hallmark/pull/200))
+
 ## [0.3.31](https://github.com/tiagocolombo/hallmark/compare/v0.3.30...v0.3.31) - 2026-11-27
 
 ### Other
