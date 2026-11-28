@@ -624,6 +624,11 @@ pub struct Sandbox {
     /// temp dir and the repo's git directory, such as tool caches
     /// ("~/.cargo").
     pub allow_write: Vec<String>,
+    /// Paths a run's commands may read and run programs from, never write:
+    /// toolchains installed under the home directory ("~/.cargo/bin",
+    /// "~/.nvm"). Without them the sandbox refuses to start such a program
+    /// (docs/spikes.md, S1). `deny_read` still wins inside them.
+    pub allow_read: Vec<String>,
     /// Paths a run may never read, with its tools or its commands, in every
     /// mode.
     pub deny_read: Vec<String>,
@@ -643,6 +648,26 @@ impl Default for Sandbox {
         Sandbox {
             mode: SandboxMode::Auto,
             allow_write: Vec::new(),
+            // Where version managers and language installers put their
+            // programs. `~/.cargo/bin`, not `~/.cargo`, which holds
+            // registry tokens. Paths that don't exist are ignored.
+            allow_read: s(&[
+                "~/.local/share/fnm",
+                "~/.local/state/fnm_multishells",
+                "~/.nvm",
+                "~/.volta",
+                "~/.bun",
+                "~/.deno/bin",
+                "~/.cargo/bin",
+                "~/.rustup",
+                "~/.local/share/mise",
+                "~/.asdf",
+                "~/.pyenv",
+                "~/.rbenv",
+                "~/.sdkman",
+                "~/go/bin",
+                "~/.nix-profile",
+            ]),
             deny_read: s(&[
                 "~/.ssh",
                 "~/.aws",
@@ -1670,6 +1695,20 @@ timeout = "5m"
             "no network unless the repo names hosts"
         );
         assert!(s.allow_write.is_empty());
+        for p in ["~/.cargo/bin", "~/.rustup", "~/.nvm", "~/.local/share/fnm"] {
+            assert!(s.allow_read.iter().any(|d| d == p), "{p}");
+        }
+        // A readable toolchain never opens a credentials path: not all of
+        // `~/.cargo` (registry tokens), and nothing `deny_read` covers.
+        for p in &s.allow_read {
+            assert_ne!(p, "~/.cargo");
+            assert!(
+                !s.deny_read
+                    .iter()
+                    .any(|d| d.starts_with(p.as_str()) || p.starts_with(d.as_str())),
+                "{p} overlaps deny_read"
+            );
+        }
         for p in ["~/.ssh", "~/.aws", "~/.config/gh", "~/.claude.json"] {
             assert!(s.deny_read.iter().any(|d| d == p), "{p}");
         }
@@ -1682,6 +1721,7 @@ timeout = "5m"
 [sandbox]
 mode = "required"
 allow_write = ["~/.cargo"]
+allow_read = ["~/tools/bin"]
 domains = ["crates.io"]
 unix_sockets = ["/private/var/run/nix-daemon.socket"]
 local_binding = false
@@ -1690,6 +1730,8 @@ local_binding = false
         .unwrap();
         assert_eq!(c.sandbox.mode, SandboxMode::Required);
         assert_eq!(c.sandbox.allow_write, ["~/.cargo"]);
+        // A list you set replaces the default.
+        assert_eq!(c.sandbox.allow_read, ["~/tools/bin"]);
         assert_eq!(c.sandbox.domains, ["crates.io"]);
         assert!(!c.sandbox.local_binding);
         // Keys left out keep their defaults.

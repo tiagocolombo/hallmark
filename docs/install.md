@@ -198,7 +198,10 @@ the daemon when it runs an older `hall`. Then restart Claude Code.
   Fixer and dev runs can only write the worktree, temp and git directories,
   and reach no network host unless it is listed. A gate that writes `~/.cargo`
   or `~/.npm`, or downloads packages, fails with "Operation not permitted":
-  add the paths to `[sandbox] allow_write` and the hosts to `domains`. On
+  add the paths to `[sandbox] allow_write` and the hosts to `domains`. A
+  command that fails with "operation not permitted: node" (or `cargo`,
+  `python`) before it starts comes from a toolchain under your home
+  directory that isn't in `[sandbox] allow_read`: add its directory. On
   Linux and WSL2 install bubblewrap and socat, or set `[sandbox] mode = "off"`.
 
 ## Windows notes

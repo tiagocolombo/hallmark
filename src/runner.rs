@@ -342,6 +342,10 @@ pub fn settings(s: &crate::config::Sandbox, windows: bool) -> serde_json::Value 
             "allowUnsandboxedCommands": false,
             "filesystem": {
                 "allowWrite": s.allow_write,
+                // Readable and runnable, never writable. Without it the
+                // read block keeps commands from starting toolchains under
+                // the home directory (docs/spikes.md, S1).
+                "allowRead": s.allow_read,
                 "denyRead": s.deny_read,
             },
             "network": {
@@ -1836,6 +1840,7 @@ mod tests {
         use crate::config::{Sandbox, SandboxMode};
         let s = Sandbox {
             allow_write: vec!["~/.cargo".into()],
+            allow_read: vec!["~/.nvm".into(), "~/.cargo/bin".into()],
             deny_read: vec!["~/.ssh".into(), "/etc/secret".into()],
             domains: vec!["crates.io".into()],
             unix_sockets: vec!["/run/nix.sock".into()],
@@ -1866,6 +1871,12 @@ mod tests {
         assert_eq!(
             sb["filesystem"]["allowWrite"],
             serde_json::json!(["~/.cargo"])
+        );
+        // Toolchains can be read and run, never written; the file tools'
+        // read block stays on (checked above).
+        assert_eq!(
+            sb["filesystem"]["allowRead"],
+            serde_json::json!(["~/.nvm", "~/.cargo/bin"])
         );
         assert_eq!(
             sb["filesystem"]["denyRead"],

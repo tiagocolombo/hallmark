@@ -90,6 +90,7 @@ expression: keys
   "repo parallel.ship integer",
   "repo review_comment string",
   "repo rules list",
+  "repo sandbox.allow_read list",
   "repo sandbox.allow_write list",
   "repo sandbox.deny_read list",
   "repo sandbox.domains list",

@@ -331,6 +331,7 @@ const REPO_SECTIONS_AFTER: &[(&str, &[(&str, &str)])] = &[
                 "Confine headless runs (auto · required: fail where there is no sandbox · off)",
             ),
             ("sandbox.allow_write", ""),
+            ("sandbox.allow_read", ""),
             ("sandbox.deny_read", ""),
             ("sandbox.domains", ""),
             ("sandbox.unix_sockets", ""),
@@ -1362,7 +1363,7 @@ mod tests {
         answers.extend([""; 24]); // the four role tables
         answers.push("y"); // Matt Pocock's skills
         answers.extend([""; 8]); // the Library
-        answers.extend([""; 7]); // the sandbox
+        answers.extend([""; 8]); // the sandbox
         answers.extend([""; 4]); // claude, gh, qmd, cargo
         answers.extend([
             "n", // desktop

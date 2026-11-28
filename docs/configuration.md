@@ -84,6 +84,10 @@ push_allow = []            # scripts the strict guard lets through, as prefixes:
 [sandbox]                   # what every headless claude -p run may reach: see "The sandbox"
 mode          = "auto"      # or "required", "off"
 allow_write   = []          # paths its commands may write besides the worktree, temp and git dirs
+allow_read    = ["~/.local/share/fnm", "~/.local/state/fnm_multishells", "~/.nvm", "~/.volta",
+                 "~/.bun", "~/.deno/bin", "~/.cargo/bin", "~/.rustup", "~/.local/share/mise",
+                 "~/.asdf", "~/.pyenv", "~/.rbenv", "~/.sdkman", "~/go/bin", "~/.nix-profile"]
+                            # toolchains its commands may read and run, never write
 deny_read     = ["~/.ssh", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/gh",
                  "~/.docker/config.json", "~/.gnupg", "~/.kube", "~/.netrc", "~/.npmrc",
                  "~/.claude.json", "~/.claude/.credentials.json"]
@@ -406,9 +410,14 @@ in every worktree path (or use direnv's whitelist prefix) before using it.
 
 ### A toolchain in the sandbox
 
-Headless runs work in the sandbox (see "The sandbox" below). A toolchain that
-writes a cache in your home directory, talks to a daemon or downloads
-packages needs that allowed. For a Nix flake and cargo on macOS:
+Headless runs work in the sandbox (see "The sandbox" below). A toolchain
+installed under your home directory must be in `allow_read`, or its commands
+fail with "operation not permitted" before they start. The default covers
+fnm, nvm, Volta, Bun, Deno, rustup and cargo's `bin`, mise, asdf, pyenv,
+rbenv, SDKMAN, Go's `bin` and a Nix profile; add yours if it lives elsewhere,
+keeping the defaults you still want. A toolchain that writes a cache in your
+home directory, talks to a daemon or downloads packages needs that allowed
+too. For a Nix flake and cargo on macOS:
 
 ```toml
 [sandbox]
@@ -484,7 +493,10 @@ change your machine (ADR 0053):
 - **Commands run in Claude Code's sandbox:** Seatbelt on macOS, bubblewrap on
   Linux and WSL2. They write only the run's working directory, the temp dir,
   the repo's git directory (never its hooks or config) and `allow_write`.
-  They reach only `domains` and `unix_sockets`. A command still needs a rule
+  They start programs from the system paths, the Nix store and `allow_read`,
+  which they may read but never write; `deny_read` wins inside it. Name a
+  toolchain's `bin`, not a directory that also holds credentials (`~/.cargo/bin`,
+  never `~/.cargo`). They reach only `domains` and `unix_sockets`. A command still needs a rule
   in the run's allowlist, and none may retry outside the sandbox.
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.

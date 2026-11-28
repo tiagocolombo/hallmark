@@ -121,6 +121,11 @@ are happy with.
    gates need more, add only that:
    - `sandbox.allow_write`: caches the toolchain writes (`~/.cargo`,
      `~/.cache/nix`, `~/.npm`). Literal or `~` paths; globs don't match.
+   - `sandbox.allow_read`: toolchains under the home directory that the
+     gates run (read and run, never write). The default covers the common
+     version managers (fnm, nvm, rustup, mise, pyenv…); add theirs if
+     `which node` (or `cargo`, `python`) points elsewhere, keeping the
+     defaults. A toolchain's `bin`, never a directory with credentials.
    - `sandbox.domains`: hosts it downloads from (`crates.io`,
      `registry.npmjs.org`).
    - `sandbox.unix_sockets`: daemons it talks to. For Nix on macOS,
