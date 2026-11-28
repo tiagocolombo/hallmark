@@ -21,7 +21,7 @@ that never prompt:
 | --- | --- | --- |
 | `ranked` | `rank` (a fractional index inside the priority) | `hall rank <id> --before <id> \| --after <id> \| --top \| --bottom` |
 | `labeled` | `add`, `remove` | `hall label <id> +<label> -<label>` |
-| `assigned` | `assignee`: an engine (`builder@gemini`), a harness session, or `person` | `hall assign <id> <assignee>` |
+| `assigned` | `assignee`: an engine (`builder@antigravity`), a harness session, or `person` | `hall assign <id> <assignee>` |
 | `related` | `kind` (`blocks`, `related`, `duplicate_of`, `follow_up_of`, `feature`), `other`, `removed` | `hall relate <id> <kind> <other>` |
 
 - **Priorities:** `urgent`, `high`, `medium`, `low` and `none`. These store

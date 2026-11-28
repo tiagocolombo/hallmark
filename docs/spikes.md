@@ -495,5 +495,58 @@ product code depends on them.
    the subdirectory's name, which the work order should name.
 4. With those three handled, a Sonnet Builder scaffolds and verifies a
    standard stack in about 30 seconds for about $0.26. That makes the
-   foundation item viable for a non-developer on Claude. Gemini CLI's
-   sandbox needs the same spike (S2).
+   foundation item viable for a non-developer on Claude. Antigravity CLI's
+   sandbox got the same test in S2.
+
+## S2. Antigravity CLI headless: output, schema, resume, sandbox, hooks
+
+- Date: 2026-11-28. Antigravity CLI (`agy`) 1.5.19 on macOS, signed in with
+  a Google account. Models from `agy models`: `gemini-3.8-flash-medium` for
+  the probes, `gemini-4-carbon-medium` for the scaffold.
+- Docs read: `antigravity.google/docs/cli/headless`, `sandbox`,
+  `permissions` and `hooks`.
+
+| Probe | Result |
+| --- | --- |
+| `agy -p … --output-format json` | `{"conversation_id","status":"SUCCESS","response","duration_seconds","num_turns","usage":{"input_tokens","output_tokens","thinking_tokens","cache_read_tokens","total_tokens"}}`. No cost field. |
+| `--json-schema '<schema>'` | adds `structured_output` (the parsed object) and echoes `json_schema`, the same shape hall reads from `claude -p` |
+| `--output-format stream-json` | NDJSON: `init` (model, cwd, tools, `permission_mode`), then `step_update` for each step (`user_input`, `agent_response` with `text_delta` and usage, `tool` with `tool_info.name`, `parameters` and `output`), then `result` |
+| `--conversation <id>` | resumes: the second run recalled a word from the first, `num_turns: 2`, with cache reads |
+| `--mode auto` | "not available for this account; continuing in the default mode". Hall must not depend on it. |
+| Working directory after a run | only `.git`: unlike Claude Code, agy writes nothing into the workspace (its state lives in `~/.gemini/antigravity-cli/brain/`) |
+| S1's scaffold with `--sandbox` | **scaffold, install, test and build all ok**, in place, with no settings: 212 s, about 64k tokens plus 252k cache reads |
+| `--sandbox`: `touch ~/x` | `Operation not permitted` |
+| `--sandbox`: `touch ../x` (under `/private/tmp`) | allowed: temp directories are writable |
+| `--sandbox`: `head ~/.gitconfig` | allowed: home reads aren't blocked unless a `deny` rule names them |
+| `--sandbox`: `curl https://example.com` and `https://registry.npmjs.org/` | `000`: no general network |
+| `--sandbox`: `npm view hono version` with an empty cache | `4.13.23`: package registries are reachable (the docs: "common build caches" are writable; how npm's traffic is let through isn't documented) |
+| A workspace `PreToolUse` hook (`.agents/hooks.json`) in `agy -p` | fires; stdin carries `hookEventName`, `conversationId`, `cwd`, `workspacePaths`, `transcriptPath`, `modelName`, `lastUserInput` and `toolCall {name: "run_command", args: {CommandLine}}`; `{"decision":"deny","reason":…}` blocks the call, and the model sees "tool call denied by pre-tool hook: <reason>" |
+
+**Findings:**
+
+1. **`agy -p` is close enough to `claude -p` for a thin adapter.** JSON and
+   stream events, schema-checked answers, resume and thinking-token usage
+   all map onto `RunOutcome` and hall's trace lines. Cost isn't reported,
+   so the adapter prices tokens from `[prices]` and the built-in table.
+2. **Its sandbox suits the Builder better than Claude Code's does today.**
+   Home toolchains run, registries are reachable with no settings, and
+   nothing pollutes the working directory. It doesn't block home reads by
+   default, so hall passes `deny` rules for `[sandbox] deny_read`. The docs
+   say the sandbox silently does nothing where the OS can't run it (Windows
+   10, some Linux containers), so hall must detect that itself.
+3. **A tool needing approval is soft-denied with exit 0.** The adapter reads
+   the stderr notice and `tool_info.error`, and grants what a role needs
+   through `permissions.allow` rules, never `--dangerously-skip-permissions`.
+4. **Hooks are enough for hall's gates.** `PreToolUse` fires in headless
+   runs and can deny with a reason, and the command line is in the stdin, so
+   `hall hook` can parse it as it does for Claude Code. `SessionStart`,
+   `PostToolUse` and `Stop` exist for capture and binding.
+5. **Still open, for M4's fixtures:**
+   - whether `--settings` can carry `permissions` per run (the docs don't
+     say, and `agy --help` lists the flag);
+   - exit codes and the `error` field for rate limits and quota;
+   - which file Antigravity reads its rules from;
+   - Linux and Windows behaviour.
+
+The raw outputs are kept with the spike notes for M4, which turns them into
+fixtures under `tests/fixtures/antigravity/` in its first item.

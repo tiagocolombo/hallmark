@@ -32,11 +32,16 @@ capture.
    as tools: `new`, `plan`, `status`, `findings`, `propose-ready`, `ask`,
    `attach`, `threads`, `memory search`.
 3. **Instructions in every dialect**, from one source, written into
-   `CLAUDE.md`, `GEMINI.md` and `AGENTS.md`, whichever the project uses.
-4. **Native hooks where present.** Claude Code keeps today's plugin. Gemini
-   CLI gets an adapter in 0.4.0, and Codex one in 0.4.x, for whatever their
-   hooks cover: prompt capture, the edit gate, session binding, resuming. An
-   M0 spike pins Gemini CLI's hooks with fixtures. Where a harness can't
+   `CLAUDE.md` and `AGENTS.md`, plus Antigravity's own rules location, which
+   M0 pins, whichever the project uses.
+4. **Native hooks where present.** Claude Code keeps today's plugin.
+   Antigravity CLI gets an adapter in 0.4.0 (hooks in `.agents/hooks.json`
+   or the user's `~/.gemini/config/hooks.json`), and Codex one in 0.4.x, for
+   whatever their hooks cover: prompt capture, the edit gate, session
+   binding, resuming. Spike S2 showed Antigravity's `PreToolUse` hook fires
+   in `agy -p`, receives the full command line, and denies it with
+   `{"decision":"deny"}`, which is enough for the push gate and the edit
+   gate. Where a harness can't
    resume a session, the answer restarts the work from its work order (ADR
    0086).
 
@@ -50,12 +55,12 @@ lock.
 
 Commits made outside an item are offered for `hall adopt` from the inbox,
 which sends them through the front door (ADR 0076). `hall setup
-claude|gemini`, and `codex` in 0.4.x, installs what each harness takes.
+claude|antigravity`, and `codex` in 0.4.x, installs what each harness takes.
 
 ## Consequences
 
-- An item built in Gemini CLI or in a plain editor is recorded at commit and
-  gated at push, like one built in Claude Code. What each harness records of
+- An item built in Antigravity CLI or in a plain editor is recorded at
+  commit and gated at push, like one built in Claude Code. What each harness records of
   prompts and turns depends on its hooks.
 - `hall init` on an existing repo changes git configuration for the first
   time. Chaining, hook managers and `--no-git-hooks` keep it from breaking

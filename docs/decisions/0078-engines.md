@@ -37,16 +37,36 @@ Every headless run goes through an **engine** adapter.
 | Engine | Runs | Sandbox | Ships in |
 | --- | --- | --- | --- |
 | `claude` | `claude -p`, today's shape, snapshots unchanged | Claude Code's (ADR 0053) | 0.4.0 |
-| `gemini` | Gemini CLI, headless | Gemini CLI's own | 0.4.0 |
+| `antigravity` | `agy -p`, headless | Antigravity's terminal sandbox (`--sandbox`) | 0.4.0 |
 | `codex` | Codex CLI, headless | Codex's own | 0.4.x |
 | `api` | hall's own small loop, or `pi` (decided by a spike), on any vendor's API or an OpenAI-compatible endpoint | read-only tools, confined by hall | 0.4.x |
 | `fake` | the scripted runner | — | 0.4.0 |
 
-Gemini CLI comes first because one adapter brings three things:
+Antigravity CLI comes first because one adapter brings three things:
 - a second vendor for independent review;
 - a second harness for development sessions (ADR 0079);
 - a sign-in with a Google account that a non-developer can do from the web
   app.
+
+Spike S2 (`docs/spikes.md`) found `agy -p` close to `claude -p`, so the
+adapter is small:
+- `--output-format json|stream-json` gives a `status`, a `conversation_id`
+  and usage by kind, including thinking tokens, but no cost, so hall prices
+  it (`[prices]`);
+- `--json-schema` returns `structured_output`, in the same shape hall reads
+  today;
+- `--conversation <id>` resumes a session;
+- `--sandbox` confines writes to the workspace, temp and build caches,
+  blocks home writes and general network, and still reaches package
+  registries.
+
+Three differences shape the adapter:
+- a tool action that needs approval is soft-denied with exit 0, so hall reads
+  the stderr notice and each step's `tool_info.error`;
+- the sandbox is a silent no-op where the OS can't run it, so hall checks
+  for it and refuses `write` roles there unless `[sandbox] mode = "off"`;
+- reads under the home directory aren't blocked by default, so hall passes
+  `deny` rules for its `deny_read` paths.
 
 ### Read roles never write
 
@@ -98,7 +118,7 @@ set on purpose and shown as a warning everywhere.
   fast, so the adapter tests and the version check in doctor are the early
   warning.
 - Prompts become prompt packs rendered per engine: a Claude Code plugin
-  agent, Gemini CLI instructions, and later Codex and the `api` system
+  agent, Antigravity CLI instructions, and later Codex and the `api` system
   prompt. `plugin/schemas/` stays the single definition of every answer.
 - Answer quality varies by model. Tiers are chosen by eval scores (ADR
   0087), not by name.

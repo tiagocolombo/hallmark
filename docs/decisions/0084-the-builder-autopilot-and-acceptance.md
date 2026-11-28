@@ -27,8 +27,8 @@ way to try a story before or after it merges.
 
   It has the same sandbox and budgets as the Fixer.
 - **Building it yourself.** *Open in…* opens the worktree in Claude Code,
-  Gemini CLI or an editor. A session that binds to the item takes it over,
-  and the Builder stops at its next step.
+  Antigravity CLI or an editor. A session that binds to the item takes it
+  over, and the Builder stops at its next step.
 
 ### Autopilot levels, per project
 

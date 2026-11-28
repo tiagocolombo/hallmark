@@ -54,8 +54,8 @@ local, embedded and offline.
 - **Designed, not dumped.** Every result an agent produces reaches the
   person as a designed view, never as raw model text. Every empty state
   says what to do next.
-- **Logins in the page.** Signing in to Claude Code or Gemini CLI is a step
-  in Welcome and on *Agents*, not a terminal instruction where hall can
+- **Logins in the page.** Signing in to Claude Code or Antigravity CLI is a
+  step in Welcome and on *Agents*, not a terminal instruction where hall can
   avoid one.
 
 ## Consequences
