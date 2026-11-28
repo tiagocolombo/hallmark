@@ -344,7 +344,7 @@ pub fn settings(s: &crate::config::Sandbox, windows: bool) -> serde_json::Value 
                 "allowWrite": s.allow_write,
                 // Readable and runnable, never writable. Without it the
                 // read block keeps commands from starting toolchains under
-                // the home directory (docs/spikes.md, S1).
+                // the home directory (docs/spikes.md, spike 7).
                 "allowRead": s.allow_read,
                 "denyRead": s.deny_read,
             },

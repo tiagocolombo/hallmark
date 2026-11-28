@@ -448,3 +448,25 @@ pointer to `hall export`.
   `HALL_HEADLESS` now leaves it to the runner.
 - Cosmetic: sub-cent costs printed as `$0.00`, and a push without a PR read
   "PR opened"; both fixed.
+
+## 7. Toolchains under the home directory in the sandbox
+
+Claude Code 2.1.332, macOS (Seatbelt), a headless `claude -p` run with the
+settings `runner::settings` builds (ADR 0053), 2026-11-28.
+
+| Probe | Result |
+| --- | --- |
+| `node` from fnm, with `blockReadsOutsideWorkingDirectories` on and no `allowRead` | `operation not permitted: node`. Programs in system paths and the Nix store start. |
+| The same, with the fnm directories in `sandbox.filesystem.allowRead` | Starts. The same for nvm, mise, pyenv and `~/.cargo/bin`. |
+| Writing a file inside an `allowRead` directory | Refused. A path in `allowRead` alone is never writable. |
+| A path in both `denyRead` and `allowRead` (or inside one) | Read refused: `denyRead` wins. |
+| A path in `allowRead` that doesn't exist | Ignored, no error. |
+| A path only in `allowWrite` | Writable, not readable: the home directory stays read-denied, so a cache that is read must also be in `allowRead`. |
+| `permissions.additionalDirectories` | The program starts, but the directory is writable: rejected. |
+| A `Read(...)` allow rule | No effect on the sandbox. |
+| mise shims | `~/.local/share/mise/shims/node` is a symlink to `~/.local/bin/mise`, which must be readable too. |
+
+The sandbox does deny reads of the whole home directory. It re-allows
+`~/.gitconfig` and `~/.config/git/*` by name, which is why
+`git config --global` works. `allowRead` opens named holes in that wall, and
+`denyRead` closes credentials inside them. Used by ADR 0088.

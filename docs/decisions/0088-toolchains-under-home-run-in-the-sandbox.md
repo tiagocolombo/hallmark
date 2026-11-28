@@ -11,9 +11,9 @@ Claude Code 2.1.332, the same setting also keeps sandboxed commands from
 the Nix store. A `node` from fnm or nvm, a `cargo` from rustup, or a
 `python` from pyenv fails with `operation not permitted: node` before it
 runs, so a fixer can't run the gates of a repo whose toolchain lives in the
-home directory (`docs/spikes.md`, S1).
+home directory (`docs/spikes.md`, spike 7).
 
-The probes found:
+The probes (spike 7) found:
 - `sandbox.filesystem.allowRead` makes a directory readable and runnable
   by commands, and not writable;
 - `denyRead` still wins inside it;
@@ -23,11 +23,12 @@ The probes found:
 the directory writable, so it was rejected. A `Read(…)` allow rule had no
 effect on the sandbox.
 
-The probes also showed that sandboxed programs could already read home
-files that `deny_read` doesn't name: `git config --global` reads
-`~/.gitconfig` in 0.3. The read block covers file tools, and commands that
-name a path outside the run; it isn't a filesystem wall. `deny_read` is the
-line that matters for secrets, and it is unchanged.
+The sandbox denies reads of the whole home directory, and re-allows a few
+files by name (`~/.gitconfig`, `~/.config/git/*`), which is why
+`git config --global` works. `allow_read` adds named holes to that wall.
+A cache that a toolchain reads (`~/.cargo/registry`) is not readable
+through `allow_write` alone: it must be in `allow_read` too. `deny_read` is
+the line that matters for secrets, and it is unchanged.
 
 ## Decision
 
@@ -36,10 +37,11 @@ line that matters for secrets, and it is unchanged.
   `filesystem.allowRead`.
 - **The default** names where common version managers and installers put
   their programs: fnm (its versions and multishells), nvm, Volta, Bun,
-  Deno's `bin`, cargo's `bin` and rustup, mise, asdf, pyenv, rbenv, SDKMAN,
+  Deno's `bin`, cargo's `bin`, `registry` and `git` and rustup, mise (and
+  `~/.local/bin`, where its binary lives), asdf, pyenv, rbenv, SDKMAN,
   Go's `bin`, and a Nix profile.
-- **The default avoids credentials:** `~/.cargo/bin`, never `~/.cargo`,
-  which holds registry tokens. A test checks that no default overlaps
+- **The default avoids credentials:** `~/.cargo/bin`, `~/.cargo/registry`
+  and `~/.cargo/git`, never `~/.cargo`, which holds registry tokens. A test checks that no default overlaps
   `deny_read`.
 - **A list you set replaces the default**, as for `deny_read` and
   `remove_env`.

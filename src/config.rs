@@ -626,8 +626,10 @@ pub struct Sandbox {
     pub allow_write: Vec<String>,
     /// Paths a run's commands may read and run programs from, never write:
     /// toolchains installed under the home directory ("~/.cargo/bin",
-    /// "~/.nvm"). Without them the sandbox refuses to start such a program
-    /// (docs/spikes.md, S1). `deny_read` still wins inside them.
+    /// "~/.nvm"), and the caches they read ("~/.cargo/registry"). Literal,
+    /// `~` or absolute paths; globs don't match. Without them the sandbox
+    /// refuses to start such a program (docs/spikes.md, spike 7).
+    /// `deny_read` still wins inside them.
     pub allow_read: Vec<String>,
     /// Paths a run may never read, with its tools or its commands, in every
     /// mode.
@@ -650,7 +652,10 @@ impl Default for Sandbox {
             allow_write: Vec::new(),
             // Where version managers and language installers put their
             // programs. `~/.cargo/bin`, not `~/.cargo`, which holds
-            // registry tokens. Paths that don't exist are ignored.
+            // registry tokens. `~/.cargo/registry` and `~/.cargo/git` are
+            // the crate caches cargo reads to build. `~/.local/bin` holds
+            // mise's own binary, which its shims start. Paths that don't
+            // exist are ignored.
             allow_read: s(&[
                 "~/.local/share/fnm",
                 "~/.local/state/fnm_multishells",
@@ -659,7 +664,10 @@ impl Default for Sandbox {
                 "~/.bun",
                 "~/.deno/bin",
                 "~/.cargo/bin",
+                "~/.cargo/registry",
+                "~/.cargo/git",
                 "~/.rustup",
+                "~/.local/bin",
                 "~/.local/share/mise",
                 "~/.asdf",
                 "~/.pyenv",
@@ -1695,9 +1703,29 @@ timeout = "5m"
             "no network unless the repo names hosts"
         );
         assert!(s.allow_write.is_empty());
-        for p in ["~/.cargo/bin", "~/.rustup", "~/.nvm", "~/.local/share/fnm"] {
-            assert!(s.allow_read.iter().any(|d| d == p), "{p}");
-        }
+        assert_eq!(
+            s.allow_read,
+            [
+                "~/.local/share/fnm",
+                "~/.local/state/fnm_multishells",
+                "~/.nvm",
+                "~/.volta",
+                "~/.bun",
+                "~/.deno/bin",
+                "~/.cargo/bin",
+                "~/.cargo/registry",
+                "~/.cargo/git",
+                "~/.rustup",
+                "~/.local/bin",
+                "~/.local/share/mise",
+                "~/.asdf",
+                "~/.pyenv",
+                "~/.rbenv",
+                "~/.sdkman",
+                "~/go/bin",
+                "~/.nix-profile",
+            ]
+        );
         // A readable toolchain never opens a credentials path: not all of
         // `~/.cargo` (registry tokens), and nothing `deny_read` covers.
         for p in &s.allow_read {
