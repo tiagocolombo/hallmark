@@ -201,9 +201,13 @@ the daemon when it runs an older `hall`. Then restart Claude Code.
   "Operation not permitted": add the cache subdirectories to both
   `[sandbox] allow_write` and `allow_read` (a cache that is only in
   `allow_write` is writable but not readable) and the hosts to `domains`. A
+  list you set replaces the default, so `allow_read` must also list the
+  default entries you still use (see the default list in
+  [configuration](configuration.md)). A
   command that fails with "operation not permitted: node" (or `cargo`,
   `python`) before it starts comes from a toolchain under your home
-  directory that isn't in `[sandbox] allow_read`: add its directory. On
+  directory that isn't in `[sandbox] allow_read`: add its directory to the
+  default list, don't replace it. On
   Linux and WSL2 install bubblewrap and socat, or set `[sandbox] mode = "off"`.
 
 ## Windows notes

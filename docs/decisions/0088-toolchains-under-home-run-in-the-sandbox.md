@@ -30,6 +30,10 @@ A cache that a toolchain reads (`~/.cargo/registry`) is not readable
 through `allow_write` alone: it must be in `allow_read` too. `deny_read` is
 the line that matters for secrets, and it is unchanged.
 
+Only fnm's node was probed. nvm, mise (and its shims), pyenv and rustup's
+cargo are **unverified**: the default list is inferred from where they
+install, not measured.
+
 ## Decision
 
 - `[sandbox] allow_read` lists the paths a run's commands may read and run

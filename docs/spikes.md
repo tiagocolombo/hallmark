@@ -457,14 +457,17 @@ settings `runner::settings` builds (ADR 0053), 2026-11-28.
 | Probe | Result |
 | --- | --- |
 | `node` from fnm, with `blockReadsOutsideWorkingDirectories` on and no `allowRead` | `operation not permitted: node`. Programs in system paths and the Nix store start. |
-| The same, with the fnm directories in `sandbox.filesystem.allowRead` | Starts. The same for nvm, mise, pyenv and `~/.cargo/bin`. |
+| The same, with the fnm directories in `sandbox.filesystem.allowRead` | Measured: starts. nvm, mise, pyenv and `~/.cargo/bin` are **inferred** from this, not run. |
 | Writing a file inside an `allowRead` directory | Refused. A path in `allowRead` alone is never writable. |
-| A path in both `denyRead` and `allowRead` (or inside one) | Read refused: `denyRead` wins. |
+| A path in both `denyRead` and `allowRead` (or inside one) | **Inferred**, not run: `denyRead` is expected to win. |
 | A path in `allowRead` that doesn't exist | Ignored, no error. |
-| A path only in `allowWrite` | Writable, not readable: the home directory stays read-denied, so a cache that is read must also be in `allowRead`. |
+| A path only in `allowWrite` | **Inferred**, not run: writable but not readable, since the home directory stays read-denied. |
 | `permissions.additionalDirectories` | The program starts, but the directory is writable: rejected. |
 | A `Read(...)` allow rule | No effect on the sandbox. |
-| mise shims | `~/.local/share/mise/shims/node` is a symlink to `~/.local/bin/mise`, which must be readable too. |
+| mise shims | **Inferred**, not run: `~/.local/share/mise/shims/node` is a symlink to `~/.local/bin/mise`, which is expected to need to be readable too. |
+
+Only fnm's node was probed. nvm, mise, pyenv and rustup's cargo are
+unverified: they need a probe on a machine that has them.
 
 The sandbox does deny reads of the whole home directory. It re-allows
 `~/.gitconfig` and `~/.config/git/*` by name, which is why

@@ -163,7 +163,7 @@ hall config set gates "nix develop --command cargo test" "nix develop --command 
 hall config set capture.mode ask
 hall config set budget.daily 4M
 hall config set claude_args -- --verbose          # `--` before values that start with -
-hall config set sandbox.allow_write "~/.cache/nix" "~/.cargo/registry" "~/.cargo/git"
+hall config set sandbox.allow_write "~/.cargo/registry" "~/.cargo/git"   # these two are in the default allow_read; a list you set for allow_read replaces the default
 hall config set --user tools.gh /opt/homebrew/bin/gh
 hall config set --user notify.quiet_hours 22:00-07:30
 hall config unset budget.per_item                 # back to the default (800k)

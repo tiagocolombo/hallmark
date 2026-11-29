@@ -622,7 +622,8 @@ pub struct Sandbox {
     pub mode: SandboxMode,
     /// Paths a run's commands may write besides its working directory, the
     /// temp dir and the repo's git directory, such as tool caches
-    /// ("~/.cargo").
+    /// ("~/.cargo/registry", "~/.cargo/git"). A cache that is read must
+    /// also be in `allow_read`.
     pub allow_write: Vec<String>,
     /// Paths a run's commands may read and run programs from, never write:
     /// toolchains installed under the home directory ("~/.cargo/bin",
