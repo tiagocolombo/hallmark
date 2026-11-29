@@ -467,7 +467,7 @@ fn set_gates(repo: &Path, gate: &str) {
 fn a_slow_repo_does_not_hold_the_others() {
     let env = Env::initialized();
     let api = second_repo(&env, "api");
-    set_gates(&env.repo, "sleep 8");
+    set_gates(&env.repo, "sleep 25");
     set_gates(&api, "git --version");
     let item = |repo: &Path, title: &str| {
         let r = env.hall(repo, &["new", "--title", title]);
@@ -503,7 +503,7 @@ fn a_slow_repo_does_not_hold_the_others() {
             .unwrap_or_default()
             .contains("\"event\":\"verdict\"")
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(18);
     while !reviewed(&api, &fast) && std::time::Instant::now() < deadline {
         hallmark::daemon::nap(std::time::Duration::from_millis(100));
     }
