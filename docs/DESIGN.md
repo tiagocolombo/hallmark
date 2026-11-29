@@ -347,7 +347,7 @@ Agents are the primary users of `hall`, so the command line is an API.
 | 0 | done | — |
 | 1 | internal error | `INTERNAL`, `COMMAND_FAILED`, `GH_UNAVAILABLE`, `RUN_FAILED` |
 | 2 | bad arguments | `USAGE`, `INVALID_VERDICT` |
-| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND` |
+| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND`, `PROJECT_NOT_FOUND` |
 | 4 | wrong state | `WRONG_STATE`, `ITEM_IN_REVIEW`, `DIRTY_WORKTREE`, `ALREADY_ANSWERED`, `CHILDREN_OPEN`, `MERGE_CONFLICT`, `BUDGET_EXCEEDED` |
 | 5 | gate denied | `GATE_DENIED` |
 | 6 | checks failed | `CHECKS_FAILED` |

@@ -537,6 +537,20 @@ cargo  = "/Users/me/.cargo/bin/cargo"   # for hall update
 `HALL_CLAUDE`, `HALL_GH`, `HALL_QMD` and `HALL_CARGO` override these. With
 neither, `gh` is also looked for in the Nix store.
 
+## Where new projects go
+
+`hall project new <name>` makes `<name>` in the projects root, `~/hallmark`
+by default (ADR 0080). To use another folder:
+
+```toml
+# <user data dir>/hallmark/config.toml
+[projects]
+root = "~/code"     # a leading ~ is your home directory
+```
+
+or `hall config set --user projects.root ~/code`. `--path` on `hall project
+new` puts one project anywhere.
+
 ## Budgets
 
 Budgets apply at four levels: per run (`max_usd`, `timeout`), per role per

@@ -469,6 +469,11 @@ pub fn run<R: BufRead, W: Write>(ctx: &Context, ask: Ask, input: R, out: W) -> R
         for t in crate::config::Tool::ALL {
             w.tool(t.name())?;
         }
+        w.ask(
+            Scope::User,
+            "projects.root",
+            Some("Where `hall project new` makes projects; empty for ~/hallmark"),
+        )?;
     }
 
     if wanted(notify_scope, "notify.desktop") {
@@ -1364,6 +1369,7 @@ mod tests {
         answers.extend([""; 8]); // the Library
         answers.extend([""; 7]); // the sandbox
         answers.extend([""; 4]); // claude, gh, qmd, cargo
+        answers.push(""); // projects.root
         answers.extend([
             "n", // desktop
             "3", // phone: none (quiet hours not asked)

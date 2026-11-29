@@ -19,6 +19,7 @@ pub mod meta;
 pub mod new;
 pub mod next;
 pub mod notify;
+pub mod project;
 pub mod ps;
 pub mod queue;
 pub mod record;

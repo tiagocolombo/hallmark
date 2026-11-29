@@ -96,6 +96,9 @@ pub enum Cmd {
     Update(UpdateArgs),
     /// Run the review loop in the background for every registered repo.
     Daemon(DaemonArgs),
+    /// Projects: make one from nothing, add a repository you have, or list,
+    /// remove and rename them (ADR 0080).
+    Project(ProjectArgs),
     /// Claim the next piece of work for a role, with a lease (agents).
     Next(NextArgs),
     /// Open findings and failing checks for an item (fixer).
@@ -857,6 +860,59 @@ pub enum NotifyAction {
 }
 
 #[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    pub action: ProjectAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectAction {
+    /// Make a project from nothing: a folder under the projects root
+    /// (`projects.root`, default ~/hallmark), git, `hall init` and a first
+    /// commit, with your brief kept verbatim.
+    New {
+        /// One folder name, such as recipe-box.
+        name: String,
+        /// Make it here instead of `<projects root>/<name>`. It must be empty
+        /// or not exist.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// What you want to build, in your words.
+        #[arg(long)]
+        brief: Option<String>,
+        /// The brief, from a file.
+        #[arg(long)]
+        brief_file: Option<PathBuf>,
+        /// Who starts items, says "ready" and merges. Default: autopilot.
+        #[arg(long, value_enum)]
+        autopilot: Option<crate::commands::init::Autopilot>,
+        /// Where the project memory is kept. Default: local.
+        #[arg(long, value_enum)]
+        memory: Option<crate::commands::init::MemoryPlace>,
+    },
+    /// Register a repository you already have, running `hall init` there
+    /// when it isn't set up.
+    Add {
+        path: PathBuf,
+        /// The name to register it under. Default: its folder's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Default: assisted.
+        #[arg(long, value_enum)]
+        autopilot: Option<crate::commands::init::Autopilot>,
+        /// Default: local.
+        #[arg(long, value_enum)]
+        memory: Option<crate::commands::init::MemoryPlace>,
+    },
+    /// Every registered project, and whether its folder is still there.
+    List,
+    /// Unregister a project. Its files are never deleted.
+    Remove { name: String },
+    /// Change a project's registered name.
+    Rename { name: String, new: String },
+}
+
+#[derive(Debug, Args)]
 pub struct LibraryArgs {
     #[command(subcommand)]
     pub action: LibraryAction,
@@ -1156,6 +1212,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Config(a)) => config::config(cwd, a),
         Some(Cmd::Update(a)) => update::update(cwd, a),
         Some(Cmd::Daemon(a)) => daemon::daemon(cwd, a),
+        Some(Cmd::Project(a)) => project::project(cwd, a),
         Some(Cmd::Next(a)) => next::next(cwd, a),
         Some(Cmd::Findings(a)) => review::findings(cwd, a),
         Some(Cmd::Fixed(a)) => fix::fixed(cwd, a),
