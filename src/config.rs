@@ -20,6 +20,13 @@ pub struct Config {
     pub base: String,
     /// Creates an item's worktree. Placeholders: {repo} {id} {branch} {slug} {base}.
     pub worktree: String,
+    /// Where the Assay Office keeps its checkouts: the check slots
+    /// (`<repo>-assay`, `<repo>-assay-2`, …) and each review's checkout
+    /// (`<repo>-review-<id>`). A directory: relative to the main checkout,
+    /// absolute, or starting with `~/`; not inside the git directory.
+    /// Placeholder: {repo}. The default, "..", puts them next to the main
+    /// checkout (ADR 0090).
+    pub assay_dir: String,
     /// The item's branch name. Placeholders: {id} {slug}.
     pub branch: String,
     /// Ships a hallmarked commit. Placeholders: {branch} {id} {base}
@@ -128,6 +135,7 @@ impl Default for Config {
         Config {
             base: "main".into(),
             worktree: "git worktree add ../{repo}-{id} -b {branch}".into(),
+            assay_dir: "..".into(),
             branch: "hm/{id}-{slug}".into(),
             ship: "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body_file}".into(),
             update: "git push --force-with-lease={branch}:{pr_head} origin {branch} && gh pr edit {pr} --base {base}".into(),
@@ -1181,6 +1189,7 @@ impl Config {
             )
             .next(["hall schema config"]));
         }
+        check_assay_dir(&c.assay_dir)?;
         // A glob that doesn't build is dropped when matching, which would
         // switch the security pass off without a word.
         for g in &c.security_review {
@@ -1239,6 +1248,31 @@ impl Config {
         }
         out
     }
+}
+
+/// `assay_dir` names a directory and uses no placeholder but `{repo}`. Where
+/// it resolves to is checked when the assayer uses it, against the repo.
+fn check_assay_dir(dir: &str) -> Result<()> {
+    if dir.trim().is_empty() {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            ".hallmark.toml: assay_dir is empty: name a directory, or remove the key for the default (\"..\")",
+        )
+        .next(["hall schema config"]));
+    }
+    let rest = dir.replace("{repo}", "");
+    if let Some(at) = rest.find('{') {
+        let tail = &rest[at..];
+        let unknown = tail.find('}').map_or(tail, |end| &tail[..=end]);
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                ".hallmark.toml: assay_dir can't use {unknown}: its only placeholder is {{repo}}"
+            ),
+        )
+        .next(["hall schema config"]));
+    }
+    Ok(())
 }
 
 /// Parses "800k", "4M", "1.5M", "1200" into a token count.
@@ -1475,6 +1509,38 @@ max_usd = 0.5
         assert_eq!(e.code, ErrorCode::Usage);
         assert!(e.message.contains("security_review"), "{}", e.message);
         assert!(Config::parse("security_review = [\"src/admin/**\"]\n").is_ok());
+    }
+
+    #[test]
+    fn assay_dir_defaults_to_next_to_the_main_checkout() {
+        assert_eq!(Config::default().assay_dir, "..");
+        assert_eq!(Config::parse("").unwrap().assay_dir, "..");
+        let c = Config::parse("assay_dir = \"../.worktrees/{repo}\"\n").unwrap();
+        assert_eq!(c.assay_dir, "../.worktrees/{repo}");
+    }
+
+    #[test]
+    fn an_empty_assay_dir_is_refused() {
+        for v in ["\"\"", "\"   \""] {
+            let e = Config::parse(&format!("assay_dir = {v}\n")).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Usage);
+            assert!(e.message.contains("assay_dir is empty"), "{}", e.message);
+            assert_eq!(e.next, vec!["hall schema config".to_string()]);
+        }
+    }
+
+    #[test]
+    fn an_assay_dir_placeholder_other_than_repo_is_refused() {
+        for (v, named) in [
+            ("../{id}", "{id}"),
+            ("../.worktrees/{repo}/{slot}", "{slot}"),
+            ("../{repo", "{repo"),
+        ] {
+            let e = Config::parse(&format!("assay_dir = \"{v}\"\n")).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Usage, "{v}");
+            assert!(e.message.contains("assay_dir"), "{}", e.message);
+            assert!(e.message.contains(named), "{v}: {}", e.message);
+        }
     }
 
     #[test]

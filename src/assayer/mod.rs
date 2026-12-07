@@ -77,12 +77,69 @@ pub fn lease_ttl_for(config: &crate::config::Config) -> Duration {
     Duration::seconds(run.max(gate).max(600) + 600)
 }
 
-/// The assayer's own worktree: a sibling of the main checkout,
-/// `../<repo>-assay`, created once and reused so ignored build caches
-/// survive between rounds.
-pub fn worktree_path(repo: &Repo) -> PathBuf {
-    let parent = repo.main_root.parent().unwrap_or(&repo.main_root);
-    parent.join(format!("{}-assay", repo.name))
+/// The assayer's own worktree, `<assay_dir>/<repo>-assay` (by default a
+/// sibling of the main checkout), created once and reused so ignored build
+/// caches survive between rounds.
+pub fn worktree_path(repo: &Repo) -> Result<PathBuf> {
+    Ok(assay_dir(repo)?.join(format!("{}-assay", repo.name)))
+}
+
+/// The directory that holds the Assay Office's checkouts: the `assay_dir`
+/// setting, resolved for this repo (ADR 0090).
+pub fn assay_dir(repo: &Repo) -> Result<PathBuf> {
+    resolve_assay_dir(
+        &repo.config.assay_dir,
+        &repo.main_root,
+        &repo.common_dir,
+        &repo.name,
+        dirs::home_dir().as_deref(),
+    )
+}
+
+/// Resolves an `assay_dir` setting: `{repo}` becomes `name`, a leading `~`
+/// becomes `home`, and a relative path is taken from `main_root`. A
+/// directory inside the git directory (`common_dir`) is refused. The
+/// default, "..", gives the main checkout's parent, as before the setting.
+fn resolve_assay_dir(
+    setting: &str,
+    main_root: &Path,
+    common_dir: &Path,
+    name: &str,
+    home: Option<&Path>,
+) -> Result<PathBuf> {
+    let filled = crate::commands::new::fill(setting, &[("repo", name)]);
+    let after_tilde = if filled == "~" {
+        Some("")
+    } else {
+        filled
+            .strip_prefix("~/")
+            .or_else(|| filled.strip_prefix("~\\").filter(|_| cfg!(windows)))
+    };
+    let dir = match after_tilde {
+        Some(rest) => {
+            let home = home.ok_or_else(|| {
+                HallError::new(
+                    ErrorCode::Usage,
+                    format!("assay_dir is {setting}, but there is no home directory for ~"),
+                )
+                .next(["hall config set assay_dir <an absolute directory>"])
+            })?;
+            paths::resolve(home, Path::new(rest))
+        }
+        None => paths::resolve(main_root, Path::new(&filled)),
+    };
+    if paths::is_within(&dir, &paths::normalize(common_dir)) {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "assay_dir can't be inside the git directory: {} is in {}",
+                paths::display(&dir),
+                paths::display(common_dir)
+            ),
+        )
+        .next(["hall config set assay_dir <a directory outside .git>"]));
+    }
+    Ok(dir)
 }
 
 /// A checkout the assayer works in, at one commit. A check slot is locked
@@ -92,8 +149,9 @@ pub struct Checkout {
     _lock: Option<std::fs::File>,
 }
 
-/// Checks out `sha` for the checks in a free slot of the assay pool:
-/// `../<repo>-assay`, then `../<repo>-assay-2`, … up to `[parallel] checks`.
+/// Checks out `sha` for the checks in a free slot of the assay pool, in
+/// `assay_dir`: `<repo>-assay`, then `<repo>-assay-2`, … up to
+/// `[parallel] checks`.
 /// Slots are reused, so ignored build caches stay warm; tracked changes and
 /// untracked files from an earlier run are discarded.
 pub fn checkout_checks(repo: &Repo, sha: &str) -> Result<Checkout> {
@@ -111,9 +169,9 @@ pub fn checkout_checks(repo: &Repo, sha: &str) -> Result<Checkout> {
             continue;
         }
         let path = if k == 1 {
-            worktree_path(repo)
+            worktree_path(repo)?
         } else {
-            let p = worktree_path(repo);
+            let p = worktree_path(repo)?;
             p.with_file_name(format!(
                 "{}-{k}",
                 p.file_name()
@@ -135,10 +193,10 @@ pub fn checkout_checks(repo: &Repo, sha: &str) -> Result<Checkout> {
 }
 
 /// Checks out `sha` for an item's review: its own worktree,
-/// `../<repo>-review-<id>`, so reviews run side by side. The item's lease
-/// keeps it to one review at a time.
+/// `<assay_dir>/<repo>-review-<id>`, so reviews run side by side. The
+/// item's lease keeps it to one review at a time.
 pub fn checkout_review(repo: &Repo, item: crate::item::ItemId, sha: &str) -> Result<Checkout> {
-    let p = worktree_path(repo);
+    let p = worktree_path(repo)?;
     let path = p.with_file_name(format!("{}-review-{item}", repo.name));
     Ok(Checkout {
         path: checkout_at(repo, &path, sha)?,
@@ -148,7 +206,10 @@ pub fn checkout_review(repo: &Repo, item: crate::item::ItemId, sha: &str) -> Res
 
 /// Removes an item's review checkout once its verdict is recorded.
 pub fn remove_review_checkout(repo: &Repo, item: crate::item::ItemId) {
-    let p = worktree_path(repo);
+    // A setting that doesn't resolve made no checkout to remove.
+    let Ok(p) = worktree_path(repo) else {
+        return;
+    };
     let path = p.with_file_name(format!("{}-review-{item}", repo.name));
     if path.exists() {
         let _ = git::run(
@@ -220,5 +281,110 @@ mod lease_tests {
             lease_ttl_for(&on).num_seconds() - off.num_seconds(),
             verify::TIMEOUT_SECS as i64
         );
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    /// A main checkout `<base>/app` with its `.git`, at canonical paths.
+    fn main_checkout() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(d.path()).unwrap();
+        let main = base.join("app");
+        std::fs::create_dir_all(main.join(".git")).unwrap();
+        (d, base, main)
+    }
+
+    fn resolve(setting: &str, main: &Path, home: Option<&Path>) -> Result<PathBuf> {
+        resolve_assay_dir(setting, main, &main.join(".git"), "app", home)
+    }
+
+    #[test]
+    fn the_default_is_the_main_checkouts_parent_as_before() {
+        let (_d, base, main) = main_checkout();
+        let dir = resolve("..", &main, None).unwrap();
+        assert_eq!(dir, base);
+        // What the path was before `assay_dir`.
+        let before = main.parent().unwrap_or(&main).join("app-assay");
+        assert_eq!(dir.join("app-assay"), before);
+    }
+
+    #[test]
+    fn the_default_for_a_main_checkout_at_the_filesystem_root_is_the_root() {
+        let (_d, base, _) = main_checkout();
+        let root = base.ancestors().last().unwrap().to_path_buf();
+        let dir = resolve_assay_dir("..", &root, &root.join(".git"), "repo", None).unwrap();
+        // Before `assay_dir`: `main_root.parent().unwrap_or(&main_root)`.
+        assert_eq!(dir, root.parent().unwrap_or(&root));
+    }
+
+    #[test]
+    fn a_relative_dir_is_taken_from_the_main_checkout_and_fills_repo() {
+        let (_d, base, main) = main_checkout();
+        assert_eq!(
+            resolve("../.worktrees/{repo}", &main, None).unwrap(),
+            base.join(".worktrees").join("app")
+        );
+        assert_eq!(
+            resolve(".worktrees", &main, None).unwrap(),
+            main.join(".worktrees"),
+            "inside the main checkout is allowed"
+        );
+    }
+
+    #[test]
+    fn an_absolute_dir_is_used_as_it_is() {
+        let (_d, _, main) = main_checkout();
+        let (_o, other, _) = main_checkout();
+        let setting = other.join("checkouts").to_string_lossy().into_owned();
+        assert_eq!(
+            resolve(&setting, &main, None).unwrap(),
+            other.join("checkouts")
+        );
+    }
+
+    #[test]
+    fn a_tilde_is_the_home_directory() {
+        let (_d, _, main) = main_checkout();
+        let (_h, home, _) = main_checkout();
+        assert_eq!(
+            resolve("~/.worktrees/{repo}", &main, Some(&home)).unwrap(),
+            home.join(".worktrees").join("app")
+        );
+        assert_eq!(resolve("~", &main, Some(&home)).unwrap(), home);
+        let e = resolve("~/x", &main, None).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage);
+        assert!(e.message.contains("no home directory"), "{}", e.message);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_separators_work_too() {
+        let (_d, base, main) = main_checkout();
+        let (_h, home, _) = main_checkout();
+        assert_eq!(
+            resolve(r"..\.worktrees\{repo}", &main, None).unwrap(),
+            base.join(".worktrees").join("app")
+        );
+        assert_eq!(
+            resolve(r"~\.worktrees", &main, Some(&home)).unwrap(),
+            home.join(".worktrees")
+        );
+    }
+
+    #[test]
+    fn a_dir_inside_the_git_directory_is_refused() {
+        let (_d, _, main) = main_checkout();
+        for setting in [".git", ".git/hallmark/assay", "./.git/../.git/x"] {
+            let e = resolve(setting, &main, None).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Usage, "{setting}");
+            assert!(
+                e.message.contains("inside the git directory"),
+                "{setting}: {}",
+                e.message
+            );
+        }
     }
 }

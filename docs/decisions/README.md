@@ -23,7 +23,7 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0015](0015-verdicts-findings-and-approval.md) | Verdicts, findings, and who decides approval | Accepted; amended by 0039, 0059 |
 | [0016](0016-budgets-holds-and-pauses.md) | Budgets, holds and pauses | Accepted |
 | [0017](0017-daemon-process-and-pauses.md) | The daemon process: one instance, stop by file, pauses for everyone | Accepted; amended by 0054 |
-| [0018](0018-the-assay-office.md) | The Assay Office: checks, then an isolated review | Accepted |
+| [0018](0018-the-assay-office.md) | The Assay Office: checks, then an isolated review | Accepted; amended by 0090 |
 | [0019](0019-fixer-and-shipper.md) | The fixer, the shipper, and the record | Accepted; amended by 0039, 0053 |
 | [0020](0020-notifications-resume-and-budget-accounting.md) | Notifications, resuming on an answer, and what budgets count | Accepted |
 | [0021](0021-the-library.md) | The Library: learnings as reviewed files, read from the base | Superseded in part by 0027 |
@@ -31,7 +31,7 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0023](0023-packaging-and-releases.md) | Packaging and releases | Accepted; superseded in part by 0067 |
 | [0024](0024-parallel-parts-and-follow-ups.md) | Parallel parts: the Front Desk splits, the session orchestrates, the parent is reviewed once | Accepted; amended by 0068 |
 | [0025](0025-watch-ci-after-shipping.md) | Watch CI after shipping; follow-ups carry it and stack on open PRs | Accepted |
-| [0026](0026-parallel-phases.md) | Every phase runs in parallel, with configurable slots | Accepted |
+| [0026](0026-parallel-phases.md) | Every phase runs in parallel, with configurable slots | Accepted; amended by 0090 |
 | [0027](0027-the-library-stays-local.md) | The Library stays local: learnings live next to the journal | Accepted; superseded in part by 0066 |
 | [0028](0028-grant-the-daily-budget.md) | Grant the daily budget for today, without changing the cap | Accepted |
 | [0029](0029-adopt-open-prs.md) | Adopt open PRs: reopen shipped items, take over the rest | Accepted; amended by 0039, 0042 |
@@ -86,3 +86,4 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0074](0074-hall-ps-and-hall-kill.md) | `hall ps` and `hall kill`: halls that keep running (web, `watch`, `trace --follow`, the terminal app) register a locked run file in the user dir, the daemon is read from its own lock; `hall ps` (`hall -l`) lists them, `hall kill` stops them, `hall web -d` runs the web app detached, `-l` lists and `--kill` stops it | Accepted |
 | [0075](0075-designs-before-building.md) | Designs before building: in grooming, a story the PM marks `visual` gets an HTML prototype in the app's own look and one marked `system` gets Mermaid diagrams (component, sequence, data, state) from a Designer role; the person approves or revises each one (never by default, headless too), and the approved version travels with the item into its criteria, context, review and PR | Proposed; amends 0068 |
 | [0089](0089-the-daemon-skips-a-missing-repo-once.md) | The daemon skips a missing repo once, not every round: each registered repo is opened once a poll; one that's gone or not set up starts no worker jobs, is logged and recorded once when it starts being skipped and once when it's back | Accepted; amends 0014, 0026 |
+| [0090](0090-assay-dir.md) | The Assay Office's checkouts go in `assay_dir`: one directory for the check slots and the review checkouts, relative to the main checkout, absolute or under `~/`, with `{repo}`; the names inside stay fixed; the default `..` keeps today's paths; empty, unknown placeholders and the git directory are refused | Accepted; amends 0018, 0026 |

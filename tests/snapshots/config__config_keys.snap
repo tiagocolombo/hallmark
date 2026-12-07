@@ -3,6 +3,7 @@ source: tests/config.rs
 expression: keys
 ---
 [
+  "repo assay_dir string",
   "repo auto_ready bool",
   "repo base string",
   "repo branch string",
