@@ -415,7 +415,8 @@ and `app-assay-2`, and a review in `~/code/.worktrees/app/app-review-H-0001`.
 After you change `assay_dir`, the next checks and reviews use the new
 directory, and the first checks there start with a cold build cache. Cached
 gate results still count. Hallmark doesn't remove the old slot checkouts,
-which hold their build caches. Remove them yourself:
+which hold their build caches. `hall doctor` lists them (`assay checkouts`)
+with the commands that remove them:
 
 ```sh
 git worktree remove --force ../app-assay     # and ../app-assay-2, …

@@ -96,6 +96,23 @@ pub fn assay_dir(repo: &Repo) -> Result<PathBuf> {
     )
 }
 
+/// True when `file_name` is a name the assayer gives its checkouts:
+/// `<repo>-assay`, `<repo>-assay-<k>` or `<repo>-review-<id>`.
+pub fn is_checkout_name(repo_name: &str, file_name: &str) -> bool {
+    let Some(rest) = file_name.strip_prefix(repo_name) else {
+        return false;
+    };
+    match rest.strip_prefix("-assay") {
+        Some("") => true,
+        Some(slot) => slot
+            .strip_prefix('-')
+            .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())),
+        None => rest
+            .strip_prefix("-review-")
+            .is_some_and(|id| !id.is_empty()),
+    }
+}
+
 /// Resolves an `assay_dir` setting: `{repo}` becomes `name`, a leading `~`
 /// becomes `home`, and a relative path is taken from `main_root`. A
 /// directory inside the git directory (`common_dir`) is refused. The
