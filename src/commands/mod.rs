@@ -49,6 +49,11 @@ pub struct ItemView {
     /// The room this state happens in.
     pub room: String,
     pub branch: String,
+    /// Where the sweeper moved the branch once the item was over
+    /// (`sweep_branches`, ADR 0091): `git branch <branch> <branch_ref>`
+    /// brings it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_ref: Option<String>,
     pub worktree: String,
     pub base: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +111,7 @@ impl From<&Item> for ItemView {
             state: i.state,
             room: i.state.room().into(),
             branch: i.branch.clone(),
+            branch_ref: i.branch_ref.clone(),
             worktree: i.worktree.clone(),
             base: i.base.clone(),
             issue: i.issue.clone(),

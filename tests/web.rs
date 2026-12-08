@@ -339,6 +339,39 @@ fn the_diff_is_the_items_branch_against_its_base() {
 }
 
 #[test]
+fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let r = env.hall(&env.repo, &["drop", &id, "--reason", "not needed"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // `sweep_branches` moves the dropped item's branch (ADR 0091). It never
+    // went to review, so it has no frozen commit to fall back on.
+    let r = env.hall(&env.repo, &["config", "set", "sweep_branches", "true"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let r = env.hall(&env.repo, &["daemon", "run", "--once", "--only", "sweeper"]);
+    assert_eq!(r.json["steps"][0]["progress"], "worked", "{}", r.stdout);
+    let web = start(&env);
+    let repo = path(&env)
+        .replace('/', "%2F")
+        .replace(':', "%3A")
+        .replace('\\', "%5C");
+    let (code, d) = web.get(&format!("/api/diff?repo={repo}&id={id}"));
+    assert_eq!(code, 200, "{d}");
+    assert_eq!(
+        d["range"],
+        format!("main...refs/hallmark/items/{id}").as_str()
+    );
+    let lines: Vec<&str> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(lines.contains(&"+retry 6 times"), "{lines:?}");
+}
+
+#[test]
 fn a_taken_port_is_an_error_when_you_asked_for_it() {
     let env = Env::initialized();
     let web = start(&env);
