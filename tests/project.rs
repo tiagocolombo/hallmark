@@ -314,3 +314,151 @@ fn every_reply_matches_its_schema() {
         assert!(props.get(key).is_some(), "{key} isn't in the schema");
     }
 }
+
+/// A refused `add` changes nothing.
+#[test]
+fn add_refuses_a_taken_name_before_touching_the_repository() {
+    let env = env();
+    assert_eq!(env.hall(&env.root, &["project", "new", "app"]).code, 0);
+    let r = env.hall(&env.root, &["project", "add", &p(&env.repo)]);
+    assert_eq!(r.json["error"]["code"], "USAGE", "{}", r.stdout);
+    assert!(!env.repo.join(".hallmark.toml").exists());
+    let repos = registry(&env)["repos"].as_array().unwrap().clone();
+    assert_eq!(repos.len(), 1, "{repos:?}");
+}
+
+#[test]
+fn new_accepts_an_existing_empty_folder() {
+    let env = env();
+    let dir = env.root.join("empty");
+    std::fs::create_dir_all(&dir).unwrap();
+    let r = env.hall(&env.root, &["project", "new", "x", "--path", &p(&dir)]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn add_again_keeps_the_autopilot() {
+    let env = env();
+    let path = p(&env.repo);
+    let r = env.hall(
+        &env.root,
+        &["project", "add", &path, "--autopilot", "manual"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let r = env.hall(&env.root, &["project", "add", &path]);
+    assert_eq!(r.json["changed"], false, "{}", r.stdout);
+    assert_eq!(r.json["project"]["autopilot"], "manual");
+}
+
+/// A `new` that failed at the commit is finished by running it again.
+#[test]
+fn new_run_again_finishes_after_a_failed_commit() {
+    let env = env();
+    let out = env
+        .cmd(&env.root)
+        .args(["project", "new", "late", "--brief", "idea", "--json"])
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .env("GIT_CONFIG_KEY_1", "gpg.program")
+        .env("GIT_CONFIG_VALUE_1", "hall-no-such-gpg")
+        .output()
+        .unwrap();
+    assert_ne!(common::reply(out).code, 0);
+    assert!(
+        !env.home.join("repos.json").exists() || entry(&env, "late") == Value::Null,
+        "nothing half-made is registered"
+    );
+    let r = env.hall(&env.root, &["project", "new", "late"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["project"]["origin"], "created");
+    assert!(r.json["brief"].is_string(), "{}", r.stdout);
+    let dir = env.root.join("projects").join("late");
+    assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn new_refuses_a_registered_project_whose_folder_is_gone() {
+    let env = env();
+    assert_eq!(env.hall(&env.root, &["project", "new", "gone"]).code, 0);
+    std::fs::remove_dir_all(env.root.join("projects").join("gone")).unwrap();
+    let r = env.hall(&env.root, &["project", "new", "gone"]);
+    assert_eq!(r.json["error"]["code"], "USAGE", "{}", r.stdout);
+    assert_eq!(r.json["error"]["next"][0], "hall project remove gone");
+}
+
+/// A path with a space stays one argument in `next`.
+#[test]
+fn next_quotes_paths_and_names() {
+    let env = env();
+    let r = env.hall(&env.root, &["project", "new", "recipe box"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let q = if cfg!(windows) { '"' } else { '\'' };
+    let path = r.json["project"]["path"].as_str().unwrap().to_string();
+    assert_eq!(r.json["next"][0], format!("cd {q}{path}{q}"));
+    let r = env.hall(&env.root, &["project", "remove", "recipe box"]);
+    assert_eq!(r.json["next"][0], format!("hall project add {q}{path}{q}"));
+}
+
+/// The whole JSON of `new` and `list`, so a changed reply is noticed.
+#[test]
+fn the_json_replies_are_pinned() {
+    let env = env();
+    let new = env.hall(&env.root, &["project", "new", "pin"]);
+    assert_eq!(new.code, 0, "{}", new.stdout);
+    let root = env.root.join("projects");
+    let path = new.json["project"]["path"].clone();
+    assert_eq!(path, p(&root.join("pin")));
+    let project = json!({
+        "name": "pin",
+        "path": path,
+        "target": "local",
+        "autopilot": "autopilot",
+        "memory": "local",
+        "origin": "created",
+        "created_at": new.json["project"]["created_at"],
+        "status": "ok",
+    });
+    let mut got = new.json.clone();
+    let next = got.as_object_mut().unwrap().remove("next").unwrap();
+    assert_eq!(
+        got,
+        json!({"action": "new", "changed": true, "project": project})
+    );
+    assert_eq!(next[1], "hall new \"<request>\"");
+    assert_eq!(next[2], "hall project list");
+
+    let list = env.hall(&env.root, &["project", "list"]);
+    assert_eq!(
+        list.json,
+        json!({
+            "action": "list",
+            "changed": false,
+            "projects": [project],
+            "root": p(&root),
+            "next": ["hall project new <name>", "hall project add <path>"],
+        })
+    );
+}
+
+#[test]
+fn rename_of_an_unknown_name_onto_a_taken_one_is_not_found() {
+    let env = env();
+    assert_eq!(env.hall(&env.root, &["project", "new", "recipes"]).code, 0);
+    let r = env.hall(&env.root, &["project", "rename", "recipe-bx", "recipes"]);
+    assert_eq!(r.json["error"]["code"], "PROJECT_NOT_FOUND", "{}", r.stdout);
+}
+
+#[test]
+fn a_broken_registry_is_backed_up_before_it_is_replaced() {
+    let env = env();
+    let broken = "{\"repos\": [],}";
+    std::fs::write(env.home.join("repos.json"), broken).unwrap();
+    assert_eq!(env.hall(&env.root, &["project", "new", "x"]).code, 0);
+    assert_eq!(
+        std::fs::read_to_string(env.home.join("repos.json.bak")).unwrap(),
+        broken
+    );
+}

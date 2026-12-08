@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{InitArgs, ProjectAction, ProjectArgs};
+use crate::commands::new::shell_quote;
 use crate::config::UserConfig;
 use crate::error::{ErrorCode, HallError, Result};
 use crate::git;
@@ -22,6 +23,10 @@ use super::init::{Autopilot, MemoryPlace, Origin, RegisteredRepo, Registry, Targ
 /// Where `hall project new` keeps the brief, under the journal's directory:
 /// the first entry of the project memory (ADR 0077).
 pub const BRIEF: &str = "memory/product/vision.md";
+
+/// Marks, inside `.git`, a project `hall project new` hasn't finished, so
+/// running it again picks up where it stopped.
+const UNFINISHED: &str = "hallmark-new";
 
 /// The identity a new project's first commit uses when git has none.
 const FALLBACK_NAME: &str = "Hallmark";
@@ -53,7 +58,8 @@ pub struct ProjectOut {
 pub struct ProjectLine {
     #[serde(flatten)]
     pub entry: RegisteredRepo,
-    /// `ok`, `missing` (the folder is gone) or `not_initialized`.
+    /// `ok`, `missing` (the folder is gone), `not_initialized` or `error` (it
+    /// can't be read, such as a `.hallmark.toml` that doesn't parse).
     pub status: String,
 }
 
@@ -223,40 +229,54 @@ fn new(
     let dir = paths::normalize(&dir);
     let reg = Registry::load();
 
-    // Already made: the same reply, nothing touched.
-    if let Some(e) = reg.by_path(&dir)
-        && e.origin == Origin::Created
-        && e.name == name
-    {
-        let mut r = reply("new", false, e, next_for(e));
-        if dir_of_brief(&dir).is_some_and(|b| b.is_file()) {
-            r = with_brief(r, &dir);
+    if let Some(e) = reg.repos.iter().find(|r| r.name == name) {
+        if matches!(status_of(e).as_str(), "missing" | "not_initialized") {
+            return Err(HallError::usage(format!(
+                "a project named `{name}` is registered at {}, \
+                 but that folder is gone or no longer set up",
+                e.path
+            ))
+            .next([
+                format!("hall project remove {}", shell_quote(name)),
+                "hall project list".into(),
+            ]));
         }
-        return Ok(r);
-    }
-    if let Some(other) = reg.repos.iter().find(|r| r.name == name) {
+        // Already made: the same reply, nothing touched.
+        if e.origin == Origin::Created && e.path == paths::display(&dir) {
+            let mut r = reply("new", false, e, next_for(e));
+            if dir_of_brief(&dir).is_some_and(|b| b.is_file()) {
+                r = with_brief(r, &dir);
+            }
+            return Ok(r);
+        }
         return Err(HallError::usage(format!(
             "a project named `{name}` is already registered at {}",
-            other.path
+            e.path
         ))
         .next([
-            format!("hall project rename {name} <new name>"),
+            format!("hall project rename {} <new name>", shell_quote(name)),
             "hall project list".into(),
         ]));
     }
-    if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
+    let unfinished = dir.join(".git").join(UNFINISHED);
+    let resumes = fs::read_to_string(&unfinished).is_ok_and(|n| n == name);
+    if !resumes && dir.exists() && fs::read_dir(&dir)?.next().is_some() {
         return Err(HallError::usage(format!(
             "{} exists and isn't empty, so it isn't a new project",
             paths::display(&dir)
         ))
         .next([
-            format!("hall project add {}", paths::display(&dir)),
-            format!("hall project new {name} --path <an empty folder>"),
+            format!("hall project add {}", shell_quote(&paths::display(&dir))),
+            format!(
+                "hall project new {} --path <an empty folder>",
+                shell_quote(name)
+            ),
         ]));
     }
 
     fs::create_dir_all(&dir)?;
     git::run(&dir, &["init", "-q", "-b", "main"])?;
+    fs::write(&unfinished, name)?;
     if git::run(&dir, &["config", "user.email"])
         .map(|s| s.trim().is_empty())
         .unwrap_or(true)
@@ -264,8 +284,11 @@ fn new(
         git::run(&dir, &["config", "user.name", FALLBACK_NAME])?;
         git::run(&dir, &["config", "user.email", FALLBACK_EMAIL])?;
     }
-    fs::write(dir.join("README.md"), format!("# {name}\n"))?;
-    super::init::init(
+    let readme = dir.join("README.md");
+    if !readme.is_file() {
+        fs::write(&readme, format!("# {name}\n"))?;
+    }
+    super::init::set_up(
         &dir,
         InitArgs {
             capture: None,
@@ -274,6 +297,7 @@ fn new(
             defaults: true,
         },
         Mode::Json,
+        false,
     )?;
     let repo = Repo::discover(&dir)?;
     if let Some(b) = &brief {
@@ -281,11 +305,13 @@ fn new(
         fs::create_dir_all(path.parent().expect("has parent"))?;
         fs::write(&path, b)?;
     }
-    git::run(&dir, &["add", "-A"])?;
-    git::run(
-        &dir,
-        &["commit", "-q", "-m", &format!("Start {name} with Hallmark")],
-    )?;
+    if git::run(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+        git::run(&dir, &["add", "-A"])?;
+        git::run(
+            &dir,
+            &["commit", "-q", "-m", &format!("Start {name} with Hallmark")],
+        )?;
+    }
 
     let entry = RegisteredRepo {
         name: name.into(),
@@ -295,10 +321,12 @@ fn new(
         memory,
         origin: Origin::Created,
         created_at: Some(chrono::Utc::now()),
+        previous_name: None,
     };
     upsert(entry.clone())?;
+    fs::remove_file(&unfinished)?;
     let mut r = reply("new", true, &entry, next_for(&entry));
-    if brief.is_some() {
+    if repo.hall.root.join(BRIEF).is_file() {
         r = with_brief(r, &repo.main_root);
     }
     Ok(r)
@@ -322,7 +350,7 @@ fn with_brief(mut r: Response, dir: &Path) -> Response {
 
 fn next_for(e: &RegisteredRepo) -> Vec<String> {
     vec![
-        format!("cd {}", e.path),
+        format!("cd {}", shell_quote(&e.path)),
         "hall new \"<request>\"".into(),
         "hall project list".into(),
     ]
@@ -364,7 +392,7 @@ fn add(
         .next([format!(
             "hall project new {}",
             dir.file_name()
-                .map(|n| n.to_string_lossy().to_string())
+                .map(|n| shell_quote(&n.to_string_lossy()))
                 .unwrap_or_else(|| "<name>".into())
         )]));
     }
@@ -374,22 +402,11 @@ fn add(
     }
     // Read before `hall init`, which registers the repo itself.
     let before = Registry::load().by_path(&repo.main_root).cloned();
-    if !repo.initialized() {
-        super::init::init(
-            &repo.main_root,
-            InitArgs {
-                capture: None,
-                base: None,
-                no_claude_md: false,
-                defaults: true,
-            },
-            Mode::Json,
-        )?;
-    }
-    let reg = Registry::load();
     let name = name
         .or_else(|| before.as_ref().map(|b| b.name.clone()))
         .unwrap_or_else(|| repo.name.clone());
+    // Checked before anything is written, so a refusal changes nothing.
+    let reg = Registry::load();
     if let Some(other) = reg
         .repos
         .iter()
@@ -401,11 +418,27 @@ fn add(
         ))
         .next([format!(
             "hall project add {} --name <another name>",
-            paths::display(&dir)
+            shell_quote(&paths::display(&dir))
         )]));
     }
-    // What `hall init` registered is an added project with defaults: fill in
-    // what this repository really is, keeping a created project's origin.
+    if !repo.initialized() {
+        super::init::set_up(
+            &repo.main_root,
+            InitArgs {
+                capture: None,
+                base: None,
+                no_claude_md: false,
+                defaults: true,
+            },
+            Mode::Json,
+            false,
+        )?;
+    }
+    // Fill in what this repository really is, keeping what was chosen before.
+    let previous_name = before
+        .as_ref()
+        .filter(|b| b.name == name)
+        .and_then(|b| b.previous_name.clone());
     let entry = RegisteredRepo {
         name,
         path: paths::display(&repo.main_root),
@@ -415,12 +448,7 @@ fn add(
             Target::Local
         },
         autopilot: autopilot
-            .or_else(|| {
-                before
-                    .as_ref()
-                    .filter(|b| b.origin == Origin::Created)
-                    .map(|b| b.autopilot)
-            })
+            .or_else(|| before.as_ref().map(|b| b.autopilot))
             .unwrap_or(Autopilot::Assisted),
         memory: memory
             .or_else(|| before.as_ref().map(|b| b.memory))
@@ -430,6 +458,7 @@ fn add(
             .as_ref()
             .and_then(|b| b.created_at)
             .or_else(|| Some(chrono::Utc::now())),
+        previous_name,
     };
     let changed = before.as_ref() != Some(&entry);
     if changed {
@@ -475,7 +504,7 @@ fn remove(name: &str) -> Result<Response> {
         true,
         &entry,
         vec![
-            format!("hall project add {}", entry.path),
+            format!("hall project add {}", shell_quote(&entry.path)),
             "hall project list".into(),
         ],
     ))
@@ -484,12 +513,17 @@ fn remove(name: &str) -> Result<Response> {
 fn rename(name: &str, new: &str) -> Result<Response> {
     check_name(new)?;
     let mut reg = Registry::load();
-    // Already renamed: the same reply.
-    if name != new
-        && !reg.repos.iter().any(|r| r.name == name)
-        && let Some(e) = reg.repos.iter().find(|r| r.name == new)
-    {
-        return Ok(reply("rename", false, e, vec!["hall project list".into()]));
+    if !reg.repos.iter().any(|r| r.name == name) {
+        // Already renamed: the same reply.
+        return match reg
+            .repos
+            .iter()
+            .filter(|r| r.name == new)
+            .find(|r| r.previous_name.as_deref() == Some(name))
+        {
+            Some(e) => Ok(reply("rename", false, e, vec!["hall project list".into()])),
+            None => Err(not_found(name)),
+        };
     }
     if name != new && reg.repos.iter().any(|r| r.name == new) {
         return Err(
@@ -501,7 +535,9 @@ fn rename(name: &str, new: &str) -> Result<Response> {
         return Err(not_found(name));
     };
     let changed = e.name != new;
-    e.name = new.into();
+    if changed {
+        e.previous_name = Some(std::mem::replace(&mut e.name, new.into()));
+    }
     let entry = e.clone();
     if changed {
         reg.save()?;
@@ -537,5 +573,65 @@ mod tests {
         assert_eq!(e.memory, MemoryPlace::Local);
         assert_eq!(e.origin, Origin::Added);
         assert_eq!(e.created_at, None);
+    }
+
+    #[test]
+    fn the_text_replies_are_pinned() {
+        let entry: RegisteredRepo =
+            serde_json::from_str(r#"{"name":"app","path":"/repos/app"}"#).unwrap();
+        let out = |action: &str, changed: bool| ProjectOut {
+            action: action.into(),
+            changed,
+            project: Some(ProjectLine {
+                entry: entry.clone(),
+                status: "missing".into(),
+            }),
+            projects: vec![],
+            brief: None,
+            root: None,
+        };
+        let row = format!(
+            "{:16} {:9} {:9} {:7} /repos/app  (missing)",
+            "app", "github", "assisted", "added"
+        );
+        assert_eq!(out("new", true).render(), format!("Created {row}\n"));
+        assert_eq!(out("add", false).render(), format!("Already so: {row}\n"));
+
+        let mut list = out("list", false);
+        assert_eq!(list.render(), "No projects yet.\n");
+        list.projects = vec![ProjectLine {
+            entry: entry.clone(),
+            status: "ok".into(),
+        }];
+        assert_eq!(
+            list.render(),
+            format!(
+                "{:16} {:9} {:9} {:7} /repos/app\n",
+                "app", "github", "assisted", "added"
+            )
+        );
+    }
+
+    #[test]
+    fn the_brief_line_goes_before_next() {
+        let dir = tempfile::tempdir().unwrap();
+        git::run(dir.path(), &["init", "-q"]).unwrap();
+        let r = Response::new(
+            ProjectOut {
+                action: "list".into(),
+                changed: false,
+                project: None,
+                projects: vec![],
+                brief: None,
+                root: None,
+            },
+            vec!["hall project list".into()],
+        );
+        let r = with_brief(r, dir.path());
+        let brief = r.value["brief"].as_str().unwrap().to_string();
+        assert!(brief.ends_with(BRIEF), "{brief}");
+        let (before, after) = r.text.split_once("\nnext:").unwrap();
+        assert!(before.contains(&format!("Brief: {brief}\n")), "{}", r.text);
+        assert!(after.contains("hall project list"), "{}", r.text);
     }
 }

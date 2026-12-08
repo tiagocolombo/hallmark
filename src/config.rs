@@ -998,7 +998,8 @@ pub struct Projects {
 }
 
 impl Projects {
-    /// The projects root, with a leading `~` expanded.
+    /// The projects root, with a leading `~` expanded. A relative path is
+    /// taken from the home directory, so it names one folder from anywhere.
     pub fn root_dir(&self) -> PathBuf {
         let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
         match self
@@ -1011,7 +1012,8 @@ impl Projects {
             Some("~") => home,
             Some(r) => match r.strip_prefix("~/").or_else(|| r.strip_prefix("~\\")) {
                 Some(rest) => home.join(rest),
-                None => PathBuf::from(r),
+                // `join` keeps an absolute path as it is.
+                None => home.join(r),
             },
         }
     }
@@ -1377,6 +1379,24 @@ fn toml_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_projects_root_names_one_folder() {
+        let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+        let root = |r: Option<&str>| {
+            Projects {
+                root: r.map(str::to_string),
+            }
+            .root_dir()
+        };
+        assert_eq!(root(None), home.join("hallmark"));
+        assert_eq!(root(Some("")), home.join("hallmark"));
+        assert_eq!(root(Some("~")), home);
+        assert_eq!(root(Some("~/code")), home.join("code"));
+        assert_eq!(root(Some("code")), home.join("code"));
+        let absolute = std::env::temp_dir().join("projects");
+        assert_eq!(root(absolute.to_str()), absolute);
+    }
 
     #[test]
     fn empty_file_gives_defaults() {

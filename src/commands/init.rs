@@ -104,6 +104,12 @@ impl Render for InitOut {
 }
 
 pub fn init(cwd: &Path, a: InitArgs, mode: Mode) -> Result<Response> {
+    set_up(cwd, a, mode, true)
+}
+
+/// [`init`], with the choice of leaving the registry alone: `hall project`
+/// writes its own entry once everything else has worked.
+pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     let root = repo.toplevel.clone();
     let mut created = Vec::new();
@@ -179,7 +185,9 @@ pub fn init(cwd: &Path, a: InitArgs, mode: Mode) -> Result<Response> {
 
     repo.hall.create()?;
     Index::synced(&repo.hall)?;
-    register(&repo.main_root, &repo.name)?;
+    if list {
+        register(&repo.main_root, &repo.name)?;
+    }
 
     let out = InitOut {
         repo: repo.name.clone(),
@@ -302,6 +310,10 @@ pub struct RegisteredRepo {
     pub origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The name before the last `hall project rename`, so running that
+    /// rename again is recognised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_name: Option<String>,
 }
 
 /// Where finished work goes.
@@ -371,10 +383,15 @@ impl Registry {
     }
 
     /// Writes it whole, through a temporary file, so a reader never sees half
-    /// of it.
+    /// of it. A file there that doesn't parse is kept as `repos.json.bak`.
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
         fs::create_dir_all(path.parent().expect("has parent"))?;
+        if let Ok(old) = fs::read_to_string(&path)
+            && serde_json::from_str::<Registry>(&old).is_err()
+        {
+            fs::write(path.with_extension("json.bak"), old)?;
+        }
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
         fs::rename(&tmp, &path)?;
@@ -401,6 +418,7 @@ fn register(root: &Path, name: &str) -> Result<()> {
             memory: MemoryPlace::default(),
             origin: Origin::Added,
             created_at: Some(chrono::Utc::now()),
+            previous_name: None,
         });
         reg.save()?;
     }

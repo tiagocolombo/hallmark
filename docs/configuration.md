@@ -548,8 +548,9 @@ by default (ADR 0080). To use another folder:
 root = "~/code"     # a leading ~ is your home directory
 ```
 
-or `hall config set --user projects.root ~/code`. `--path` on `hall project
-new` puts one project anywhere.
+or `hall config set --user projects.root ~/code`. A relative path is taken
+from your home directory too. `--path` on `hall project new` puts one project
+anywhere.
 
 ## Budgets
 

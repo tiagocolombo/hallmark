@@ -26,6 +26,8 @@ and `hall web` read (ADR 0080).
   registered before 0.4 read as added, `github`, `assisted` and `local`.
 - `hall project list`, `remove` (it never deletes files) and `rename` keep
   the registry.
+- A `repos.json` that doesn't parse (a hand edit gone wrong) reads as empty,
+  and is kept as `repos.json.bak` when the registry is next written.
 
 ## The rooms
 
