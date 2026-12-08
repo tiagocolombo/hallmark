@@ -1325,7 +1325,7 @@ impl App {
         let rev = item
             .frozen_sha
             .clone()
-            .unwrap_or_else(|| item.branch.clone());
+            .unwrap_or_else(|| item.tip().to_string());
         let wt = PathBuf::from(&item.worktree);
         let dir = if wt.is_dir() { wt } else { repo.path.clone() };
         let range = format!("{}...{}", item.base, rev);

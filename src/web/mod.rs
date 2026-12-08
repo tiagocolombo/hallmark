@@ -656,7 +656,7 @@ fn wait(child: &mut std::process::Child, limit: Duration) -> Option<i32> {
 
 /// `GET /api/diff?repo=…&id=…`: `git diff <base>...<commit>` for the item,
 /// as the terminal app's diff view shows it: its frozen commit, else its
-/// branch.
+/// branch, or the ref the sweeper moved it to (ADR 0091).
 fn api_diff(ctx: &Ctx, query: &str) -> Result<Value> {
     let param = |k: &str| {
         query
@@ -675,6 +675,7 @@ fn api_diff(ctx: &Ctx, query: &str) -> Result<Value> {
     let base = item["base"].as_str().unwrap_or("main");
     let rev = item["sha"]
         .as_str()
+        .or(item["branch_ref"].as_str())
         .or(item["branch"].as_str())
         .unwrap_or("HEAD");
     let range = format!("{base}...{rev}");

@@ -152,6 +152,65 @@ fn a_merged_pr_is_history_and_starts_a_new_item() {
 }
 
 #[test]
+fn adopt_pr_says_how_to_bring_back_a_swept_branch() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (id, wt, sha, _) = shipped(&env, &gh);
+    let branch = branch_of(&wt);
+    // The PR was closed, so the sweeper took the worktree and, with
+    // `sweep_branches` (ADR 0091), the branch.
+    append(
+        &env,
+        &id,
+        "delivery",
+        hallmark::event::Body::Delivered {
+            pr_url: URL.into(),
+            outcome: "closed".into(),
+        },
+    );
+    set_config(&env, "sweep_branches", "true");
+    let (code, r) = hall_gh(
+        &env,
+        &gh,
+        &env.repo,
+        &["daemon", "run", "--once", "--only", "sweeper"],
+    );
+    assert_eq!(code, 0, "{r}");
+    assert!(!wt.exists());
+    assert!(git(&env.repo, &["branch", "--list", &branch]).is_empty());
+
+    // Opened again on GitHub: the item can come back, once its branch does.
+    pr(&gh, "OPEN", &branch, &sha);
+    let (code, e) = hall_gh(&env, &gh, &env.repo, &["adopt", "--pr", "1"]);
+    assert_eq!(code, 4, "{e}");
+    assert_eq!(e["error"]["code"], "WRONG_STATE");
+    let next: Vec<&str> = e["error"]["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        next[0],
+        format!("git branch {branch} refs/hallmark/items/{id}"),
+        "{e}"
+    );
+    assert!(next[1].starts_with("git worktree add "), "{e}");
+
+    git(
+        &env.repo,
+        &["branch", &branch, &format!("refs/hallmark/items/{id}")],
+    );
+    git(&env.repo, &["worktree", "add", "-q", &p(&wt), &branch]);
+    let (code, r) = hall_gh(&env, &gh, &wt, &["adopt"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(r["reopened"], true, "{r}");
+    let (_, status) = hall_gh(&env, &gh, &env.repo, &["status", &id]);
+    assert!(status.get("branch_ref").is_none(), "{status}");
+    assert_eq!(status["branch"], branch.as_str());
+}
+
+#[test]
 fn a_rebased_item_updates_its_pr_under_a_lease() {
     let env = Env::initialized();
     let gh = fake_gh(&env);

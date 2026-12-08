@@ -149,9 +149,10 @@ fn earlier(e: &Event, store: &Store) -> Applied {
     }
 }
 
-/// Paths the item changed against its base, when its branch still exists.
+/// Paths the item changed against its base, when its branch, or the ref
+/// the sweeper moved it to, still exists.
 fn changed_paths(repo: &Repo, item: &Item) -> Vec<String> {
-    let range = format!("{}...{}", item.base, item.branch);
+    let range = format!("{}...{}", item.base, item.tip());
     crate::git::run(&repo.main_root, &["diff", "--name-only", &range])
         .map(|s| s.lines().map(String::from).collect())
         .unwrap_or_default()

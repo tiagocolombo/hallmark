@@ -21,7 +21,7 @@ macOS, `xdg-open` on Linux, `start` on Windows).
 | Repair Shop | A fixer addresses failing checks and findings | the fixer |
 | Stamping Room | The approved commit gets its hallmark, a git note | the assayer |
 | Dispatch Dock | Rebases onto the latest base, then the ship command opens the PR with a What, Why, How, Testing, How to revert and Risk description (ADR 0057, 0063) (or `update` updates an adopted one), posts the review as a PR comment, and the item closes | the shipper |
-| Delivery Office | Watches each PR until it merges. A conflict or new review comments send it back to development, where a headless dev run rebases it or addresses them and sends it to review; a rebase that leaves the approved change as it was keeps its approval, with no review. With the merger on, it merges each ready PR itself, one at a time, in dependency order, and brings each PR up to date only at its turn. Once the PR merges or closes, the item's worktree is removed; its branch and journal stay. For 30 days after a merge, the base is watched for a revert of the PR (not one merged with GitHub's "Rebase and merge", whose commits can't be matched, ADR 0061): one is recorded on the item, lands in your inbox, counts in `hall stats` and sends the item back to the librarian as a miss | the delivery and delivery-watch workers, the merger, the CI watch, the sweeper, the reverts worker |
+| Delivery Office | Watches each PR until it merges. A conflict or new review comments send it back to development, where a headless dev run rebases it or addresses them and sends it to review; a rebase that leaves the approved change as it was keeps its approval, with no review. With the merger on, it merges each ready PR itself, one at a time, in dependency order, and brings each PR up to date only at its turn. Once the PR merges or closes, the item's worktree is removed; its branch and journal stay, or with `sweep_branches` the branch moves to `refs/hallmark/items/<id>`. For 30 days after a merge, the base is watched for a revert of the PR (not one merged with GitHub's "Rebase and merge", whose commits can't be matched, ADR 0061): one is recorded on the item, lands in your inbox, counts in `hall stats` and sends the item back to the librarian as a miss | the delivery and delivery-watch workers, the merger, the CI watch, the sweeper, the reverts worker |
 
 ## An item's states
 
@@ -117,11 +117,13 @@ From the replay in the design page:
    the merger does once its CI is green and nothing ahead of it in the queue
    is ready ([ADR 0048](decisions/0048-the-merger.md)). The Delivery office
    records it, and the sweeper removes H-0042's worktree. The branch stays
-   ([ADR 0040](decisions/0040-sweep-finished-worktrees.md)). The Gazette is
-   reprinted to say it merged, with no model run. With `[library] commit =
-   true`, the librarian then starts a records item, `Records: Gazette for
-   H-0042; 1 learning`, which carries the page and the accepted learnings to
-   the base through review like any other item
+   ([ADR 0040](decisions/0040-sweep-finished-worktrees.md)), or, with
+   `sweep_branches = true`, moves to `refs/hallmark/items/H-0042`
+   ([ADR 0091](decisions/0091-the-sweeper-moves-finished-branches.md)).
+   The Gazette is reprinted to say it merged, with no model run. With
+   `[library] commit = true`, the librarian then starts a records item,
+   `Records: Gazette for H-0042; 1 learning`, which carries the page and
+   the accepted learnings to the base through review like any other item
    ([ADR 0066](decisions/0066-records-in-the-repo.md)).
 
 Steps 5–9 are the daemon's work. Each model run in them (the review, a fix)

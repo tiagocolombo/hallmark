@@ -82,6 +82,11 @@ pub struct Config {
     pub auto_ready: bool,
     /// The watchman flags items with no event for this long.
     pub stuck_after: String,
+    /// The sweeper moves the branch of each item that is over (merged,
+    /// closed, dropped) out of `git branch`, to `refs/hallmark/items/<id>`,
+    /// so its commits stay (ADR 0091). Only branches Hallmark made, and never
+    /// one a worktree has checked out or an open item uses.
+    pub sweep_branches: bool,
     /// "all", or a list of lens names.
     pub lenses: Lenses,
     /// Paths whose changes get a second, security-only review pass at
@@ -145,6 +150,7 @@ impl Default for Config {
             auto_ready: true,
             verify: "off".into(),
             stuck_after: "30m".into(),
+            sweep_branches: false,
             lenses: Lenses::All("all".into()),
             security_review: Vec::new(),
             rules: vec!["CLAUDE.md".into(), "AGENTS.md".into()],
