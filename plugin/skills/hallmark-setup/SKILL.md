@@ -73,7 +73,9 @@ are happy with.
      (`{body_file}` is the What, Why, How, Testing, How to revert and Risk description);
    - `update`, with those of `ship`, plus `{pr}` and `{pr_head}`;
    - `review_comment`, which posts each review as a PR comment, with `{pr}
-     {review_file} {branch} {id} {base}`; empty for none.
+     {review_file} {branch} {id} {base}`; empty for none;
+   - `sweep_branches`: `true` moves the branch of each finished item out of
+     `git branch`, to `refs/hallmark/items/<id>` (ADR 0091). Off by default.
 6. **Models and budget**:
    - `budget.review_model`, `budget.fix_model`, `budget.intake_model`,
      `budget.intake_fast_model` (default haiku, used when nothing else is

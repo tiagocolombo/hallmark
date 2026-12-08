@@ -432,6 +432,7 @@ claude_args = []                # extra arguments for every headless run
 max_rejects = 3
 max_check_failures = 3          # failed checks in a row before a `checks` hold
 stuck_after = "30m"
+sweep_branches = false          # true: finished items' branches move to refs/hallmark/items/<id>
 lenses      = "all"
 rules       = ["CLAUDE.md", "AGENTS.md"]
 
@@ -887,7 +888,12 @@ Delivery office. It runs `git worktree remove` without `--force`, so a dirty
 worktree is kept and said once in the live log. It never touches the main
 checkout, a worktree on another branch, or one a live item still uses. It
 records `worktree_removed`, and the branch and journal stay. `hall drop` and
-`hall merge` remove their own worktrees, unless `--keep-worktree`.
+`hall merge` remove their own worktrees, unless `--keep-worktree`. With
+`sweep_branches = true` it also moves the branch of each item that is over,
+dropped items and merged parts too, to `refs/hallmark/items/<id>`, one per
+pass, and records `branch_swept` (ADR 0091). Only branches Hallmark made, never
+one a worktree has checked out or that an open item uses as its branch or
+base. The diff views and the librarian read that ref when the branch is gone.
 
 **What an item is doing now.** `hall status <id>`, `hall watch`, the inbox,
 the hooks, the HUD and the terminal app read one derived **now** block: the

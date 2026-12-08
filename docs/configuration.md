@@ -65,6 +65,7 @@ verify      = "off"         # or a model ("sonnet"): refutes blocking findings b
 max_check_failures = 3      # failed checks in a row before the item is held for you; 0 for never
 auto_ready  = true          # propose-ready goes straight to review when nothing is left to confirm
 stuck_after = "30m"
+sweep_branches = false      # true: the sweeper moves the branches of finished items to refs/hallmark/items/<id>
 lenses      = "all"
 security_review = []        # paths whose changes get a second, security-only review pass (ADR 0064)
 rules       = ["CLAUDE.md", "AGENTS.md"]
@@ -238,6 +239,39 @@ still loads. That includes `reviewer`, which earlier versions listed but never
 read: the review always runs through `claude -p` (the principal-engineer
 agent), and only the fix engine can be swapped, with `fixer`. A file that
 still sets `reviewer` loads as before; delete the line when convenient.
+
+## Branches of finished items
+
+The sweeper removes the worktree of each finished item and keeps its branch
+([ADR 0040](decisions/0040-sweep-finished-worktrees.md)), so `git branch`
+lists every item there ever was. With `sweep_branches = true`, it also moves
+the branch of each item that is over out of `git branch`, to a ref of its own
+([ADR 0091](decisions/0091-the-sweeper-moves-finished-branches.md)):
+
+```
+refs/heads/hm/H-0042-retry-webhooks   ->   refs/hallmark/items/H-0042
+```
+
+- **Which items.** Those that are over: the PR merged or closed, shipped with
+  no PR to watch, dropped, or a part merged into its parent. Only branches
+  Hallmark made (`hall new`): an adopted branch is yours. Never a branch a
+  worktree has checked out (a dirty worktree the sweeper kept, a drop with
+  `--keep-worktree`), one an open item uses as its branch or base (a
+  follow-up stacked on it), or one a later item adopted.
+- **One per daemon pass,** after that pass's worktree, recorded as
+  `branch_swept` in the item's journal. `hall status <id>` shows the ref as
+  `branch_ref`. Items that ended before you turned it on go the same way, one
+  a pass; `hall daemon run --once --only sweeper` moves one by hand.
+- **The commits stay.** A squash-merged branch's commits are in no other
+  ref once its remote branch is gone, and the ref keeps them from `git gc`.
+  The diff views in `hall web` and the terminal app, the librarian and
+  `hall eval` keep working. The branch's `branch.<name>` config goes.
+- **Bring one back** with `git branch hm/H-0042-retry-webhooks
+  refs/hallmark/items/H-0042`; `hall adopt --pr` says so when it needs it.
+  A branch you bring back is not moved again.
+- **List them** with `git for-each-ref refs/hallmark/items`. `git branch -a`
+  and `git push --all` don't see them; `git log --all` and `git push
+  --mirror` do. They are local to the clone, as the branches were.
 
 ## The push guard
 
