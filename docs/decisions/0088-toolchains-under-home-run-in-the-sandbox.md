@@ -16,8 +16,10 @@ home directory (`docs/spikes.md`, spike 7).
 The probes (spike 7) found:
 - `sandbox.filesystem.allowRead` makes a directory readable and runnable
   by commands, and not writable;
-- `denyRead` still wins inside it;
 - paths that don't exist are ignored.
+
+What Claude Code does with a path in both `denyRead` and `allowRead` was
+not run, and its settings reference says `allowRead` takes precedence.
 
 `permissions.additionalDirectories` also lets the program run, but it makes
 the directory writable, so it was rejected. A `Read(…)` allow rule had no
@@ -47,6 +49,11 @@ install, not measured.
 - **The default avoids credentials:** `~/.cargo/bin`, `~/.cargo/registry`
   and `~/.cargo/git`, never `~/.cargo`, which holds registry tokens. A test checks that no default overlaps
   `deny_read`.
+- **The two lists never overlap.** An `allow_read` entry that equals,
+  contains or lies inside a `deny_read` one (after expanding `~`) is refused
+  when `.hallmark.toml` is read. For a wildcard `deny_read` pattern, the
+  entry is checked against the directory the pattern starts in and what it
+  matches; a file deeper inside an entry is not looked for.
 - **A list you set replaces the default**, as for `deny_read` and
   `remove_env`.
 - `blockReadsOutsideWorkingDirectories`, `allow_write` and `deny_read` are

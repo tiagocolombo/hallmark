@@ -600,7 +600,7 @@ gets `--settings` from `runner::confinement`:
   only the run's directory, the temp dir and the worktree's git directory,
   never its hooks or config. They also start programs, and read the caches,
   under `allow_read` (ADR 0088: toolchains in the home directory, never
-  writable, `deny_read` still wins). They reach only the repo's `domains` and
+  writable, never overlapping `deny_read`). They reach only the repo's `domains` and
   `unix_sockets`, can't skip `--allowedTools`, and can't retry unsandboxed.
 
 The widenings: `allow_read` above, and (ADR 0071) a fixer run after failed checks also reads the

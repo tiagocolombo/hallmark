@@ -459,7 +459,7 @@ settings `runner::settings` builds (ADR 0053), 2026-11-28.
 | `node` from fnm, with `blockReadsOutsideWorkingDirectories` on and no `allowRead` | `operation not permitted: node`. Programs in system paths and the Nix store start. |
 | The same, with the fnm directories in `sandbox.filesystem.allowRead` | Measured: starts. nvm, mise, pyenv and `~/.cargo/bin` are **inferred** from this, not run. |
 | Writing a file inside an `allowRead` directory | Refused. A path in `allowRead` alone is never writable. |
-| A path in both `denyRead` and `allowRead` (or inside one) | **Inferred**, not run: `denyRead` is expected to win. |
+| A path in both `denyRead` and `allowRead` (or inside one) | Not run. The settings reference says `allowRead` takes precedence, so Hallmark refuses the overlap (ADR 0088). |
 | A path in `allowRead` that doesn't exist | Ignored, no error. |
 | A path only in `allowWrite` | **Inferred**, not run: writable but not readable, since the home directory stays read-denied. |
 | `permissions.additionalDirectories` | The program starts, but the directory is writable: rejected. |
@@ -471,5 +471,5 @@ unverified: they need a probe on a machine that has them.
 
 The sandbox does deny reads of the whole home directory. It re-allows
 `~/.gitconfig` and `~/.config/git/*` by name, which is why
-`git config --global` works. `allowRead` opens named holes in that wall, and
-`denyRead` closes credentials inside them. Used by ADR 0088.
+`git config --global` works. `allowRead` opens named holes in that wall,
+none of which may overlap a `denyRead` path. Used by ADR 0088.

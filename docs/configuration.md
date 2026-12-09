@@ -506,7 +506,9 @@ change your machine (ADR 0053):
   Linux and WSL2. They write only the run's working directory, the temp dir,
   the repo's git directory (never its hooks or config) and `allow_write`.
   They start programs from the system paths, the Nix store and `allow_read`,
-  which they may read but never write; `deny_read` wins inside it. Name a
+  which they may read but never write. An `allow_read` entry that equals,
+  contains or lies inside a `deny_read` one is refused, so `~/.docker` can't
+  be listed but `~/.docker/cli-plugins` can. Name a
   toolchain's `bin` and cache subdirectories, not a directory that also holds
   credentials (`~/.cargo/bin`, never `~/.cargo`). They reach only `domains` and `unix_sockets`. A command still needs a rule
   in the run's allowlist, and none may retry outside the sandbox.
