@@ -104,6 +104,12 @@ impl Render for InitOut {
 }
 
 pub fn init(cwd: &Path, a: InitArgs, mode: Mode) -> Result<Response> {
+    set_up(cwd, a, mode, true)
+}
+
+/// [`init`], with the choice of leaving the registry alone: `hall project`
+/// writes its own entry once everything else has worked.
+pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     let root = repo.toplevel.clone();
     let mut created = Vec::new();
@@ -179,7 +185,9 @@ pub fn init(cwd: &Path, a: InitArgs, mode: Mode) -> Result<Response> {
 
     repo.hall.create()?;
     Index::synced(&repo.hall)?;
-    register(&repo.main_root, &repo.name)?;
+    if list {
+        register(&repo.main_root, &repo.name)?;
+    }
 
     let out = InitOut {
         repo: repo.name.clone(),
@@ -272,34 +280,147 @@ pub fn upsert_section(text: &str) -> String {
     format!("{text}{sep}{block}\n")
 }
 
+/// The project registry (`<user data dir>/hallmark/repos.json`, ADR 0080):
+/// every folder hall builds in. The daemon, the terminal app and hall web
+/// read it; `hall init` and `hall project` write it.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Registry {
     pub repos: Vec<RegisteredRepo>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// One project. Entries written before 0.4 carry only `name` and `path`, and
+/// read as an added project shipping to GitHub, on Assisted, with local
+/// memory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RegisteredRepo {
     pub name: String,
+    /// The main checkout.
     pub path: String,
+    /// Where finished work goes (ADR 0083).
+    #[serde(default)]
+    pub target: Target,
+    /// Who starts items, says "ready" and merges (ADR 0084).
+    #[serde(default)]
+    pub autopilot: Autopilot,
+    /// Where the project memory is kept (ADR 0077).
+    #[serde(default)]
+    pub memory: MemoryPlace,
+    /// Made by `hall project new`, or an existing repository added.
+    #[serde(default)]
+    pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The name before the last `hall project rename`, so running that
+    /// rename again is recognised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_name: Option<String>,
+}
+
+/// Where finished work goes.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// Merged into the base on this machine.
+    Local,
+    /// A pull request on GitHub.
+    #[default]
+    Github,
+}
+
+/// Who starts items, says "ready" and merges.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Autopilot {
+    /// You do all three.
+    Manual,
+    /// You start items; the agent says "ready"; you or the merger merge.
+    #[default]
+    Assisted,
+    /// The backlog starts within the WIP limit; the agent says "ready"; the
+    /// merger merges.
+    Autopilot,
+}
+
+/// Where the project memory is kept.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryPlace {
+    /// Next to the journal, on this machine.
+    #[default]
+    Local,
+    /// In the repository too, through records items.
+    Repo,
+}
+
+/// How the project came to be registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Made by `hall project new`.
+    Created,
+    /// An existing repository: `hall project add` or `hall init`.
+    #[default]
+    Added,
+}
+
+impl Registry {
+    pub fn path() -> std::path::PathBuf {
+        user_dir().join("repos.json")
+    }
+
+    /// The registry, or an empty one when the file is missing or unreadable.
+    pub fn load() -> Registry {
+        fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes it whole, through a temporary file, so a reader never sees half
+    /// of it. A file there that doesn't parse is kept as `repos.json.bak`.
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path();
+        fs::create_dir_all(path.parent().expect("has parent"))?;
+        if let Ok(old) = fs::read_to_string(&path)
+            && serde_json::from_str::<Registry>(&old).is_err()
+        {
+            fs::write(path.with_extension("json.bak"), old)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    pub fn by_path(&self, root: &Path) -> Option<&RegisteredRepo> {
+        let p = paths::display(root);
+        self.repos.iter().find(|r| r.path == p)
+    }
 }
 
 /// Records the repo in the user registry, so the terminal app can list
-/// every repository that uses Hallmark.
+/// every repository that uses Hallmark. An entry already there is kept as
+/// it is.
 fn register(root: &Path, name: &str) -> Result<()> {
-    let dir = user_dir();
-    fs::create_dir_all(&dir)?;
-    let path = dir.join("repos.json");
-    let mut reg: Registry = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let p = paths::display(root);
-    if !reg.repos.iter().any(|r| r.path == p) {
+    let mut reg = Registry::load();
+    if reg.by_path(root).is_none() {
         reg.repos.push(RegisteredRepo {
             name: name.into(),
-            path: p,
+            path: paths::display(root),
+            target: Target::default(),
+            autopilot: Autopilot::default(),
+            memory: MemoryPlace::default(),
+            origin: Origin::Added,
+            created_at: Some(chrono::Utc::now()),
+            previous_name: None,
         });
-        fs::write(&path, serde_json::to_string_pretty(&reg)?)?;
+        reg.save()?;
     }
     Ok(())
 }

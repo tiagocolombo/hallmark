@@ -983,6 +983,40 @@ pub struct UserConfig {
     pub notify: Option<Notify>,
     /// Where the programs Hallmark runs live.
     pub tools: Tools,
+    /// Where `hall project new` makes projects.
+    pub projects: Projects,
+}
+
+/// `[projects]`: where new projects go (ADR 0080).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Projects {
+    /// The folder `hall project new <name>` creates `<name>` in. Default
+    /// `~/hallmark`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+}
+
+impl Projects {
+    /// The projects root, with a leading `~` expanded. A relative path is
+    /// taken from the home directory, so it names one folder from anywhere.
+    pub fn root_dir(&self) -> PathBuf {
+        let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+        match self
+            .root
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            None => home.join("hallmark"),
+            Some("~") => home,
+            Some(r) => match r.strip_prefix("~/").or_else(|| r.strip_prefix("~\\")) {
+                Some(rest) => home.join(rest),
+                // `join` keeps an absolute path as it is.
+                None => home.join(r),
+            },
+        }
+    }
 }
 
 /// `[tools]`: the programs Hallmark runs, for when they aren't on PATH. The
@@ -1345,6 +1379,24 @@ fn toml_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_projects_root_names_one_folder() {
+        let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+        let root = |r: Option<&str>| {
+            Projects {
+                root: r.map(str::to_string),
+            }
+            .root_dir()
+        };
+        assert_eq!(root(None), home.join("hallmark"));
+        assert_eq!(root(Some("")), home.join("hallmark"));
+        assert_eq!(root(Some("~")), home);
+        assert_eq!(root(Some("~/code")), home.join("code"));
+        assert_eq!(root(Some("code")), home.join("code"));
+        let absolute = std::env::temp_dir().join("projects");
+        assert_eq!(root(absolute.to_str()), absolute);
+    }
 
     #[test]
     fn empty_file_gives_defaults() {

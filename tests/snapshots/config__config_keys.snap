@@ -103,6 +103,7 @@ expression: keys
   "repo update string",
   "repo verify string",
   "repo worktree string",
+  "user projects.root string",
   "user tools.cargo string",
   "user tools.claude string",
   "user tools.gh string",
