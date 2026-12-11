@@ -1,6 +1,8 @@
 # 0053. Sandbox every headless run: reads stay in, commands run in Claude Code's sandbox
 
-Status: Accepted, 2026-10-22. Amends 0012, 0013 and 0019.
+Status: Accepted, 2026-10-22. Amends 0012, 0013 and 0019. Amended by 0071
+and 0088: the fixer reads the check logs; `allow_read` lets commands start
+toolchains under the home directory.
 
 ## Context
 

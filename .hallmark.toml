@@ -31,7 +31,9 @@ rules = ["CLAUDE.md"]
 # new dependency comes from crates.io. Some tests' fixtures say their run
 # began in /tmp/spike, and create it. No GitHub: a run never pushes.
 [sandbox]
-allow_write  = ["~/.cache/nix", "~/.cargo", "/tmp/spike", "/private/tmp/spike"]
+allow_write  = ["~/.cache/nix", "~/.cargo/registry", "~/.cargo/git", "/tmp/spike", "/private/tmp/spike"]
+allow_read   = ["~/.cache/nix", "~/.cargo/bin", "~/.cargo/registry", "~/.cargo/git", "~/.rustup",
+                "~/.local/bin", "~/.nix-profile"]
 unix_sockets = ["/private/var/run/nix-daemon.socket"]
 domains      = ["crates.io", "index.crates.io", "static.crates.io"]
 

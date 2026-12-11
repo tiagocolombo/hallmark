@@ -119,8 +119,18 @@ are happy with.
    `deny_read`. Its commands run in Claude Code's sandbox, with no network
    and no writes outside the worktree, temp and git directories. If the
    gates need more, add only that:
-   - `sandbox.allow_write`: caches the toolchain writes (`~/.cargo`,
-     `~/.cache/nix`, `~/.npm`). Literal or `~` paths; globs don't match.
+   - `sandbox.allow_write`: caches the toolchain writes
+     (`~/.cargo/registry`, `~/.cargo/git`, `~/.cache/nix`, `~/.npm`), by
+     subdirectory, never `~/.cargo`. A cache must also be in `allow_read`,
+     or it is writable but not readable. Literal or `~` paths; globs don't
+     match.
+   - `sandbox.allow_read`: toolchains and caches under the home directory
+     that the gates run or read (never write). Literal, `~` or absolute
+     paths; globs don't match. The default covers the common version
+     managers (fnm, nvm, rustup, mise, pyenv…) and cargo's `bin`,
+     `registry` and `git`; add theirs if `realpath "$(which node)"` (or
+     `cargo`, `python`) points elsewhere, keeping the defaults. A
+     toolchain's `bin`, never a directory with credentials.
    - `sandbox.domains`: hosts it downloads from (`crates.io`,
      `registry.npmjs.org`).
    - `sandbox.unix_sockets`: daemons it talks to. For Nix on macOS,
@@ -153,7 +163,7 @@ hall config set gates "nix develop --command cargo test" "nix develop --command 
 hall config set capture.mode ask
 hall config set budget.daily 4M
 hall config set claude_args -- --verbose          # `--` before values that start with -
-hall config set sandbox.allow_write "~/.cache/nix" "~/.cargo"
+hall config set sandbox.allow_write "~/.cargo/registry" "~/.cargo/git"   # these two are in the default allow_read; a list you set for allow_read replaces the default
 hall config set --user tools.gh /opt/homebrew/bin/gh
 hall config set --user notify.quiet_hours 22:00-07:30
 hall config unset budget.per_item                 # back to the default (800k)

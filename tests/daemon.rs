@@ -461,13 +461,27 @@ fn set_gates(repo: &Path, gate: &str) {
     git(repo, &["commit", "-qam", "gates"]);
 }
 
-// Unix only: a real background daemon and a gate that sleeps.
+/// Creates the file a waiting gate looks for, also when the test fails.
+#[cfg(unix)]
+struct Release(PathBuf);
+
+#[cfg(unix)]
+impl Drop for Release {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.0, "");
+    }
+}
+
+// Unix only: a real background daemon and a gate that waits.
 #[cfg(unix)]
 #[test]
 fn a_slow_repo_does_not_hold_the_others() {
     let env = Env::initialized();
     let api = second_repo(&env, "api");
-    set_gates(&env.repo, "sleep 8");
+    // app's gate runs until the test lets it go.
+    let release = env.repo.with_file_name("release");
+    let wait = format!("until [ -f '{}' ]; do sleep 0.1; done", release.display());
+    set_gates(&env.repo, &wait);
     set_gates(&api, "git --version");
     let item = |repo: &Path, title: &str| {
         let r = env.hall(repo, &["new", "--title", title]);
@@ -482,10 +496,12 @@ fn a_slow_repo_does_not_hold_the_others() {
     let verdict = json!({"summary": "Fine.", "findings": [], "prior": [], "learnings": []});
     let script = env.script(json!([{"role": "reviewer", "structured": verdict}]));
     let _guard = StopOnDrop(&env);
+    // Declared after the guard, so dropped first: the daemon can then stop.
+    let _release = Release(release);
     let r = bg(&env, &script, &["daemon", "start"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
 
-    // While app's gate sleeps, api's item goes through its checks and, in a
+    // While app's gate waits, api's item goes through its checks and, in a
     // later pass of its own, its review. The old daemon held api's second
     // pass until app's pass ended.
     let state = |repo: &Path, id: &str| {
@@ -503,7 +519,7 @@ fn a_slow_repo_does_not_hold_the_others() {
             .unwrap_or_default()
             .contains("\"event\":\"verdict\"")
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(18);
     while !reviewed(&api, &fast) && std::time::Instant::now() < deadline {
         hallmark::daemon::nap(std::time::Duration::from_millis(100));
     }

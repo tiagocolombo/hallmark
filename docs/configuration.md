@@ -84,6 +84,12 @@ push_allow = []            # scripts the strict guard lets through, as prefixes:
 [sandbox]                   # what every headless claude -p run may reach: see "The sandbox"
 mode          = "auto"      # or "required", "off"
 allow_write   = []          # paths its commands may write besides the worktree, temp and git dirs
+allow_read    = ["~/.local/share/fnm", "~/.local/state/fnm_multishells", "~/.nvm", "~/.volta",
+                 "~/.bun", "~/.deno/bin", "~/.cargo/bin", "~/.cargo/registry", "~/.cargo/git",
+                 "~/.rustup", "~/.local/bin", "~/.local/share/mise", "~/.asdf", "~/.pyenv",
+                 "~/.rbenv", "~/.sdkman", "~/go/bin", "~/.nix-profile"]
+                            # toolchains and caches its commands may read and run, never write.
+                            # Literal, ~ or absolute paths; globs don't match.
 deny_read     = ["~/.ssh", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/gh",
                  "~/.docker/config.json", "~/.gnupg", "~/.kube", "~/.netrc", "~/.npmrc",
                  "~/.claude.json", "~/.claude/.credentials.json"]
@@ -406,13 +412,28 @@ in every worktree path (or use direnv's whitelist prefix) before using it.
 
 ### A toolchain in the sandbox
 
-Headless runs work in the sandbox (see "The sandbox" below). A toolchain that
-writes a cache in your home directory, talks to a daemon or downloads
-packages needs that allowed. For a Nix flake and cargo on macOS:
+Headless runs work in the sandbox (see "The sandbox" below). A toolchain
+installed under your home directory must be in `allow_read`, or its commands
+fail with "operation not permitted" before they start. The default covers
+fnm, nvm, Volta, Bun, Deno, rustup, cargo's `bin`, `registry` and `git`,
+mise (and `~/.local/bin`, where its binary lives, which its shims start),
+asdf, pyenv, rbenv, SDKMAN, Go's `bin` and a Nix profile; add yours if it
+lives elsewhere, keeping the defaults you still want. Check the resolved
+path, not the shim's: `realpath "$(which node)"`.
+
+A cache under your home directory that a toolchain reads and writes needs
+both lists: `allow_write` alone makes it writable but not readable, and
+`allow_read` alone not writable. Name the cache's subdirectories, never
+`~/.cargo` (which holds registry tokens) and never `~/.cargo/bin` in
+`allow_write` (a toolchain directory stays unwritable). A toolchain that talks
+to a daemon or downloads packages needs those allowed too. For a Nix flake and
+cargo on macOS (cargo's `registry` and `git` are in the default `allow_read`;
+list them again if you set your own):
 
 ```toml
 [sandbox]
-allow_write  = ["~/.cache/nix", "~/.cargo"]
+allow_write  = ["~/.cache/nix", "~/.cargo/registry", "~/.cargo/git"]
+allow_read   = ["~/.cache/nix", "~/.cargo/bin", "~/.cargo/registry", "~/.cargo/git", "~/.rustup"]
 unix_sockets = ["/private/var/run/nix-daemon.socket"]   # the resolved path, not /var/run/…
 domains      = ["crates.io", "index.crates.io", "static.crates.io"]
 ```
@@ -484,7 +505,12 @@ change your machine (ADR 0053):
 - **Commands run in Claude Code's sandbox:** Seatbelt on macOS, bubblewrap on
   Linux and WSL2. They write only the run's working directory, the temp dir,
   the repo's git directory (never its hooks or config) and `allow_write`.
-  They reach only `domains` and `unix_sockets`. A command still needs a rule
+  They start programs from the system paths, the Nix store and `allow_read`,
+  which they may read but never write. An `allow_read` entry that equals,
+  contains or lies inside a `deny_read` one is refused, so `~/.docker` can't
+  be listed but `~/.docker/cli-plugins` can. Name a
+  toolchain's `bin` and cache subdirectories, not a directory that also holds
+  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach only `domains` and `unix_sockets`. A command still needs a rule
   in the run's allowlist, and none may retry outside the sandbox.
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.
@@ -500,7 +526,7 @@ change your machine (ADR 0053):
 | `off` | Not sandboxed. `deny_read`, `remove_env` and the rest still apply. |
 
 A list you set replaces the default, so keep the defaults you still want in
-`deny_read` and `remove_env`.
+`allow_read`, `deny_read` and `remove_env`.
 
 `claude_args` can't loosen any of this. `.hallmark.toml` is refused when it
 holds `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`,

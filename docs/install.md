@@ -196,10 +196,27 @@ the daemon when it runs an older `hall`. Then restart Claude Code.
   it holds `--mcp-config`, `--plugin-dir`, `--settings`, `--add-dir`,
   `--tools`, `--allowedTools` or a permission-bypass flag. Remove them.
   Fixer and dev runs can only write the worktree, temp and git directories,
-  and reach no network host unless it is listed. A gate that writes `~/.cargo`
-  or `~/.npm`, or downloads packages, fails with "Operation not permitted":
-  add the paths to `[sandbox] allow_write` and the hosts to `domains`. On
+  and reach no network host unless it is listed. A gate that writes
+  `~/.cargo/registry` or `~/.npm`, or downloads packages, fails with
+  "Operation not permitted": add the cache subdirectories to both
+  `[sandbox] allow_write` and `allow_read` (a cache that is only in
+  `allow_write` is writable but not readable) and the hosts to `domains`. A
+  list you set replaces the default, so `allow_read` must also list the
+  default entries you still use (see the default list in
+  [configuration](configuration.md)). A
+  command that fails with "operation not permitted: node" (or `cargo`,
+  `python`) before it starts comes from a toolchain under your home
+  directory that isn't in `[sandbox] allow_read`: add its directory to the
+  default list, don't replace it. On
   Linux and WSL2 install bubblewrap and socat, or set `[sandbox] mode = "off"`.
+- **Take `~/.cargo` out of `allow_write`.** Earlier docs advised listing it.
+  It still works, but every sandboxed run can then write `~/.cargo/bin` (the
+  programs you run, `hall` among them) and `~/.cargo/config.toml`. Replace it
+  with `~/.cargo/registry` and `~/.cargo/git`.
+- **`allow_read` and `deny_read` may not overlap.** An `allow_read` entry that
+  equals, contains or lies inside a `deny_read` one is refused (`hall` commands
+  exit 2). That includes the default `allow_read`: if your `deny_read` names a
+  path in one of those directories, set `allow_read` to a list without it.
 
 ## Windows notes
 
