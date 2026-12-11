@@ -2,6 +2,7 @@
 
 Status: Accepted, 2026-10-10. Supersedes "one ticket at a time per repo" in
 ADR 0014 and 0018, and "one repo's workers run in order" in ADR 0017.
+Amended by 0090: the check slots and review checkouts are in `assay_dir`.
 
 ## Context
 

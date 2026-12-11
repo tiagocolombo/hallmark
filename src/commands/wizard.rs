@@ -191,6 +191,7 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Worktrees and shipping",
         &[
             ("worktree", ""),
+            ("assay_dir", ""),
             ("branch", ""),
             ("ship", ""),
             ("update", ""),
@@ -1335,6 +1336,7 @@ mod tests {
             "",                // gates_timeout
             "",                // rules
             "",                // worktree
+            "",                // assay_dir
             "feat/{slug}",     // branch
             "rig submit --pr", // ship
             "",                // update

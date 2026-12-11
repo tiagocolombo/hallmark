@@ -421,6 +421,7 @@ an item can't loosen its own gate from its worktree (ADR 0012).
 ```toml
 base        = "main"            # hall init detects origin/HEAD
 worktree    = "git worktree add ../{repo}-{id} -b {branch}"
+assay_dir   = ".."              # where the Assay Office keeps its checkouts
 branch      = "hm/{id}-{slug}"
 ship        = "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body_file}"
 review_comment = "gh pr comment {pr} --body-file {review_file}"   # each review is a PR comment

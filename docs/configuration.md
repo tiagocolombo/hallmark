@@ -49,6 +49,7 @@ Claude to "set up Hallmark" and the
 ```toml
 base        = "main"
 worktree    = "git worktree add ../{repo}-{id} -b {branch}"
+assay_dir   = ".."          # where the Assay Office keeps its check and review checkouts
 branch      = "hm/{id}-{slug}"
 ship        = "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body_file}"
 update      = "git push --force-with-lease={branch}:{pr_head} origin {branch} && gh pr edit {pr} --base {base}"
@@ -312,6 +313,7 @@ and follow it at once.
 | Key | Placeholders |
 | --- | --- |
 | `worktree` | `{repo}` `{id}` `{branch}` `{slug}` `{base}` |
+| `assay_dir` | `{repo}` |
 | `branch` | `{id}` `{slug}` |
 | `ship` | `{branch}` `{id}` `{base}` `{title}` `{body_file}` (the PR description: What, Why, How, Testing, How to revert and Risk) `{review_file}` (the review) `{issue}` |
 | `update` | those of `ship`, plus `{pr}` (the PR's URL) and `{pr_head}` (the commit the PR's head was at when the item took it over or last shipped; or the branch's head on `origin` when this item hallmarked that commit, as after an update that pushed and then failed, ADR 0042) |
@@ -371,6 +373,55 @@ command, such as `glab mr note {pr} --message "$(cat {review_file})"`.
 An `update` that `hall init` wrote before this change posted the PR body as
 a comment; Hallmark reads it as today's default. If your own `ship` or
 `update` comments `{body_file}`, drop that step.
+
+## Where the checkouts go
+
+Hallmark's checkouts go in two places:
+
+- **Item worktrees:** `worktree` makes them, so they go where that command
+  puts them.
+- **The Assay Office's checkouts** go in `assay_dir`: one kept checkout for
+  each check slot (`<repo>-assay`, `<repo>-assay-2`, … up to
+  `[parallel] checks`), and one checkout for each review while it runs
+  (`<repo>-review-<id>`). The default, `".."`, puts them next to the main
+  checkout ([ADR 0090](decisions/0090-assay-dir.md)).
+
+To keep all of them out of the folder that holds your projects, set the two
+keys together:
+
+```toml
+worktree  = "git worktree add ../.worktrees/{repo}/{id} -b {branch}"
+assay_dir = "../.worktrees/{repo}"
+```
+
+For `~/code/app`, the checks then run in `~/code/.worktrees/app/app-assay`
+and `app-assay-2`, and a review in `~/code/.worktrees/app/app-review-H-0001`.
+
+- `assay_dir` is a directory: relative to the main checkout, absolute, or
+  starting with `~/`. Its one placeholder is `{repo}`. The names inside are
+  fixed.
+- It can't be inside the git directory. An empty value or another
+  placeholder is refused when the file is read.
+- A directory inside the main checkout (`.worktrees`) works. Add it to
+  `.gitignore`, or tools that scan the checkout see the copies. Tools that
+  look in parent directories for their settings (a workspace file, a lint
+  config) find the main checkout's too.
+- Don't put it under a `[sandbox] deny_read` path: the reviewer reads its
+  checkout.
+- Two repos with the same directory name can't share one absolute
+  `assay_dir`, even with `{repo}`, which is the same for both. Give each
+  repo its own directory.
+
+After you change `assay_dir`, the next checks and reviews use the new
+directory, and the first checks there start with a cold build cache. Cached
+gate results still count. Hallmark doesn't remove the old slot checkouts,
+which hold their build caches. `hall doctor` lists them (`assay checkouts`)
+with the commands that remove them:
+
+```sh
+git worktree remove --force ../app-assay     # and ../app-assay-2, …
+git worktree prune
+```
 
 ## Your own tooling
 

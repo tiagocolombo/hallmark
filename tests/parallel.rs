@@ -111,3 +111,31 @@ fn the_daemon_runs_checks_side_by_side() {
     assert!(parent.join("app-assay").is_dir());
     assert!(parent.join("app-assay-2").is_dir());
 }
+
+#[test]
+fn every_check_slot_goes_in_assay_dir() {
+    let env = Env::initialized();
+    set_config(
+        &env.repo,
+        "gates = [\"git --version\"]\nassay_dir = \"../.worktrees/{repo}\"",
+        "checks = 2",
+    );
+    let (_, wt) = ready(&env, "First");
+    let sha = git(&wt, &["rev-parse", "HEAD"]);
+    // Slot 1 is busy, so the checks take slot 2.
+    let slots = env.repo.join(".git/hallmark/slots");
+    std::fs::create_dir_all(&slots).unwrap();
+    let lock = std::fs::File::create(slots.join("checks-1.lock")).unwrap();
+    fs4::FileExt::try_lock(&lock).unwrap();
+    let script = env.script(json!([]));
+    let r = env.hall_fake(
+        &env.repo,
+        &script,
+        &["daemon", "run", "--once", "--only", "assayer"],
+    );
+    assert!(r.json["steps"][0]["error"].is_null(), "{}", r.stdout);
+    let dir = env.root.join(".worktrees").join("app");
+    assert_eq!(git(&dir.join("app-assay-2"), &["rev-parse", "HEAD"]), sha);
+    assert!(!dir.join("app-assay").exists(), "slot 1 was busy");
+    assert!(!env.root.join("app-assay-2").exists());
+}

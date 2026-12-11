@@ -1001,6 +1001,53 @@ fn doctor_lists_repo_skills_from_the_base() {
 }
 
 #[test]
+fn doctor_lists_assay_checkouts_left_outside_assay_dir() {
+    let env = Env::initialized();
+    let assay = || {
+        let r = env.hall(&env.repo, &["doctor"]);
+        assert_eq!(r.code, 0);
+        r.json["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "assay checkouts")
+            .cloned()
+    };
+    // A check slot where the default puts it.
+    let old = env.root.join("app-assay");
+    git(
+        &env.repo,
+        &["worktree", "add", "-q", "--detach", old.to_str().unwrap()],
+    );
+    assert_eq!(assay(), None, "no check while every checkout is in place");
+
+    let r = env.hall(
+        &env.repo,
+        &["config", "set", "assay_dir", "../.worktrees/{repo}"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let c = assay().unwrap();
+    assert_eq!(c["ok"], false);
+    let detail = c["detail"].as_str().unwrap();
+    assert!(detail.starts_with("1 outside assay_dir"), "{detail}");
+    assert!(detail.ends_with("app-assay"), "{detail}");
+    let fix = c["fix"].as_str().unwrap();
+    assert!(fix.starts_with("git worktree remove --force "), "{fix}");
+
+    let r = env.hall(&env.repo, &["config", "set", "assay_dir", ".git/assay"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let c = assay().unwrap();
+    assert!(
+        c["detail"]
+            .as_str()
+            .unwrap()
+            .contains("can't be inside the git directory"),
+        "{c}"
+    );
+    assert_eq!(c["fix"], "hall config unset assay_dir");
+}
+
+#[test]
 fn doctor_lists_extensions_with_their_credit() {
     let env = Env::initialized();
     let ext = || {
