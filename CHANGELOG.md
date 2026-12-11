@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.34](https://github.com/tiagocolombo/hallmark/compare/v0.3.33...v0.3.34) - 2026-12-11
+
+### Added
+
+- Projects: a registry hall can create and add (hall project) ([#208](https://github.com/tiagocolombo/hallmark/pull/208))
+
 ## [0.3.33](https://github.com/tiagocolombo/hallmark/compare/v0.3.32...v0.3.33) - 2026-12-11
 
 ### Other
