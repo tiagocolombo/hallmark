@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.35](https://github.com/tiagocolombo/hallmark/compare/v0.3.34...v0.3.35) - 2026-12-11
+
+### Fixed
+
+- Headless runs can run toolchains installed under the home directory ([#210](https://github.com/tiagocolombo/hallmark/pull/210))
+
 ## [0.3.34](https://github.com/tiagocolombo/hallmark/compare/v0.3.33...v0.3.34) - 2026-12-11
 
 ### Added
