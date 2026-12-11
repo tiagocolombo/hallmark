@@ -272,7 +272,7 @@ impl Ctx {
                 e.qid
                     .clone()
                     .unwrap_or_else(|| e.session.clone().unwrap_or_default())
-            ) + &format!(":{}", e.since.timestamp_millis())
+            ) + &format!(":{}", e.since.as_millisecond())
         };
         let told = self
             .session
@@ -366,7 +366,7 @@ impl Ctx {
     fn session_start(&mut self) -> Result<Option<Value>> {
         if let Some(s) = self.session.as_mut() {
             if s.started_at.is_none() {
-                s.started_at = Some(chrono::Utc::now());
+                s.started_at = Some(jiff::Timestamp::now());
             }
             let s = s.clone();
             self.repo.hall.save_session(&s)?;

@@ -347,7 +347,9 @@ fn headless_log_defaults_to_verdicts_fixes_and_checks() {
         .join(&id)
         .join("events.jsonl");
     let mut text = std::fs::read_to_string(&journal).unwrap();
-    let t = chrono::Utc::now().to_rfc3339();
+    let t = jiff::Timestamp::now()
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string();
     for body in [
         json!({"event": "prompt", "text": "build the retry"}),
         json!({"event": "turn", "summary": "done, I think"}),

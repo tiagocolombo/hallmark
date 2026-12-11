@@ -10,7 +10,10 @@ ACME="${ACME:-/tmp/acme}"
 . "$HERE/demo-env.sh" "$ACME"
 # puppeteer-core lives under target/, like capture.js's playwright-core.
 DEPS="$HERE/../../../target/web-capture"
-[ -d "$DEPS/node_modules/puppeteer-core" ] || npm i --prefix "$DEPS" --no-audit --no-fund --silent puppeteer-core@23.11.1
+if [ ! -d "$DEPS/node_modules/puppeteer-core" ]; then
+  echo "missing puppeteer-core under $DEPS; see docs/images/README.md" >&2
+  exit 1
+fi
 export NODE_PATH="$DEPS/node_modules"
 FRAMES="$ACME/web-frames"
 rm -rf "$FRAMES"

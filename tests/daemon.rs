@@ -8,9 +8,9 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use common::{Env, Reply, commit_file, git, p};
 use insta::assert_json_snapshot;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 /// Replaces the temp directory with `[root]` everywhere.
@@ -167,18 +167,18 @@ fn the_watchman_flags_a_silent_item_once() {
     let watchman = ["daemon", "run", "--once", "--only", "watchman"];
     // The workers' clock is pinned, counted from the item's last event, so
     // a slow machine can't make "too soon" late.
-    let quiet_since: DateTime<Utc> = env.journal(&id).last().unwrap()["t"]
+    let quiet_since: Timestamp = env.journal(&id).last().unwrap()["t"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
-    let after = |d: chrono::Duration| quiet_since + d;
+    let after = |d: jiff::SignedDuration| quiet_since + d;
 
     // Too soon: nothing to flag.
     let r = env.hall_fake_at(
         &env.repo,
         &script,
-        after(chrono::Duration::seconds(599)),
+        after(jiff::SignedDuration::from_secs(599)),
         &watchman,
     );
     assert_eq!(r.json["steps"][0]["progress"], "idle", "{}", r.stdout);
@@ -186,7 +186,7 @@ fn the_watchman_flags_a_silent_item_once() {
     let r = env.hall_fake_at(
         &env.repo,
         &script,
-        after(chrono::Duration::minutes(10)),
+        after(jiff::SignedDuration::from_mins(10)),
         &watchman,
     );
     assert_eq!(r.json["steps"][0]["progress"], "worked", "{}", r.stdout);
@@ -205,7 +205,7 @@ fn the_watchman_flags_a_silent_item_once() {
     let r = env.hall_fake_at(
         &env.repo,
         &script,
-        after(chrono::Duration::minutes(30)),
+        after(jiff::SignedDuration::from_mins(30)),
         &watchman,
     );
     assert_eq!(r.json["steps"][0]["progress"], "idle", "{}", r.stdout);
@@ -243,7 +243,7 @@ fn the_watchman_flags_a_silent_item_once() {
 fn a_pause_skips_the_model_workers_until_it_ends() {
     let env = Env::initialized();
     let script = env.script(json!([]));
-    let now = Utc::now();
+    let now = Timestamp::now();
     // A pause from an earlier daemon (it survives restarts in state.json).
     write_state(
         &env,
@@ -251,8 +251,8 @@ fn a_pause_skips_the_model_workers_until_it_ends() {
             "pid": 0, "started_at": null, "heartbeat": null, "wanted": false,
             "paused": {
                 "reason": "rate limited",
-                "until": (now + chrono::Duration::minutes(10)).to_rfc3339(),
-                "since": now.to_rfc3339(),
+                "until": (now + jiff::SignedDuration::from_mins(10)).display_with_offset(jiff::tz::Offset::UTC).to_string(),
+                "since": now.display_with_offset(jiff::tz::Offset::UTC).to_string(),
                 "repo": "app",
                 "journals": [hall_root(&env.repo)],
             }
@@ -287,7 +287,11 @@ fn a_pause_skips_the_model_workers_until_it_ends() {
     // Once its time has passed, the next pass ends it and says so in the
     // journal that recorded it.
     let mut s = read_state(&env);
-    s["paused"]["until"] = json!((now - chrono::Duration::seconds(1)).to_rfc3339());
+    s["paused"]["until"] = json!(
+        (now - jiff::SignedDuration::from_secs(1))
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string()
+    );
     write_state(&env, s);
     let r = env.hall_fake(&env.repo, &script, &["daemon", "run", "--once"]);
     let steps = r.json["steps"].as_array().unwrap();
@@ -302,12 +306,12 @@ fn a_pause_skips_the_model_workers_until_it_ends() {
 #[test]
 fn the_inbox_flags_a_daemon_that_died_until_you_stop_it() {
     let env = Env::initialized();
-    let old = Utc::now() - chrono::Duration::minutes(10);
+    let old = Timestamp::now() - jiff::SignedDuration::from_mins(10);
     write_state(
         &env,
         json!({
-            "pid": 999_999, "started_at": old.to_rfc3339(),
-            "heartbeat": old.to_rfc3339(), "wanted": true,
+            "pid": 999_999, "started_at": old.display_with_offset(jiff::tz::Offset::UTC).to_string(),
+            "heartbeat": old.display_with_offset(jiff::tz::Offset::UTC).to_string(), "wanted": true,
         }),
     );
     let flagged = |env: &Env| {
@@ -566,15 +570,15 @@ fn a_missing_repo_is_logged_once_and_comes_back() {
 #[test]
 fn resume_lifts_a_pause_before_its_time() {
     let env = Env::initialized();
-    let now = Utc::now();
+    let now = Timestamp::now();
     write_state(
         &env,
         json!({
             "pid": 0, "started_at": null, "heartbeat": null, "wanted": false,
             "paused": {
                 "reason": "H-0007 review: Claude's plan limit",
-                "until": (now + chrono::Duration::minutes(30)).to_rfc3339(),
-                "since": now.to_rfc3339(),
+                "until": (now + jiff::SignedDuration::from_mins(30)).display_with_offset(jiff::tz::Offset::UTC).to_string(),
+                "since": now.display_with_offset(jiff::tz::Offset::UTC).to_string(),
                 "repo": "app",
                 "journals": [hall_root(&env.repo)],
             }
@@ -597,16 +601,16 @@ fn resume_lifts_a_pause_before_its_time() {
 #[test]
 fn a_pause_is_in_the_inbox_until_resumed() {
     let env = Env::initialized();
-    let now = Utc::now();
+    let now = Timestamp::now();
     write_state(
         &env,
         json!({
-            "pid": std::process::id(), "started_at": now.to_rfc3339(),
-            "heartbeat": now.to_rfc3339(), "wanted": true,
+            "pid": std::process::id(), "started_at": now.display_with_offset(jiff::tz::Offset::UTC).to_string(),
+            "heartbeat": now.display_with_offset(jiff::tz::Offset::UTC).to_string(), "wanted": true,
             "paused": {
                 "reason": "rate limited",
-                "until": (now + chrono::Duration::hours(1)).to_rfc3339(),
-                "since": now.to_rfc3339(),
+                "until": (now + jiff::SignedDuration::from_hours(1)).display_with_offset(jiff::tz::Offset::UTC).to_string(),
+                "since": now.display_with_offset(jiff::tz::Offset::UTC).to_string(),
             },
         }),
     );
@@ -633,7 +637,11 @@ fn a_pause_is_in_the_inbox_until_resumed() {
 
     // A pause that ends on another day names the day.
     let mut s = read_state(&env);
-    s["paused"]["until"] = json!((now + chrono::Duration::days(2)).to_rfc3339());
+    s["paused"]["until"] = json!(
+        (now + jiff::SignedDuration::from_hours(2 * 24))
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string()
+    );
     write_state(&env, s);
     let r = env.hall(&env.repo, &["inbox"]);
     let text = r.json["entries"]
@@ -645,9 +653,9 @@ fn a_pause_is_in_the_inbox_until_resumed() {
         .as_str()
         .unwrap()
         .to_string();
-    let day = (now + chrono::Duration::days(2))
-        .with_timezone(&chrono::Local)
-        .format("until %a %b %-d ")
+    let day = (now + jiff::SignedDuration::from_hours(2 * 24))
+        .to_zoned(jiff::tz::TimeZone::system())
+        .strftime("until %a %b %-d ")
         .to_string();
     assert!(text.contains(&day), "{text} should contain {day}");
 
@@ -699,15 +707,15 @@ fn a_pause_is_in_the_inbox_until_resumed() {
 #[test]
 fn an_expired_pause_is_not_in_the_inbox() {
     let env = Env::initialized();
-    let now = Utc::now();
+    let now = Timestamp::now();
     write_state(
         &env,
         json!({
             "pid": 0, "started_at": null, "heartbeat": null, "wanted": false,
             "paused": {
                 "reason": "rate limited",
-                "until": (now - chrono::Duration::minutes(5)).to_rfc3339(),
-                "since": (now - chrono::Duration::hours(1)).to_rfc3339(),
+                "until": (now - jiff::SignedDuration::from_mins(5)).display_with_offset(jiff::tz::Offset::UTC).to_string(),
+                "since": (now - jiff::SignedDuration::from_hours(1)).display_with_offset(jiff::tz::Offset::UTC).to_string(),
             },
         }),
     );
@@ -746,13 +754,13 @@ fn a_running_daemon_survives_an_unreadable_state_file() {
     }
     hallmark::daemon::nap(Duration::from_secs(3));
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let restored = Utc::now();
+    let restored = Timestamp::now();
     let deadline = Instant::now() + Duration::from_secs(20);
     let st = loop {
         let st = read_state(&env);
         let beat = st["heartbeat"]
             .as_str()
-            .and_then(|h| h.parse::<DateTime<Utc>>().ok());
+            .and_then(|h| h.parse::<Timestamp>().ok());
         if beat.is_some_and(|b| b > restored) || Instant::now() > deadline {
             break st;
         }
@@ -760,7 +768,7 @@ fn a_running_daemon_survives_an_unreadable_state_file() {
     };
     assert_eq!(st["wanted"], true, "{st}");
     assert_eq!(st["pid"], pid, "{st}");
-    let beat: DateTime<Utc> = st["heartbeat"].as_str().unwrap().parse().unwrap();
+    let beat: Timestamp = st["heartbeat"].as_str().unwrap().parse().unwrap();
     assert!(beat > restored, "no heartbeat after the outage: {st}");
     let s = bg(&env, &script, &["daemon", "status"]);
     assert_eq!(s.json["running"], true, "{}", s.stdout);

@@ -387,7 +387,7 @@ fn session_start_says_a_newer_hall_is_out() {
     let env = Env::initialized();
     let seen = |version: &str| {
         let v = json!({
-            "checked_at": chrono::Utc::now(),
+            "checked_at": jiff::Timestamp::now(),
             "source": hallmark::commands::update::SOURCE,
             "latest": {"version": version, "tag": format!("v{version}"), "commit": "abc"},
         });

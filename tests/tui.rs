@@ -6,7 +6,6 @@ mod common;
 
 use std::path::Path;
 
-use chrono::Utc;
 use common::{Env, commit_file, git, p};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hallmark::daemon::state::DaemonState;
@@ -18,6 +17,7 @@ use hallmark::trace::{RunEnd, StepKind};
 use hallmark::tui::app::Redact;
 use hallmark::tui::{App, Effect, Input, UsageGroup, View, ui};
 use insta::assert_snapshot;
+use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -400,8 +400,8 @@ fn load(env: &Env, cwd: &Path) -> App {
     };
     app.daemon = Some(DaemonState {
         pid: 4242,
-        started_at: Some(Utc::now()),
-        heartbeat: Some(Utc::now()),
+        started_at: Some(Timestamp::now()),
+        heartbeat: Some(Timestamp::now()),
         wanted: true,
         paused: None,
         current: Some("reviewing H-0001 round 2".into()),
@@ -1613,7 +1613,7 @@ fn the_merge_queue_shows_only_while_the_merger_is_on() {
         0
     );
     let plan = serde_json::json!({
-        "last": Utc::now(),
+        "last": Timestamp::now(),
         "items": {},
         "queue": [
             {"position": 1, "item": "H-0002", "title": "Export tenant usage",
@@ -1674,7 +1674,7 @@ fn the_queue_view_follows_its_item_through_reloads_and_moves() {
         })
     };
     let write = |queue: Vec<serde_json::Value>| {
-        let plan = serde_json::json!({"last": Utc::now(), "items": {}, "queue": queue});
+        let plan = serde_json::json!({"last": Timestamp::now(), "items": {}, "queue": queue});
         std::fs::write(env.repo.join(".git/hallmark/merger.json"), plan.to_string()).unwrap();
     };
     write(vec![

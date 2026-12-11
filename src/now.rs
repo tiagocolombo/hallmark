@@ -4,7 +4,7 @@
 //! the item, its lease, the review queue, the daemon's Live log, the
 //! check log being written and the item's run streams (ADR 0041).
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -23,7 +23,7 @@ pub struct Now {
     /// One line: what is happening.
     pub doing: String,
     /// Since when, and how long that is ("4m").
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     pub elapsed: String,
     /// The evidence: findings, failing checks, the summary, what is ahead.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -71,15 +71,15 @@ impl Now {
 }
 
 /// Lines of the Live log about `id`, newer than `after`, oldest first.
-fn live(repo: &Repo, id: &str, after: DateTime<Utc>) -> Vec<(DateTime<Utc>, String)> {
+fn live(repo: &Repo, id: &str, after: Timestamp) -> Vec<(Timestamp, String)> {
     let text = tail_text(&repo.hall.live_log(), 128 * 1024);
     let needle = format!("{id} ");
     // Live-log times are whole seconds; the lease's start isn't.
-    let after = after - chrono::Duration::seconds(1);
+    let after = after - jiff::SignedDuration::from_secs(1);
     text.lines()
         .filter_map(|l| {
             let (t, rest) = l.split_once(' ')?;
-            let t = DateTime::parse_from_rfc3339(t).ok()?.with_timezone(&Utc);
+            let t = t.parse::<Timestamp>().ok()?;
             (t >= after && rest.contains(&needle)).then(|| (t, rest.to_string()))
         })
         .collect()
@@ -178,7 +178,7 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
         n.doing = format!(
             "No progress in {} since {}",
             item.state,
-            item.updated_at.format("%H:%M")
+            item.updated_at.strftime("%H:%M")
         );
         n.since = since;
         n.actions = vec![
@@ -505,13 +505,9 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
 const WINDOW: u64 = 64 * 1024;
 
 /// The item's latest run, when it started at or after `since`.
-fn latest_run(
-    repo: &Repo,
-    id: ItemId,
-    since: DateTime<Utc>,
-) -> Option<(RunFile, Vec<Step>, RunInfo)> {
+fn latest_run(repo: &Repo, id: ItemId, since: Timestamp) -> Option<(RunFile, Vec<Step>, RunInfo)> {
     // Run files are stamped to the second.
-    let since = since - chrono::Duration::seconds(1);
+    let since = since - jiff::SignedDuration::from_secs(1);
     let run = trace::runs(repo, id)
         .ok()?
         .pop()
@@ -575,7 +571,7 @@ fn last_steps(steps: &[Step]) -> Vec<String> {
 /// says the loop holds the item now; a stream that began under the lease
 /// and has no end line says the run hasn't exited. A stream alone isn't
 /// enough: a daemon that died mid-run never writes the end line.
-fn following(repo: &Repo, item: &Item, acquired: DateTime<Utc>, n: &mut Now) {
+fn following(repo: &Repo, item: &Item, acquired: Timestamp, n: &mut Now) {
     let Some((run, steps, info)) = latest_run(repo, item.id, acquired) else {
         return;
     };
@@ -634,7 +630,7 @@ fn finish(mut n: Now) -> Now {
 }
 
 /// The loop is working on it: which gate, which run, since when.
-fn running(repo: &Repo, item: &Item, n: &mut Now, acquired: DateTime<Utc>, id: &str, git: bool) {
+fn running(repo: &Repo, item: &Item, n: &mut Now, acquired: Timestamp, id: &str, git: bool) {
     n.status = "running".into();
     n.since = acquired;
     let lines = live(repo, id, acquired);

@@ -1168,7 +1168,7 @@ fn a_target_that_left_development_during_planning_takes_no_scope() {
     let j = env.repo.join(".git/hallmark/items/H-0001/events.jsonl");
     let before = std::fs::read_to_string(&j).unwrap();
     let ready = json!({
-        "v": 1, "t": chrono::Utc::now().to_rfc3339(), "actor": "you", "item": "H-0001",
+        "v": 1, "t": jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(), "actor": "you", "item": "H-0001",
         "event": "ready", "sha": "abc1234", "round": 1
     });
     std::fs::write(&j, format!("{before}{ready}\n")).unwrap();

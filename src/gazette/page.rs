@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use super::{Diagram, Prose, attached, image_type, is_url};
 use crate::event::{Body, Event, VerdictKind, short};
@@ -132,7 +133,7 @@ pub fn build(repo: &Repo, item: &Item, events: &[Event], prose: Option<&Prose>) 
         id: item.id.to_string(),
         repo: repo.name.clone(),
         base: item.base.clone(),
-        date: ended.format("%A, %-d %B %Y").to_string(),
+        date: ended.strftime("%A, %-d %B %Y").to_string(),
         outcome: outcome(item).into(),
         took: took(item, ended),
         rounds,
@@ -411,7 +412,7 @@ fn plural(n: usize) -> &'static str {
 }
 
 /// When the item's story ends: its PR merged or closed, else its state.
-fn end_time(item: &Item, events: &[Event]) -> DateTime<Utc> {
+fn end_time(item: &Item, events: &[Event]) -> Timestamp {
     events
         .iter()
         .rev()
@@ -440,8 +441,8 @@ fn kicker(item: &Item) -> String {
     }
 }
 
-fn took(item: &Item, ended: DateTime<Utc>) -> Option<String> {
-    let secs = (ended - item.created_at).num_seconds();
+fn took(item: &Item, ended: Timestamp) -> Option<String> {
+    let secs = ended.duration_since(item.created_at).as_secs();
     if secs <= 0 {
         return None;
     }
@@ -669,12 +670,12 @@ fn did(role: &str, events: &[Event]) -> String {
 fn brief(item: &Item, events: &[Event]) -> Vec<(String, String)> {
     let first = events.first().map(|e| e.t).unwrap_or(item.created_at);
     let last = events.last().map(|e| e.t).unwrap_or(first);
-    let days = first.date_naive() != last.date_naive();
-    let when = |t: DateTime<Utc>| {
+    let days = first.to_zoned(TimeZone::UTC).date() != last.to_zoned(TimeZone::UTC).date();
+    let when = |t: Timestamp| {
         if days {
-            t.format("%-d %b %H:%M").to_string()
+            t.strftime("%-d %b %H:%M").to_string()
         } else {
-            t.format("%H:%M").to_string()
+            t.strftime("%H:%M").to_string()
         }
     };
     let mut out: Vec<(String, String)> = Vec::new();
@@ -702,7 +703,7 @@ fn brief(item: &Item, events: &[Event]) -> Vec<(String, String)> {
                     reviewed = true;
                     Some(format!(
                         "Sent to review after {} in the workshop.",
-                        duration((e.t - item.created_at).num_seconds())
+                        duration(e.t.duration_since(item.created_at).as_secs())
                     ))
                 } else {
                     Some(format!("Sent to review again (round {round})."))

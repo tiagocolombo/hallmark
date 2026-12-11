@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use fs4::FileExt;
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,7 @@ pub struct Instance {
     pub pid: u32,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     /// The directory it was started in.
     #[serde(default)]
     pub cwd: String,
@@ -174,7 +174,7 @@ pub fn register(kind: Kind, cwd: &Path) -> Option<Registration> {
     let entry = Instance {
         pid,
         kind,
-        started_at: Some(Utc::now()),
+        started_at: Some(Timestamp::now()),
         cwd: crate::paths::display(cwd),
         args: std::env::args().skip(1).collect(),
         port: None,

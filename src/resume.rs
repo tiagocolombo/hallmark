@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::error::Result;
 use crate::event::{Body, Event};
@@ -62,7 +62,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
 
 /// Records the default answer for each question whose wait is over.
 /// Returns the question IDs answered.
-pub fn apply_defaults(repo: &Repo, ix: &Index, now: DateTime<Utc>) -> Result<Vec<String>> {
+pub fn apply_defaults(repo: &Repo, ix: &Index, now: Timestamp) -> Result<Vec<String>> {
     let mut stmt = ix.conn().prepare(
         "SELECT qid FROM questions
          WHERE answer IS NULL AND dflt IS NOT NULL AND deadline IS NOT NULL
@@ -400,10 +400,10 @@ mod tests {
             default: Some("billed".into()),
             wait: Some("4h".into()),
             deadline: None,
-            asked_at: Utc::now(),
+            asked_at: Timestamp::now(),
             session: Some("s-1".into()),
             answer: Some("raw".into()),
-            answered_at: Some(Utc::now()),
+            answered_at: Some(Timestamp::now()),
         }
     }
 

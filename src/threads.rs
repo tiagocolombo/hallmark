@@ -11,7 +11,7 @@
 //! - **Planning** is the request and the Front Desk's plan for it.
 //! - A **question** is an agent asking a person (`hall ask`) and the answer.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -103,7 +103,7 @@ pub enum PostKind {
 /// One message in a thread.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Post {
-    pub t: DateTime<Utc>,
+    pub t: Timestamp,
     /// reviewer, verifier, fixer, front desk, agent, you…
     pub author: String,
     pub kind: PostKind,
@@ -132,9 +132,9 @@ pub struct Thread {
     pub title: String,
     /// Who asked.
     pub asked_by: String,
-    pub asked_at: DateTime<Utc>,
+    pub asked_at: Timestamp,
     /// The last post's time.
-    pub last_at: DateTime<Utc>,
+    pub last_at: Timestamp,
     /// Lens, severity, `file:line`, pre-existing…
     pub tags: Vec<String>,
     /// Answers and rulings after the question.
@@ -1015,7 +1015,7 @@ mod tests {
         ];
         let mut t = threads(&events);
         let base = t[0].last_at;
-        t[0].last_at = base - chrono::Duration::hours(2);
+        t[0].last_at = base - jiff::SignedDuration::from_hours(2);
         t[1].last_at = base;
         sort(&mut t);
         assert_eq!(t[0].id, "H-0001/q-q2");

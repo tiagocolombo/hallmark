@@ -2,7 +2,7 @@
 //! in the assay worktree checked out at the frozen commit, isolated from
 //! anything the branch under review could use to steer it.
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::config::Role;
 use crate::error::Result;
@@ -330,7 +330,7 @@ pub fn request_for(
     let _ = std::fs::write(
         dir.join(format!(
             "{}-reviewer-r{}.prompt.md",
-            Utc::now().format("%Y%m%dT%H%M%S"),
+            Timestamp::now().strftime("%Y%m%dT%H%M%S"),
             item.round
         )),
         &review.prompt,

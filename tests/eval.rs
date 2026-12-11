@@ -57,7 +57,7 @@ fn revert_it(env: &Env, id: &str, sha: &str, file: &str, age_days: i64) -> Strin
             subject: "Revert \"Retry webhooks (#7)\"".into(),
         },
     );
-    ev.t -= chrono::Duration::days(age_days);
+    ev.t -= jiff::SignedDuration::from_hours(age_days * 24);
     hall(env).append_item(item, &ev).unwrap();
     assert_eq!(env.hall(&env.repo, &["reindex"]).code, 0);
     revert

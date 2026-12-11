@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -283,7 +283,7 @@ pub fn ready(cwd: &Path, a: ReadyArgs) -> Result<Response> {
             id: item.id,
             sha: head,
             round: item.round,
-            queued_at: Utc::now(),
+            queued_at: Timestamp::now(),
         })?;
     }
     Ok(reply(&item, changed, note))
@@ -606,7 +606,7 @@ pub fn propose_ready(cwd: &Path, a: ProposeReadyArgs) -> Result<Response> {
             id: item.id,
             sha: sha.clone(),
             round: item.round,
-            queued_at: Utc::now(),
+            queued_at: Timestamp::now(),
         })?;
         let note = format!(
             "Nothing left to confirm, so {} went straight to review: round {} queued at {}. \

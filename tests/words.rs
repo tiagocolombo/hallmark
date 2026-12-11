@@ -444,7 +444,7 @@ fn a_resume_run_leaves_the_words_to_a_pending_office_run() {
         hallmark::event::Body::FeedbackRequested {
             pr_url: "https://example.com/pr/1".into(),
             comments: vec![],
-            until: chrono::Utc::now(),
+            until: jiff::Timestamp::now(),
         },
     );
     retried(&env, &id, "keep it small");

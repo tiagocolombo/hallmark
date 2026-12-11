@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -190,10 +190,10 @@ pub struct Item {
     pub base: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<Issue>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     /// When the item entered its current state.
-    pub state_since: DateTime<Utc>,
+    pub state_since: Timestamp,
     /// Review rounds started (each `ready` or fix starts one).
     pub round: u32,
     /// Rejected reviews so far.
@@ -234,7 +234,7 @@ pub struct Item {
     pub hold: Option<Hold>,
     /// Set by the watchman; cleared by the next event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stuck_since: Option<DateTime<Utc>>,
+    pub stuck_since: Option<Timestamp>,
     /// The commit the last verdict reviewed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_sha: Option<String>,
@@ -274,7 +274,7 @@ pub struct Item {
     /// When `delivered` was recorded: the merge, which the revert watch
     /// counts its window from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivered_at: Option<DateTime<Utc>>,
+    pub delivered_at: Option<Timestamp>,
     /// The PR head the merger merged (ADR 0048); the watch then records
     /// `delivered`. Cleared when the item reopens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -316,7 +316,7 @@ fn is_false(b: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FeedbackRequest {
     pub comments: Vec<crate::event::PrComment>,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 /// The shipped PR's failing checks the Delivery office's dev run should fix.
@@ -324,7 +324,7 @@ pub struct FeedbackRequest {
 pub struct CiFixRequest {
     pub pr_url: String,
     pub failing: Vec<crate::event::FailingCheck>,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -339,7 +339,7 @@ pub struct RebaseRequest {
     pub reason: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 /// A merged PR undone on its base (ADR 0061).
@@ -353,7 +353,7 @@ pub struct Reverted {
     pub revert_sha: String,
     /// The revert's subject.
     pub subject: String,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 /// How the shipped PR's CI ended.
@@ -370,7 +370,7 @@ pub struct Ci {
     /// didn't run, so there is no code to fix. GitHub's reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_started: Option<String>,
-    pub t: DateTime<Utc>,
+    pub t: Timestamp,
 }
 
 /// Why the loop stopped working on an item.
@@ -428,7 +428,7 @@ impl HoldKind {
 pub struct Hold {
     pub kind: HoldKind,
     pub reason: String,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 #[cfg(test)]

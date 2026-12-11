@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use fs4::FileExt;
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -39,7 +39,7 @@ pub struct Located {
     /// When the file last changed.
     #[serde(skip)]
     #[schemars(skip)]
-    pub modified: Option<DateTime<Utc>>,
+    pub modified: Option<Timestamp>,
 }
 
 /// One earlier version of a learning, from `history/`.
@@ -234,7 +234,7 @@ impl Store {
         &self,
         id: &str,
         reason: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Option<Located>> {
         let Some(path) = self.find(id) else {
             return Ok(None);
@@ -244,8 +244,8 @@ impl Store {
         let record = match Learning::parse(&text, Some(id)) {
             Ok(mut l) => {
                 let why = match reason.map(str::trim).filter(|r| !r.is_empty()) {
-                    Some(r) => format!("{}: {r}", now.format("%Y-%m-%d")),
-                    None => now.format("%Y-%m-%d").to_string(),
+                    Some(r) => format!("{}: {r}", now.strftime("%Y-%m-%d")),
+                    None => now.strftime("%Y-%m-%d").to_string(),
                 };
                 l.extra.retain(|(k, _)| k != "rejected");
                 l.extra.push((
@@ -274,7 +274,7 @@ impl Store {
         let dir = self.history_of(id);
         std::fs::create_dir_all(&dir)?;
         // No colons: the name must be valid on Windows.
-        let stamp = Utc::now().format("%Y%m%dT%H%M%S%.6fZ").to_string();
+        let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S%.6fZ").to_string();
         let mut p = dir.join(format!("{stamp}-{why}.md"));
         let mut n = 2;
         while p.exists() {
@@ -338,9 +338,9 @@ impl Store {
 
     /// How many learnings wait for your approval, and since when (the
     /// oldest proposal's file time). Reads only each file's frontmatter.
-    pub fn proposed(&self) -> (usize, Option<DateTime<Utc>>) {
+    pub fn proposed(&self) -> (usize, Option<Timestamp>) {
         let mut n = 0;
-        let mut since: Option<DateTime<Utc>> = None;
+        let mut since: Option<Timestamp> = None;
         for p in self.files() {
             let Ok(text) = std::fs::read_to_string(&p) else {
                 continue;
@@ -384,11 +384,11 @@ fn name_id(p: &Path) -> Option<u32> {
         .and_then(learning::id_from_file_name)
 }
 
-fn modified(p: &Path) -> Option<DateTime<Utc>> {
+fn modified(p: &Path) -> Option<Timestamp> {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()
-        .map(DateTime::<Utc>::from)
+        .and_then(|t| Timestamp::try_from(t).ok())
 }
 
 fn located(p: &Path, l: &Learning) -> Located {
@@ -435,8 +435,8 @@ pub struct UseStats {
     pub used: u32,
     /// Of those, the ones where it did not hold.
     pub contradicted: u32,
-    pub last_used: Option<DateTime<Utc>>,
-    pub last_contradicted: Option<DateTime<Utc>>,
+    pub last_used: Option<Timestamp>,
+    pub last_contradicted: Option<Timestamp>,
     /// The notes reviewers gave when it did not hold.
     pub notes: Vec<String>,
 }
@@ -523,7 +523,9 @@ mod tests {
         assert_eq!(s.previous("L-0001").unwrap().learning.title, "First");
 
         // Rejecting it restores the accepted version.
-        let back = s.reject("L-0001", Some("too vague"), Utc::now()).unwrap();
+        let back = s
+            .reject("L-0001", Some("too vague"), Timestamp::now())
+            .unwrap();
         assert_eq!(back.unwrap().learning.title, "First");
         assert_eq!(s.get("L-0001").unwrap().learning.title, "First");
         assert!(s.was_rejected("L-0001"));
@@ -534,7 +536,7 @@ mod tests {
 
         // A new proposal, rejected, goes away; its ID is never reused.
         s.write(&l("L-0002", Status::Proposed, "Second")).unwrap();
-        assert_eq!(s.reject("L-0002", None, Utc::now()).unwrap(), None);
+        assert_eq!(s.reject("L-0002", None, Timestamp::now()).unwrap(), None);
         assert!(s.get("L-0002").is_none());
         assert_eq!(s.next_id(), 3);
         assert!(s.knows("L-0002"));

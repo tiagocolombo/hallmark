@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -46,7 +46,7 @@ pub struct HistoryRow {
     /// The same findings, with where they were and what became of them.
     pub blocking: Vec<Reason>,
     /// When the item closed or was dropped (its last event while live).
-    pub ended_at: DateTime<Utc>,
+    pub ended_at: Timestamp,
     /// From creation to `ended_at`, in seconds.
     pub duration_secs: i64,
     /// The same, for people: "3h 05m".
@@ -120,7 +120,7 @@ pub fn history(cwd: &Path, a: HistoryArgs) -> Result<Response> {
             let secs = crate::config::parse_duration(s).ok_or_else(|| {
                 HallError::usage(format!("--since {s}: use a duration like 7d or 24h"))
             })?;
-            Some(Utc::now() - chrono::Duration::seconds(secs))
+            Some(Timestamp::now() - jiff::SignedDuration::from_secs(secs))
         }
     };
     let ix = repo.index()?;
@@ -154,7 +154,7 @@ fn row(i: &Item, findings: &[&crate::index::FindingRow]) -> HistoryRow {
     } else {
         i.updated_at
     };
-    let secs = (ended_at - i.created_at).num_seconds().max(0);
+    let secs = ended_at.duration_since(i.created_at).as_secs().max(0);
     // A pre-existing finding never rejected the item (ADR 0059).
     let mut blocking: Vec<Reason> = findings
         .iter()
@@ -271,8 +271,8 @@ fn cell(s: &str) -> String {
         .replace('|', "\\|")
 }
 
-fn time(t: DateTime<Utc>) -> String {
-    t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+fn time(t: Timestamp) -> String {
+    t.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
 }
 
 /// Usage by (role, model): tokens and list-price cost.
@@ -366,7 +366,7 @@ pub fn render_export(repo: &Repo, item: &Item, events: &[Event]) -> String {
         let _ = writeln!(
             s,
             "| {} | {} | {} |",
-            e.t.format("%Y-%m-%d %H:%M:%S"),
+            e.t.strftime("%Y-%m-%d %H:%M:%S"),
             cell(&e.actor),
             cell(&e.body.summary())
         );
@@ -712,7 +712,7 @@ fn runs(repo: &Repo, id: ItemId, s: &mut String) {
         }
         s.push_str("\n````text\n");
         let line = |s: &mut String, step: &crate::trace::Step| {
-            let _ = writeln!(s, "{}", step.render_in(&Utc).trim_end());
+            let _ = writeln!(s, "{}", step.render_in(&jiff::tz::TimeZone::UTC).trim_end());
         };
         if steps.len() > RUN_HEAD + RUN_TAIL {
             steps[..RUN_HEAD].iter().for_each(|st| line(s, st));

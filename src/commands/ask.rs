@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -27,7 +27,7 @@ pub struct AskOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<DateTime<Utc>>,
+    pub deadline: Option<Timestamp>,
     /// Always `waiting`: end your run and let the human answer.
     pub status: String,
     /// False when the same open question already existed.
@@ -67,7 +67,7 @@ pub fn ask(cwd: &Path, a: AskArgs) -> Result<Response> {
                     format!("--wait {w}: use a duration like 4h or 30m"),
                 )
             })?;
-            Some(Utc::now() + Duration::seconds(secs))
+            Some(Timestamp::now() + SignedDuration::from_secs(secs))
         }
         None => None,
     };
@@ -264,7 +264,7 @@ mod tests {
             default: None,
             wait: None,
             deadline: None,
-            asked_at: Utc::now(),
+            asked_at: Timestamp::now(),
             session: None,
             answer: None,
             answered_at: None,

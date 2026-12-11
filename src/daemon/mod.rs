@@ -13,7 +13,7 @@ pub mod targets;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::error::Result;
@@ -92,7 +92,7 @@ pub fn pass(
                 progress: Progress::Idle,
                 error: None,
                 skipped: Some(match p.until {
-                    Some(u) => format!("paused until {}", u.format("%Y-%m-%d %H:%M UTC")),
+                    Some(u) => format!("paused until {}", u.strftime("%Y-%m-%d %H:%M UTC")),
                     None => "paused".into(),
                 }),
             });
@@ -184,7 +184,7 @@ impl Outcome {
         RepoPass {
             name: self.target.name.clone(),
             path: crate::paths::display(&self.target.path),
-            at: Utc::now(),
+            at: Timestamp::now(),
             result: result.into(),
             notes,
         }
@@ -290,7 +290,7 @@ pub(crate) fn one_slot(
         && pause::is_model_worker(name)
     {
         step.skipped = Some(match p.until {
-            Some(u) => format!("paused until {}", u.format("%Y-%m-%d %H:%M UTC")),
+            Some(u) => format!("paused until {}", u.strftime("%Y-%m-%d %H:%M UTC")),
             None => "paused".into(),
         });
     } else {
@@ -383,7 +383,7 @@ pub fn record_pause(
     st: &mut state::DaemonState,
     outcomes: &[Outcome],
     extra_journals: &[Hall],
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<Option<Pause>> {
     let steps: Vec<Step> = outcomes.iter().flat_map(|o| o.steps.clone()).collect();
     let Some((repo, reason, until)) = pause::requested(&steps) else {
@@ -438,7 +438,7 @@ mod tests {
             skip: None,
         };
         let mut st = state::DaemonState::default();
-        let p = record_pause(&mut st, &[o], &[ha.clone(), hb.clone()], Utc::now()).unwrap();
+        let p = record_pause(&mut st, &[o], &[ha.clone(), hb.clone()], Timestamp::now()).unwrap();
         assert!(p.is_some());
         for h in [&ha, &hb] {
             let text = std::fs::read_to_string(h.repo_events()).unwrap();

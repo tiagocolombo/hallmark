@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -27,7 +27,7 @@ pub struct RunView {
     pub n: usize,
     /// reviewer, fixer, intake, librarian, resume…
     pub role: String,
-    pub started: DateTime<Utc>,
+    pub started: Timestamp,
     /// The run's file in the item's `runs/`.
     pub path: String,
     /// A `.jsonl` stream; false for an older `.json` result.
@@ -119,8 +119,8 @@ impl Render for TraceOut {
                     "  {:>3}  {}  {:10} {}\n",
                     r.n,
                     r.started
-                        .with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d %H:%M:%S"),
+                        .to_zoned(jiff::tz::TimeZone::system())
+                        .strftime("%Y-%m-%d %H:%M:%S"),
                     r.role,
                     r.status()
                 ));
@@ -293,8 +293,8 @@ pub fn trace(cwd: &Path, a: TraceArgs, mode: Mode) -> Result<Response> {
             "{id} · {} run {n} of {total}, started {}",
             file.role,
             file.started
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S")
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M:%S")
         );
     }
     let stopped = loop {
