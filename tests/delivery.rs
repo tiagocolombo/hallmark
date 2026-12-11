@@ -50,7 +50,9 @@ fn pr_with(gh: &Path, state: &str, mergeable: &str, oid: &str, reviews: Value, c
 
 /// A time `mins` minutes from now, as GitHub writes it.
 fn at(mins: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::minutes(mins)).to_rfc3339()
+    (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(mins))
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string()
 }
 
 /// Forgets when each PR was last read, so the next pass reads it again.
@@ -242,7 +244,7 @@ fn seed_pass(env: &Env, id: &str, sha: &str, gate: &str, gates: &[String]) {
         os: key.os.clone(),
         item: id.into(),
         sha: sha.into(),
-        at: chrono::Utc::now(),
+        at: jiff::Timestamp::now(),
         exit_code: 0,
         duration_ms: 7,
         log: Some(format!("items/{id}/checks/r1.log")),
@@ -799,7 +801,9 @@ fn a_pr_github_is_still_computing_is_read_again_soon() {
     );
 
     // Twenty seconds later, not two minutes, it is read again.
-    let ago = (chrono::Utc::now() - chrono::Duration::seconds(20)).to_rfc3339();
+    let ago = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(20))
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string();
     edit_watch(&env, |v| v["last"][&id] = json!(ago));
     pr(&gh, "OPEN", "CONFLICTING", &sha);
     conflicting_main(&env);

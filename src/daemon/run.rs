@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::error::{ErrorCode, HallError, Result};
 
@@ -64,7 +64,7 @@ pub fn parse_poll(s: &str) -> Option<Duration> {
 /// (whose output goes nowhere) still leaves one.
 pub fn log(line: &str) {
     use std::io::{IsTerminal, Write};
-    let line = format!("{} {line}", Utc::now().format("%Y-%m-%dT%H:%M:%SZ"));
+    let line = format!("{} {line}", Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ"));
     if std::io::stderr().is_terminal() {
         eprintln!("{line}");
     }
@@ -123,7 +123,7 @@ impl Ctl {
 
     fn tick(&mut self, current: Option<String>) {
         if current != self.current || self.last_beat.elapsed() >= BEAT {
-            let now = Utc::now();
+            let now = Timestamp::now();
             let c = current.clone();
             let _ = state::update(|s| {
                 s.heartbeat = Some(now);
@@ -166,7 +166,7 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     let raised = raise_open_files();
     let lock = acquire()?;
     let pid = std::process::id();
-    let started = Utc::now();
+    let started = Timestamp::now();
     state::update(|s| {
         s.pid = pid;
         s.started_at = Some(started);
@@ -245,7 +245,7 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
         }
         // Start the jobs whose turn it is.
         if !ctl.stop {
-            let now = Utc::now();
+            let now = Timestamp::now();
             // A state file that can't be read or written for a moment (out of
             // file handles) skips this round instead of ending the loop
             // (ADR 0073).
@@ -354,7 +354,7 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
             for line in progress_lines(&o) {
                 log(&line);
             }
-            let now = Utc::now();
+            let now = Timestamp::now();
             // A pause reaches every served repo's journal, not just the
             // reporting one (ADR 0017).
             let journals: Vec<Hall> = targets
@@ -388,7 +388,9 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
             if let Some(p) = new_pause {
                 log(&format!(
                     "paused until {}: {}",
-                    p.until.map(|u| u.to_rfc3339()).unwrap_or_default(),
+                    p.until
+                        .map(|u| u.display_with_offset(jiff::tz::Offset::UTC).to_string())
+                        .unwrap_or_default(),
                     p.reason
                 ));
             }
@@ -407,7 +409,7 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
         ctl.tick(now_doing);
         crate::daemon::nap(Duration::from_millis(200));
     }
-    let stopped = Utc::now();
+    let stopped = Timestamp::now();
     let st = state::update(|s| {
         if s.pid == pid {
             s.heartbeat = None;

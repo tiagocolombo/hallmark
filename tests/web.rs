@@ -257,7 +257,7 @@ fn a_runs_steps_come_back_as_lines_before_the_reply() {
     std::fs::create_dir_all(&runs).unwrap();
     let end = hallmark::trace::RunEnd {
         kind: "hall_run_end".into(),
-        t: chrono::Utc::now(),
+        t: jiff::Timestamp::now(),
         duration_ms: 4_000,
         exit_code: Some(0),
         failure: None,

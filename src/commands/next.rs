@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use chrono::Duration;
+use jiff::SignedDuration;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -42,7 +42,7 @@ impl Render for NextOut {
                 "Claimed {} for the {} until {}.\n\n{}",
                 w.item.id,
                 self.role,
-                w.lease.expires.format("%H:%M:%S"),
+                w.lease.expires.strftime("%H:%M:%S"),
                 w.item.render()
             ),
         }
@@ -60,7 +60,7 @@ pub fn next(cwd: &Path, a: NextArgs) -> Result<Response> {
     repo.require_init()?;
     let role = a.role.as_str();
     let ttl = crate::config::parse_duration(&a.ttl)
-        .map(Duration::seconds)
+        .map(SignedDuration::from_secs)
         .ok_or_else(|| HallError::usage(format!("--ttl {}: use a duration like 30m", a.ttl)))?;
     let who = holder(&a);
     let only = a
@@ -90,7 +90,7 @@ pub fn next(cwd: &Path, a: NextArgs) -> Result<Response> {
                 "{} is claimed by {} until {}",
                 i.id,
                 l.holder,
-                l.expires.format("%H:%M:%S")
+                l.expires.strftime("%H:%M:%S")
             ),
         )
         .next([format!("hall status {}", i.id)]));

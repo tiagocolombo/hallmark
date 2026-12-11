@@ -7,7 +7,7 @@
 //! flagged, so each silence is reported once. A daemon that stopped is
 //! flagged by the inbox itself, from the daemon's state file.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::config::parse_duration;
 use crate::error::Result;
@@ -27,16 +27,16 @@ pub fn watched(state: State) -> bool {
 }
 
 /// Should the watchman flag `item` at `now`?
-pub fn is_stuck(item: &Item, after: Duration, now: DateTime<Utc>) -> bool {
+pub fn is_stuck(item: &Item, after: SignedDuration, now: Timestamp) -> bool {
     watched(item.state)
         && item.hold.is_none()
         && item.stuck_since.is_none()
-        && now - item.updated_at >= after
+        && now.duration_since(item.updated_at) >= after
 }
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let after = Duration::seconds(
+    let after = SignedDuration::from_secs(
         parse_duration(&repo.config.stuck_after).unwrap_or(DEFAULT_STUCK_AFTER_SECS),
     );
     let now = crate::worker::now();
@@ -66,7 +66,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
                 "{} stuck in {}: no event since {}",
                 cand.id,
                 cand.state,
-                cand.updated_at.format("%H:%M:%S")
+                cand.updated_at.strftime("%H:%M:%S")
             ));
             flagged.push(cand.id.to_string());
         }
@@ -84,7 +84,7 @@ mod tests {
     use crate::item::{Hold, HoldKind, ItemId};
 
     fn item(state: State, quiet_for: i64) -> Item {
-        let t = Utc::now() - Duration::seconds(quiet_for);
+        let t = Timestamp::now() - SignedDuration::from_secs(quiet_for);
         Item {
             id: ItemId(1),
             title: "t".into(),
@@ -134,8 +134,8 @@ mod tests {
 
     #[test]
     fn flags_quiet_loop_items_once() {
-        let after = Duration::minutes(30);
-        let now = Utc::now();
+        let after = SignedDuration::from_mins(30);
+        let now = Timestamp::now();
         assert!(is_stuck(&item(State::Review, 3600), after, now));
         assert!(is_stuck(&item(State::Hallmarked, 3600), after, now));
         assert!(!is_stuck(&item(State::Review, 60), after, now), "recent");

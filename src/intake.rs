@@ -268,7 +268,7 @@ fn run(
             if let Failure::RateLimited { until } = &failure {
                 // Pause the loop like any other limit hit, so the inbox and
                 // notifications say so; the plan isn't retried by itself.
-                let now = chrono::Utc::now();
+                let now = jiff::Timestamp::now();
                 let began = crate::daemon::state::update(|s| {
                     crate::daemon::pause::begin(
                         s,

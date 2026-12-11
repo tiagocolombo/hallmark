@@ -59,6 +59,7 @@ resamples its screenshots to a steady 10 fps.
 
 ```sh
 cargo build --bins --example hall-demo
+npm i --prefix target/web-capture --no-audit --no-fund puppeteer-core@23.11.1   # once
 nix shell nixpkgs#gifski --command docs/images/tui-demo/record-web.sh   # writes hall-web.gif
 ```
 

@@ -12,8 +12,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use fs4::FileExt;
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +68,7 @@ pub struct CachedRun {
     /// The item and commit it ran for.
     pub item: String,
     pub sha: String,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub exit_code: i32,
     pub duration_ms: u64,
     /// The run's log, relative to the journal root
@@ -186,7 +186,7 @@ mod tests {
             os: key.os.clone(),
             item: "H-0001".into(),
             sha: sha.into(),
-            at: Utc::now(),
+            at: Timestamp::now(),
             exit_code,
             duration_ms: 10,
             log: Some("items/H-0001/checks/r1.log".into()),

@@ -49,7 +49,7 @@ fn run(env: &Env, dir: &Path, vars: &[(&str, String)], args: &[&str], stdin: Opt
 /// Appends a usage event to a journal, as the runner would record it.
 fn add_usage(env: &Env, item: Option<&str>, room: &str, role: &str, source: &str, tokens: u64) {
     let mut v = json!({
-        "v": 1, "t": chrono::Utc::now().to_rfc3339(), "actor": "hall", "event": "usage",
+        "v": 1, "t": jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(), "actor": "hall", "event": "usage",
         "source": source, "room": room, "role": role, "model": "claude-opus-5",
         "input_tokens": tokens, "output_tokens": 0, "cache_read_tokens": 0,
         "cache_write_tokens": 0, "cost_usd": 1.25, "requests": 1
@@ -544,7 +544,7 @@ fn a_grant_lets_the_loop_go_on_today_without_changing_the_cap() {
     );
     let toml_before = std::fs::read_to_string(env.repo.join(".hallmark.toml")).unwrap();
     // The daemon paused on the spent budget.
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let journal = p(&env.repo.join(".git").join("hallmark"));
     std::fs::create_dir_all(env.home.join("daemon")).unwrap();
     std::fs::write(
@@ -553,8 +553,8 @@ fn a_grant_lets_the_loop_go_on_today_without_changing_the_cap() {
             "pid": 0, "started_at": null, "heartbeat": null, "wanted": false,
             "paused": {
                 "reason": "the daily budget is spent (50k of 40k tokens today); the loop waits until 00:00 UTC",
-                "until": (now + chrono::Duration::hours(3)).to_rfc3339(),
-                "since": now.to_rfc3339(),
+                "until": (now + jiff::SignedDuration::from_hours(3)).display_with_offset(jiff::tz::Offset::UTC).to_string(),
+                "since": now.display_with_offset(jiff::tz::Offset::UTC).to_string(),
                 "repo": "app",
                 "journals": [journal],
             }
@@ -663,15 +663,14 @@ fn a_default_is_used_after_the_wait() {
     assert_eq!(ask.code, 0, "{}", ask.stdout);
     // The workers' clock is pinned around the deadline, so a slow machine
     // can't make "not yet" late.
-    let deadline: chrono::DateTime<chrono::Utc> =
-        ask.json["deadline"].as_str().unwrap().parse().unwrap();
+    let deadline: jiff::Timestamp = ask.json["deadline"].as_str().unwrap().parse().unwrap();
     let script = env.script(json!([]));
     let resume = ["daemon", "run", "--once", "--only", "resume"];
     // Not yet.
     let r = env.hall_fake_at(
         &env.repo,
         &script,
-        deadline - chrono::Duration::seconds(1),
+        deadline - jiff::SignedDuration::from_secs(1),
         &resume,
     );
     assert_eq!(r.json["steps"][0]["progress"], "idle", "{}", r.stdout);
@@ -690,7 +689,7 @@ fn a_default_is_used_after_the_wait() {
     let r = env.hall_fake_at(
         &env.repo,
         &script,
-        deadline + chrono::Duration::minutes(1),
+        deadline + jiff::SignedDuration::from_mins(1),
         &resume,
     );
     assert_eq!(r.json["steps"][0]["progress"], "idle");

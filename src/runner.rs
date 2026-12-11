@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::civil::{Date, Time};
+use jiff::{SignedDuration, Timestamp, Zoned};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorCode, HallError, Result};
@@ -367,7 +368,7 @@ pub enum Failure {
     /// Claude's plan limit: the daemon pauses until `until`.
     RateLimited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<DateTime<Utc>>,
+        until: Option<Timestamp>,
     },
     /// A schema run without `structured_output` (docs/spikes.md, spike 2).
     NoStructuredOutput,
@@ -382,7 +383,10 @@ impl Failure {
             Failure::Budget => "reached --max-budget-usd".into(),
             Failure::ModelUnavailable { model } => format!("model {model} is unavailable"),
             Failure::RateLimited { until: Some(u) } => {
-                format!("rate limited until {}", u.to_rfc3339())
+                format!(
+                    "rate limited until {}",
+                    u.display_with_offset(jiff::tz::Offset::UTC)
+                )
             }
             Failure::RateLimited { until: None } => "rate limited".into(),
             Failure::NoStructuredOutput => {
@@ -812,12 +816,12 @@ fn said(raw: &str) -> String {
 /// Returns the reset time when one is given: a Unix timestamp after `|`,
 /// or a clock time after "resets", read in this machine's time zone (Claude
 /// prints the account's zone, normally the same one).
-pub fn rate_limit(text: &str) -> Option<Option<DateTime<Utc>>> {
-    rate_limit_at(text, chrono::Local::now())
+pub fn rate_limit(text: &str) -> Option<Option<Timestamp>> {
+    rate_limit_at(text, &Zoned::now())
 }
 
 /// [`rate_limit`] with the clock given, for tests.
-pub fn rate_limit_at(text: &str, now: DateTime<chrono::Local>) -> Option<Option<DateTime<Utc>>> {
+pub fn rate_limit_at(text: &str, now: &Zoned) -> Option<Option<Timestamp>> {
     let t = text.to_ascii_lowercase();
     let hit = [
         "usage limit",
@@ -836,13 +840,13 @@ pub fn rate_limit_at(text: &str, now: DateTime<chrono::Local>) -> Option<Option<
     }
     let stamp = text.split('|').nth(1).and_then(|s| {
         let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
-        DateTime::from_timestamp(digits.parse().ok()?, 0)
+        Timestamp::from_second(digits.parse().ok()?).ok()
     });
     Some(stamp.or_else(|| resets_at(&t, now)))
 }
 
 /// "3pm", "11:10pm" or "23:10" (lower-case).
-fn clock_word(word: &str) -> Option<chrono::NaiveTime> {
+fn clock_word(word: &str) -> Option<Time> {
     let (clock, pm) = match word.strip_suffix("am") {
         Some(c) => (c, Some(false)),
         None => match word.strip_suffix("pm") {
@@ -851,15 +855,15 @@ fn clock_word(word: &str) -> Option<chrono::NaiveTime> {
         },
     };
     let (h, m) = match clock.split_once(':') {
-        Some((h, m)) => (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?),
-        None => (clock.parse::<u32>().ok()?, 0),
+        Some((h, m)) => (h.parse::<i8>().ok()?, m.parse::<i8>().ok()?),
+        None => (clock.parse::<i8>().ok()?, 0),
     };
     let h = match pm {
         Some(true) if h < 12 => h + 12,
         Some(false) if h == 12 => 0,
         _ => h,
     };
-    chrono::NaiveTime::from_hms_opt(h, m, 0)
+    Time::new(h, m, 0, 0).ok()
 }
 
 /// What follows "resets" (lower-cased): a clock time ("11:10pm", "3pm",
@@ -867,8 +871,7 @@ fn clock_word(word: &str) -> Option<chrono::NaiveTime> {
 /// ("Mon 9am"): the next such instant in `now`'s zone, plus a minute of
 /// slack. A date or weekday without a time means the start of that day.
 /// None when the text gives none of these.
-fn resets_at(lower: &str, now: DateTime<chrono::Local>) -> Option<DateTime<Utc>> {
-    use chrono::{Datelike, NaiveDate, TimeZone};
+fn resets_at(lower: &str, now: &Zoned) -> Option<Timestamp> {
     const MONTHS: [&str; 12] = [
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     ];
@@ -881,10 +884,12 @@ fn resets_at(lower: &str, now: DateTime<chrono::Local>) -> Option<DateTime<Utc>>
         .collect();
     let first = *words.first()?;
     let time_in = |ws: &[&str]| ws.iter().find_map(|w| clock_word(w));
-    let midnight = chrono::NaiveTime::MIN;
+    let midnight = Time::MIN;
     let prefix = first.get(..3).unwrap_or("");
+    let now_dt = now.datetime();
+    let now_date = now.date();
     let at = if let Some(month) = MONTHS.iter().position(|m| *m == prefix) {
-        let day: u32 = words
+        let day: i8 = words
             .get(1)?
             .chars()
             .take_while(char::is_ascii_digit)
@@ -892,42 +897,54 @@ fn resets_at(lower: &str, now: DateTime<chrono::Local>) -> Option<DateTime<Utc>>
             .parse()
             .ok()?;
         let time = time_in(&words[2..]).unwrap_or(midnight);
-        let on = |year| NaiveDate::from_ymd_opt(year, month as u32 + 1, day);
-        let this = on(now.year())?.and_time(time);
-        if this > now.naive_local() {
+        let on = |year| Date::new(year, month as i8 + 1, day).ok();
+        let this = on(now.year())?.to_datetime(time);
+        if this > now_dt {
             this
-        } else if this.date() == now.date_naive() {
+        } else if this.date() == now_date {
             // Today, at a time that has passed (or no time given): the
             // limit lifts later today, so let the default wait apply.
             return None;
         } else {
-            on(now.year() + 1)?.and_time(time)
+            on(now.year() + 1)?.to_datetime(time)
         }
     } else if let Some(wd) = DAYS.iter().position(|d| *d == prefix) {
         let time = time_in(&words[1..]).unwrap_or(midnight);
-        if now.weekday().num_days_from_monday() as usize == wd
-            && now.date_naive().and_time(time) <= now.naive_local()
+        if now.weekday().to_monday_zero_offset() as usize == wd
+            && now_date.to_datetime(time) <= now_dt
         {
             return None;
         }
-        (0..=7)
-            .map(|n| (now.date_naive() + chrono::Duration::days(n)).and_time(time))
-            .find(|at| {
-                at.weekday().num_days_from_monday() as usize == wd && *at > now.naive_local()
-            })?
+        let mut d = now_date;
+        let mut found = None;
+        for _ in 0..=7 {
+            let cand = d.to_datetime(time);
+            if cand.weekday().to_monday_zero_offset() as usize == wd && cand > now_dt {
+                found = Some(cand);
+                break;
+            }
+            d = d.tomorrow().ok()?;
+        }
+        found?
     } else {
         let time = clock_word(first)?;
-        let mut at = now.date_naive().and_time(time);
-        if at <= now.naive_local() {
-            at += chrono::Duration::days(1);
+        let cand = now_date.to_datetime(time);
+        if cand <= now_dt {
+            now_date.tomorrow().ok()?.to_datetime(time)
+        } else {
+            cand
         }
-        at
     };
-    let at = now.timezone().from_local_datetime(&at).earliest()?;
-    let at = at.with_timezone(&Utc) + chrono::Duration::minutes(1);
+    let at = now
+        .time_zone()
+        .to_ambiguous_zoned(at)
+        .earlier()
+        .ok()?
+        .timestamp()
+        + SignedDuration::from_mins(1);
     // Nothing resets further out than a week: beyond that the text was
     // misread, and the default wait applies.
-    (at <= now.with_timezone(&Utc) + chrono::Duration::days(8)).then_some(at)
+    (at <= now.timestamp() + SignedDuration::from_hours(8 * 24)).then_some(at)
 }
 
 // --- the fake runner, for tests ---------------------------------------------
@@ -1087,7 +1104,7 @@ impl Runner for FakeRunner {
             Some("timeout") => Some(Failure::Timeout),
             Some("budget") => Some(Failure::Budget),
             Some("rate_limit") => Some(Failure::RateLimited {
-                until: Some(Utc::now() + chrono::Duration::hours(1)),
+                until: Some(Timestamp::now() + SignedDuration::from_hours(1)),
             }),
             Some("no_structured") => Some(Failure::NoStructuredOutput),
             Some(other) => Some(Failure::Error {
@@ -1180,7 +1197,7 @@ impl FakeRunner {
                         "type": "assistant",
                         "message": {"role": "assistant", "content": [{"type": "text", "text": said}]},
                         "parent_tool_use_id": null, "session_id": sid,
-                        "timestamp": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        "timestamp": Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
                     })
                     .to_string(),
                 ]
@@ -1362,9 +1379,9 @@ pub fn run_metered(
 /// fallback retry, within the same second) moves to the next free second,
 /// so runs sort in the order they ran. None when it can't be created.
 pub fn claim_stream(dir: &Path, role: &str) -> Option<PathBuf> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     (0..60).find_map(|s| {
-        let stamp = (now + chrono::Duration::seconds(s)).format("%Y%m%dT%H%M%S");
+        let stamp = (now + SignedDuration::from_secs(s)).strftime("%Y%m%dT%H%M%S");
         let p = dir.join(format!("{stamp}-{role}.jsonl"));
         match OpenOptions::new().write(true).create_new(true).open(&p) {
             Ok(_) => Some(Some(p)),
@@ -1541,7 +1558,7 @@ mod tests {
         else {
             panic!("not a rate limit: {:?}", classify(Some(&r), line, "", true));
         };
-        assert!(until > Utc::now());
+        assert!(until > Timestamp::now());
         // The same, mid-run and with tokens spent: still a rate limit.
         let spent = line.replace(
             r#""modelUsage":{}"#,
@@ -1553,19 +1570,18 @@ mod tests {
             Some(Failure::RateLimited { .. })
         ));
         assert_eq!(rate_limit("the limit of this function is three"), None);
-        use chrono::TimeZone;
-        let now = chrono::Local
-            .with_ymd_and_hms(2026, 10, 27, 23, 10, 30)
-            .single()
+        let now = jiff::civil::date(2026, 10, 27)
+            .at(23, 10, 30, 0)
+            .to_zoned(jiff::tz::TimeZone::system())
             .unwrap();
-        let at = |s: &str| rate_limit_at(s, now);
-        let slack = chrono::Duration::minutes(1);
+        let at = |s: &str| rate_limit_at(s, &now);
+        let slack = SignedDuration::from_mins(1);
         let local = |y, mo, d, h| {
-            chrono::Local
-                .with_ymd_and_hms(y, mo, d, h, 0, 0)
-                .single()
+            jiff::civil::date(y, mo, d)
+                .at(h, 0, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::system())
                 .unwrap()
-                .with_timezone(&Utc)
+                .timestamp()
                 + slack
         };
         // Only the "limit … resets" catch-all matches this one; a near miss
@@ -1579,11 +1595,11 @@ mod tests {
         assert_eq!(
             at("You've hit your session limit · resets 11:10pm (America/Toronto)"),
             Some(Some(
-                chrono::Local
-                    .with_ymd_and_hms(2026, 10, 28, 23, 10, 0)
-                    .single()
+                jiff::civil::date(2026, 10, 28)
+                    .at(23, 10, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::system())
                     .unwrap()
-                    .with_timezone(&Utc)
+                    .timestamp()
                     + slack
             ))
         );
@@ -1606,53 +1622,52 @@ mod tests {
         assert_eq!(at("weekly limit · resets Jan 5"), Some(None));
         // A date or weekday naming today, read once it has begun: the limit
         // lifts later today, not a year or a week away.
-        let morning = chrono::Local
-            .with_ymd_and_hms(2026, 10, 30, 8, 0, 0)
-            .single()
+        let morning = jiff::civil::date(2026, 10, 30)
+            .at(8, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::system())
             .unwrap();
         assert_eq!(
-            rate_limit_at("weekly limit · resets Oct 30", morning),
+            rate_limit_at("weekly limit · resets Oct 30", &morning),
             Some(None)
         );
         assert_eq!(
-            rate_limit_at("weekly limit · resets Fri", morning),
+            rate_limit_at("weekly limit · resets Fri", &morning),
             Some(None)
         );
         assert_eq!(
-            rate_limit_at("weekly limit · resets Fri 9am", morning),
+            rate_limit_at("weekly limit · resets Fri 9am", &morning),
             Some(Some(local(2026, 10, 30, 9)))
         );
     }
 
     #[test]
     fn a_reset_time_is_the_next_such_clock_time_here() {
-        use chrono::TimeZone;
-        let local = |h: u32, m: u32| {
-            chrono::Local
-                .with_ymd_and_hms(2026, 10, 27, h, m, 0)
-                .single()
+        let local = |h: i8, m: i8| {
+            jiff::civil::date(2026, 10, 27)
+                .at(h, m, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::system())
                 .unwrap()
         };
         let now = local(0, 28);
-        let at = |s: &str| resets_at(s, now).unwrap();
-        let slack = chrono::Duration::minutes(1);
+        let at = |s: &str| resets_at(s, &now).unwrap();
+        let slack = SignedDuration::from_mins(1);
         assert_eq!(
             at("hit your session limit · resets 11:10pm (america/toronto)"),
-            local(23, 10) + slack
+            local(23, 10).timestamp() + slack
         );
-        assert_eq!(at("resets 3pm"), local(15, 0) + slack);
+        assert_eq!(at("resets 3pm"), local(15, 0).timestamp() + slack);
         assert_eq!(
             at("resets 12am"),
-            local(0, 0) + chrono::Duration::days(1) + slack
+            local(0, 0).timestamp() + SignedDuration::from_hours(24) + slack
         );
-        assert_eq!(at("resets 23:10"), local(23, 10) + slack);
+        assert_eq!(at("resets 23:10"), local(23, 10).timestamp() + slack);
         // A time already past today is tomorrow's.
         assert_eq!(
-            resets_at("resets 3pm", local(16, 0)).unwrap(),
-            local(15, 0) + chrono::Duration::days(1) + slack
+            resets_at("resets 3pm", &local(16, 0)).unwrap(),
+            local(15, 0).timestamp() + SignedDuration::from_hours(24) + slack
         );
-        assert_eq!(resets_at("resets soon", now), None);
-        assert_eq!(resets_at("no reset here", now), None);
+        assert_eq!(resets_at("resets soon", &now), None);
+        assert_eq!(resets_at("no reset here", &now), None);
     }
 
     #[test]
@@ -1698,7 +1713,7 @@ mod tests {
         let text = errored(Some("Claude AI usage limit reached|1760000000"));
         let r = PrintResult::parse(&text).unwrap();
         match classify(Some(&r), &text, "", false) {
-            Some(Failure::RateLimited { until: Some(u) }) => assert_eq!(u.timestamp(), 1760000000),
+            Some(Failure::RateLimited { until: Some(u) }) => assert_eq!(u.as_second(), 1760000000),
             other => panic!("{other:?}"),
         }
         let text = errored(None);
@@ -1728,7 +1743,7 @@ mod tests {
         }))
         .unwrap();
         match classify(Some(&limited), "", "", false) {
-            Some(Failure::RateLimited { until: Some(u) }) => assert_eq!(u.timestamp(), 1760000000),
+            Some(Failure::RateLimited { until: Some(u) }) => assert_eq!(u.as_second(), 1760000000),
             other => panic!("{other:?}"),
         }
         let budget: PrintResult = serde_json::from_value(

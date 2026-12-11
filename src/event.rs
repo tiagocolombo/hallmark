@@ -1,6 +1,6 @@
 //! Journal events. One JSON object per line; nothing is ever edited.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ pub const EVENT_VERSION: u32 = 1;
 pub struct Event {
     /// Schema version of the line.
     pub v: u32,
-    pub t: DateTime<Utc>,
+    pub t: Timestamp,
     /// Who did it: you, agent, assayer, fixer, shipper, librarian, hook, hall.
     pub actor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,7 +31,7 @@ impl Event {
     pub fn new(actor: impl Into<String>, item: Option<ItemId>, body: Body) -> Event {
         Event {
             v: EVENT_VERSION,
-            t: Utc::now(),
+            t: Timestamp::now(),
             actor: actor.into(),
             item,
             session: None,
@@ -325,7 +325,7 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        deadline: Option<DateTime<Utc>>,
+        deadline: Option<Timestamp>,
     },
     Answer {
         qid: String,
@@ -379,7 +379,7 @@ pub enum Body {
     /// The watchman saw no event for `stuck_after`.
     Stuck {
         state: State,
-        since: DateTime<Utc>,
+        since: Timestamp,
     },
     /// A model run failed: timeout, budget, error, or no structured output.
     RunFailed {
@@ -393,7 +393,7 @@ pub enum Body {
     Paused {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<DateTime<Utc>>,
+        until: Option<Timestamp>,
     },
     /// The daemon resumed after a pause. Repo-level.
     Unpaused {},
@@ -482,7 +482,7 @@ pub enum Body {
         pr_url: String,
         comments: Vec<PrComment>,
         /// The newest comment's time: later comments are new next time.
-        until: DateTime<Utc>,
+        until: Timestamp,
     },
     /// The shipped PR's CI failed: a headless dev run (the Delivery office)
     /// fixes it in development and sends the item to review; the shipper
@@ -545,7 +545,7 @@ pub enum Body {
         /// reviewer, fixer, delivery, resume or session.
         to: String,
         /// When the newest reason it was given was recorded.
-        until: DateTime<Utc>,
+        until: Timestamp,
     },
     /// The shipped PR's CI finished (the daemon watches it after shipping).
     PrChecks {
@@ -584,7 +584,7 @@ pub struct PrComment {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 /// A CI check that failed on a shipped PR.
@@ -848,7 +848,7 @@ impl Body {
             Body::Paused { reason, until } => match until {
                 Some(u) => format!(
                     "daemon paused until {} · {}",
-                    u.format("%H:%M"),
+                    u.strftime("%H:%M"),
                     c(reason, 40)
                 ),
                 None => format!("daemon paused · {}", c(reason, 50)),
@@ -1879,7 +1879,7 @@ mod tests {
 
         events.push(ev(Body::Stuck {
             state: State::Development,
-            since: Utc::now(),
+            since: Timestamp::now(),
         }));
         assert!(fold(ItemId(1), &events).unwrap().stuck_since.is_some());
         events.push(ev(Body::Prompt { text: "hi".into() }));

@@ -241,7 +241,7 @@ fn detached(cwd: &Path, a: &WebArgs) -> Result<Response> {
     let log = dir.join(format!(
         "web-{}-{}.log",
         std::process::id(),
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond()
     ));
     crate::instances::write_private(&log, b"")?;
     let out = std::fs::OpenOptions::new().append(true).open(&log)?;

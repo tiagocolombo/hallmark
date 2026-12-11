@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::error::Result;
 use crate::event::{Body, Event};
@@ -31,7 +31,7 @@ pub fn is_model_worker(name: &str) -> bool {
 }
 
 /// The first pause a pass asked for: (repo, reason, until).
-pub fn requested(steps: &[Step]) -> Option<(String, String, Option<DateTime<Utc>>)> {
+pub fn requested(steps: &[Step]) -> Option<(String, String, Option<Timestamp>)> {
     steps.iter().find_map(|s| match &s.progress {
         Progress::Pause { reason, until } => Some((s.repo.clone(), reason.clone(), *until)),
         _ => None,
@@ -44,16 +44,16 @@ pub fn begin(
     state: &mut DaemonState,
     repo: &str,
     reason: &str,
-    until: Option<DateTime<Utc>>,
+    until: Option<Timestamp>,
     journals: &[Hall],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Option<Pause>> {
     if state.pause_at(now).is_some() {
         return Ok(None);
     }
     let until = until
         .filter(|u| *u > now)
-        .unwrap_or(now + Duration::minutes(DEFAULT_PAUSE_MINS));
+        .unwrap_or(now + SignedDuration::from_mins(DEFAULT_PAUSE_MINS));
     let mut recorded = Vec::new();
     for hall in journals {
         if !hall.exists() {
@@ -70,7 +70,7 @@ pub fn begin(
         hall.append(&hall.repo_events(), &e)?;
         hall.live(&format!(
             "daemon paused until {}: {reason} (from {repo})",
-            until.format("%Y-%m-%d %H:%M UTC")
+            until.strftime("%Y-%m-%d %H:%M UTC")
         ));
         recorded.push(hall.root.to_string_lossy().to_string());
     }
@@ -88,7 +88,7 @@ pub fn begin(
 /// Ends a pause whose time has come: records `unpaused` in the journals
 /// that recorded it and clears `state.paused`. Returns the pause that
 /// ended, if one did.
-pub fn settle(state: &mut DaemonState, now: DateTime<Utc>) -> Result<Option<Pause>> {
+pub fn settle(state: &mut DaemonState, now: Timestamp) -> Result<Option<Pause>> {
     let Some(p) = state.paused.clone() else {
         return Ok(None);
     };
@@ -157,14 +157,14 @@ mod tests {
     fn a_rate_limit_pauses_every_journal_once_and_resumes() {
         let (_a, app) = hall();
         let (_b, api) = hall();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let steps = vec![
             step("watchman", Progress::Idle),
             step(
                 "assayer",
                 Progress::Pause {
                     reason: "rate limited".into(),
-                    until: Some(now + Duration::minutes(5)),
+                    until: Some(now + SignedDuration::from_mins(5)),
                 },
             ),
         ];
@@ -203,7 +203,7 @@ mod tests {
         assert!(settle(&mut st, now).unwrap().is_none());
         assert!(st.paused.is_some());
         // Time's up: unpaused in both journals, state cleared.
-        let later = now + Duration::minutes(6);
+        let later = now + SignedDuration::from_mins(6);
         assert!(settle(&mut st, later).unwrap().is_some());
         assert!(st.paused.is_none());
         assert_eq!(names(&app), ["paused", "unpaused"]);
@@ -214,12 +214,15 @@ mod tests {
     #[test]
     fn a_pause_without_a_time_lasts_thirty_minutes() {
         let (_d, app) = hall();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut st = DaemonState::default();
         let p = begin(&mut st, "app", "daily budget", None, &[app], now)
             .unwrap()
             .unwrap();
-        assert_eq!(p.until, Some(now + Duration::minutes(DEFAULT_PAUSE_MINS)));
+        assert_eq!(
+            p.until,
+            Some(now + SignedDuration::from_mins(DEFAULT_PAUSE_MINS))
+        );
         assert!(requested(&[step("fixer", Progress::worked("fixed H-0001"))]).is_none());
         assert!(is_model_worker("assayer") && !is_model_worker("watchman"));
     }

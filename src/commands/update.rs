@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -316,7 +316,7 @@ fn pick_release(ls_remote: &str) -> Option<Release> {
 /// The last release lookup, in `<user dir>/update.json`.
 #[derive(Debug, Serialize, Deserialize)]
 struct Seen {
-    checked_at: DateTime<Utc>,
+    checked_at: Timestamp,
     source: String,
     latest: Option<Release>,
 }
@@ -332,7 +332,7 @@ fn load_seen() -> Option<Seen> {
 /// Remembers a release lookup. Best effort: a notice is only a hint.
 fn remember(source: &str, latest: Option<&Release>) {
     let seen = Seen {
-        checked_at: Utc::now(),
+        checked_at: Timestamp::now(),
         source: source.to_string(),
         latest: latest.cloned(),
     };
@@ -385,7 +385,9 @@ pub fn check_in_background() {
     }
     let source = default_source();
     let fresh = load_seen().is_some_and(|s| {
-        s.source == source && Utc::now() - s.checked_at < chrono::Duration::hours(CHECK_EVERY_HOURS)
+        s.source == source
+            && Timestamp::now().duration_since(s.checked_at)
+                < jiff::SignedDuration::from_hours(CHECK_EVERY_HOURS)
     });
     if fresh {
         return;

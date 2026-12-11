@@ -287,7 +287,7 @@ pub fn statusline_text(input: &Value, cwd: &Path) -> Option<String> {
         ));
     }
     if let Some(st) = crate::daemon::state::load() {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         if let Some(p) = &st.paused
             && p.until.is_none_or(|u| u > now)
         {

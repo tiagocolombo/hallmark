@@ -21,7 +21,7 @@ pub mod verify;
 
 use std::path::{Path, PathBuf};
 
-use chrono::Duration;
+use jiff::SignedDuration;
 
 use crate::config::Role;
 use crate::error::{ErrorCode, HallError, Result};
@@ -61,12 +61,12 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
 }
 
 /// Long enough for one gate or one review run; renewed between gates.
-pub fn lease_ttl(repo: &Repo) -> Duration {
+pub fn lease_ttl(repo: &Repo) -> SignedDuration {
     lease_ttl_for(&repo.config)
 }
 
 /// [`lease_ttl`] for a config: outlasts the reviewer and the slowest gate.
-pub fn lease_ttl_for(config: &crate::config::Config) -> Duration {
+pub fn lease_ttl_for(config: &crate::config::Config) -> SignedDuration {
     let mut run = config.budget.timeout_secs(Role::Reviewer).max(0);
     // The verifier runs after the reviewer, under the same lease.
     let v = config.verify.trim();
@@ -74,7 +74,7 @@ pub fn lease_ttl_for(config: &crate::config::Config) -> Duration {
         run += verify::TIMEOUT_SECS as i64;
     }
     let gate = config.longest_gate_secs() as i64;
-    Duration::seconds(run.max(gate).max(600) + 600)
+    SignedDuration::from_secs(run.max(gate).max(600) + 600)
 }
 
 /// The assayer's own worktree: a sibling of the main checkout,
@@ -208,8 +208,8 @@ mod lease_tests {
     fn a_slow_gate_gets_a_lease_longer_than_itself() {
         let c = crate::config::Config::parse("gates = [{ cmd = 'cargo test', timeout = '2h' }]\n")
             .unwrap();
-        assert!(lease_ttl_for(&c).num_seconds() > 7200);
-        assert!(lease_ttl_for(&crate::config::Config::default()).num_seconds() < 7200);
+        assert!(lease_ttl_for(&c).as_secs() > 7200);
+        assert!(lease_ttl_for(&crate::config::Config::default()).as_secs() < 7200);
     }
 
     #[test]
@@ -217,7 +217,7 @@ mod lease_tests {
         let off = lease_ttl_for(&crate::config::Config::default());
         let on = crate::config::Config::parse("verify = 'sonnet'\n").unwrap();
         assert_eq!(
-            lease_ttl_for(&on).num_seconds() - off.num_seconds(),
+            lease_ttl_for(&on).as_secs() - off.as_secs(),
             verify::TIMEOUT_SECS as i64
         );
     }

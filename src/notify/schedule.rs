@@ -10,7 +10,8 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, Utc};
+use jiff::civil::{Date, Time};
+use jiff::{Timestamp, Zoned};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Notify;
@@ -24,7 +25,7 @@ pub struct NotifyState {
     pub entries: BTreeMap<String, Tracked>,
     /// The local date of the last morning digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest_day: Option<NaiveDate>,
+    pub digest_day: Option<Date>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -33,15 +34,15 @@ pub struct Tracked {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_sent: Option<DateTime<Utc>>,
+    pub first_sent: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_sent: Option<DateTime<Utc>>,
+    pub last_sent: Option<Timestamp>,
     /// Sends that reached at least one channel.
     #[serde(default)]
     pub count: u32,
     /// The last successful send per channel.
     #[serde(default)]
-    pub channels: BTreeMap<String, DateTime<Utc>>,
+    pub channels: BTreeMap<String, Timestamp>,
     /// The last failure per channel, retried on the next tick.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub errors: BTreeMap<String, String>,
@@ -108,18 +109,21 @@ pub fn available(cfg: &Notify) -> Vec<String> {
 }
 
 /// "22:00-07:30" → (start, end); may wrap midnight.
-pub fn parse_quiet(s: &str) -> Option<(NaiveTime, NaiveTime)> {
+pub fn parse_quiet(s: &str) -> Option<(Time, Time)> {
     let (a, b) = s.split_once('-')?;
     Some((parse_time(a)?, parse_time(b)?))
 }
 
 /// "08:30" or "8:30".
-pub fn parse_time(s: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
+pub fn parse_time(s: &str) -> Option<Time> {
+    let (h, m) = s.trim().split_once(':')?;
+    let h: i8 = h.parse().ok()?;
+    let m: i8 = m.parse().ok()?;
+    Time::new(h, m, 0, 0).ok()
 }
 
 /// Is `t` inside quiet hours? The start is inside, the end is not.
-pub fn in_quiet(quiet: Option<&str>, t: NaiveTime) -> bool {
+pub fn in_quiet(quiet: Option<&str>, t: Time) -> bool {
     let Some((start, end)) = quiet.and_then(parse_quiet) else {
         return false;
     };
@@ -157,14 +161,9 @@ pub fn digest_channels(available: &[String]) -> Vec<String> {
     }
 }
 
-pub fn plan(
-    state: &NotifyState,
-    entries: &[InboxEntry],
-    now: DateTime<FixedOffset>,
-    cfg: &Notify,
-) -> Plan {
+pub fn plan(state: &NotifyState, entries: &[InboxEntry], now: &Zoned, cfg: &Notify) -> Plan {
     let avail = available(cfg);
-    let utc = now.with_timezone(&Utc);
+    let utc = now.timestamp();
     let quiet = in_quiet(cfg.quiet_hours.as_deref(), now.time());
     let remind = remind_secs(cfg);
     let mut p = Plan::default();
@@ -183,7 +182,7 @@ pub fn plan(
             }
             let due = match tracked.and_then(|t| t.channels.get(c)) {
                 None => true,
-                Some(last) => remind.is_some_and(|r| (utc - *last).num_seconds() >= r),
+                Some(last) => remind.is_some_and(|r| utc.duration_since(*last).as_secs() >= r),
             };
             if due {
                 channels.push(c.clone());
@@ -206,7 +205,7 @@ pub fn plan(
         .collect();
     if let Some(at) = parse_time(&cfg.digest)
         && now.time() >= at
-        && state.digest_day != Some(now.date_naive())
+        && state.digest_day != Some(now.date())
     {
         let ch: Vec<String> = digest_channels(&avail)
             .into_iter()
@@ -222,12 +221,13 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use jiff::SignedDuration;
+    use jiff::tz::Offset;
 
-    fn at(h: u32, m: u32) -> DateTime<FixedOffset> {
-        FixedOffset::east_opt(2 * 3600)
-            .unwrap()
-            .with_ymd_and_hms(2026, 10, 9, h, m, 0)
+    fn at(h: i8, m: i8) -> Zoned {
+        jiff::civil::date(2026, 10, 9)
+            .at(h, m, 0, 0)
+            .to_zoned(Offset::from_seconds(2 * 3600).unwrap().to_time_zone())
             .unwrap()
     }
 
@@ -240,7 +240,7 @@ mod tests {
             options: vec!["billed".into(), "raw".into()],
             default: None,
             session: None,
-            since: Utc::now(),
+            since: Timestamp::now(),
             answer_with: vec![],
             notice: false,
         }
@@ -256,8 +256,8 @@ mod tests {
     }
 
     /// Applies a plan as if every send succeeded.
-    fn sent(state: &mut NotifyState, p: &Plan, entries: &[InboxEntry], now: DateTime<FixedOffset>) {
-        let utc = now.with_timezone(&Utc);
+    fn sent(state: &mut NotifyState, p: &Plan, entries: &[InboxEntry], now: &Zoned) {
+        let utc = now.timestamp();
         for d in &p.sends {
             let t = state.entries.entry(d.key.clone()).or_default();
             t.kind = entries[d.entry].kind.clone();
@@ -272,7 +272,7 @@ mod tests {
             state.entries.remove(k);
         }
         if p.digest.is_some() {
-            state.digest_day = Some(now.date_naive());
+            state.digest_day = Some(now.date());
         }
     }
 
@@ -293,7 +293,7 @@ mod tests {
         let c = cfg();
         let mut st = NotifyState::default();
         let es = vec![entry("question", 1, Some("Q-1")), entry("ready", 2, None)];
-        let p = plan(&st, &es, at(10, 0), &c);
+        let p = plan(&st, &es, &at(10, 0), &c);
         assert_eq!(p.sends.len(), 2);
         assert_eq!(p.sends[0].channels, ["desktop", "phone"]);
         assert!(!p.sends[0].reminder);
@@ -302,17 +302,17 @@ mod tests {
             ["desktop"],
             "ready routes to the desktop"
         );
-        sent(&mut st, &p, &es, at(10, 0));
+        sent(&mut st, &p, &es, &at(10, 0));
         // Nothing new an hour later.
-        assert_eq!(plan(&st, &es, at(11, 0), &c).sends, vec![]);
+        assert_eq!(plan(&st, &es, &at(11, 0), &c).sends, vec![]);
         // Two hours later: reminders.
-        let p = plan(&st, &es, at(12, 0), &c);
+        let p = plan(&st, &es, &at(12, 0), &c);
         assert_eq!(p.sends.len(), 2);
         assert!(p.sends.iter().all(|d| d.reminder));
-        sent(&mut st, &p, &es, at(12, 0));
+        sent(&mut st, &p, &es, &at(12, 0));
         // The question is answered: forgotten.
         let es2 = vec![entry("ready", 2, None)];
-        let p = plan(&st, &es2, at(12, 5), &c);
+        let p = plan(&st, &es2, &at(12, 5), &c);
         assert_eq!(p.forget, vec!["question:H-0001:Q-1".to_string()]);
         assert!(p.sends.is_empty());
     }
@@ -322,35 +322,35 @@ mod tests {
         let c = cfg();
         let mut st = NotifyState::default();
         let es = vec![entry("question", 1, Some("Q-1"))];
-        let p = plan(&st, &es, at(23, 0), &c);
+        let p = plan(&st, &es, &at(23, 0), &c);
         assert_eq!(p.sends[0].channels, ["desktop"]);
-        sent(&mut st, &p, &es, at(23, 0));
-        let next_day = |h, m| at(h, m) + chrono::Duration::days(1);
+        sent(&mut st, &p, &es, &at(23, 0));
+        let next_day = |h, m| &at(h, m) + SignedDuration::from_hours(24);
         // 00:30: the desktop's reminder isn't due yet, the phone is quiet.
-        let p = plan(&st, &es, next_day(0, 30), &c);
+        let p = plan(&st, &es, &next_day(0, 30), &c);
         assert!(p.sends.is_empty(), "{p:?}");
         // 07:00: the desktop reminds; the phone still waits.
-        let p = plan(&st, &es, next_day(7, 0), &c);
+        let p = plan(&st, &es, &next_day(7, 0), &c);
         assert_eq!(p.sends[0].channels, ["desktop"]);
-        sent(&mut st, &p, &es, next_day(7, 0));
+        sent(&mut st, &p, &es, &next_day(7, 0));
         // 07:30: quiet hours end and the phone gets it.
-        let p = plan(&st, &es, next_day(7, 30), &c);
+        let p = plan(&st, &es, &next_day(7, 30), &c);
         assert_eq!(p.sends[0].channels, ["phone"]);
         assert!(in_quiet(
             Some("22:00-07:30"),
-            NaiveTime::from_hms_opt(3, 0, 0).unwrap()
+            Time::new(3, 0, 0, 0).unwrap()
         ));
         assert!(!in_quiet(
             Some("22:00-07:30"),
-            NaiveTime::from_hms_opt(7, 30, 0).unwrap()
+            Time::new(7, 30, 0, 0).unwrap()
         ));
         assert!(in_quiet(
             Some("12:00-13:00"),
-            NaiveTime::from_hms_opt(12, 30, 0).unwrap()
+            Time::new(12, 30, 0, 0).unwrap()
         ));
         assert!(!in_quiet(
             Some("nonsense"),
-            NaiveTime::from_hms_opt(12, 30, 0).unwrap()
+            Time::new(12, 30, 0, 0).unwrap()
         ));
     }
 
@@ -359,23 +359,23 @@ mod tests {
         let mut c = cfg();
         c.digest = "08:30".into();
         let mut st = NotifyState::default();
-        assert_eq!(plan(&st, &[], at(8, 0), &c).digest, None, "too early");
-        let p = plan(&st, &[], at(8, 30), &c);
+        assert_eq!(plan(&st, &[], &at(8, 0), &c).digest, None, "too early");
+        let p = plan(&st, &[], &at(8, 30), &c);
         assert_eq!(p.digest, Some(vec!["phone".to_string()]));
-        sent(&mut st, &p, &[], at(8, 30));
-        assert_eq!(plan(&st, &[], at(18, 0), &c).digest, None, "once a day");
-        let tomorrow = at(9, 0) + chrono::Duration::days(1);
-        assert!(plan(&st, &[], tomorrow, &c).digest.is_some());
+        sent(&mut st, &p, &[], &at(8, 30));
+        assert_eq!(plan(&st, &[], &at(18, 0), &c).digest, None, "once a day");
+        let tomorrow = &at(9, 0) + SignedDuration::from_hours(24);
+        assert!(plan(&st, &[], &tomorrow, &c).digest.is_some());
         // Without a phone or Slack it goes to the desktop.
         c.phone = None;
         assert_eq!(
-            plan(&NotifyState::default(), &[], at(9, 0), &c).digest,
+            plan(&NotifyState::default(), &[], &at(9, 0), &c).digest,
             Some(vec!["desktop".to_string()])
         );
         // An empty digest setting turns it off.
         c.digest = String::new();
         assert_eq!(
-            plan(&NotifyState::default(), &[], at(9, 0), &c).digest,
+            plan(&NotifyState::default(), &[], &at(9, 0), &c).digest,
             None
         );
     }
@@ -387,16 +387,16 @@ mod tests {
         c.desktop = false;
         let es = vec![entry("question", 1, Some("Q-1"))];
         assert!(
-            plan(&NotifyState::default(), &es, at(10, 0), &c)
+            plan(&NotifyState::default(), &es, &at(10, 0), &c)
                 .sends
                 .is_empty()
         );
         let mut c = cfg();
         c.remind = "off".into();
         let mut st = NotifyState::default();
-        let p = plan(&st, &es, at(10, 0), &c);
-        sent(&mut st, &p, &es, at(10, 0));
-        assert!(plan(&st, &es, at(20, 0), &c).sends.is_empty());
+        let p = plan(&st, &es, &at(10, 0), &c);
+        sent(&mut st, &p, &es, &at(10, 0));
+        assert!(plan(&st, &es, &at(20, 0), &c).sends.is_empty());
         assert_eq!(remind_secs(&Notify::default()), Some(7200));
     }
 }

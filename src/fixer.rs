@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -71,7 +71,8 @@ pub struct FixBrief {
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let ttl = chrono::Duration::seconds(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
+    let ttl =
+        jiff::SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
     let Some((item, _)) = lease::claim_next(repo, "fixer", &ctx.holder, ttl, None)? else {
         return Ok(Progress::Idle);
     };
@@ -237,7 +238,7 @@ fn run_external(
     let run = run_command(&cmd, wt, timeout, &env);
     let runs = repo.hall.item_runs(id);
     std::fs::create_dir_all(&runs)?;
-    let stamp = Utc::now().format("%Y%m%dT%H%M%S");
+    let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S");
     let _ = std::fs::write(
         runs.join(format!("{stamp}-fixer-engine.log")),
         format!("$ {cmd}\n{}\n{}", run.stdout, run.stderr),

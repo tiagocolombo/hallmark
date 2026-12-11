@@ -13,7 +13,7 @@
 //! stop or the plan limit records no verdict and the round is reviewed
 //! again after the grant or the reset.
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::config::Role;
 use crate::error::Result;
@@ -160,7 +160,7 @@ pub fn run(
     let _ = std::fs::write(
         dir.join(format!(
             "{}-security-r{}.prompt.md",
-            Utc::now().format("%Y%m%dT%H%M%S"),
+            Timestamp::now().strftime("%Y%m%dT%H%M%S"),
             item.round
         )),
         &review.prompt,

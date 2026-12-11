@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -36,7 +36,7 @@ const DEPTH: usize = 400;
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Seen {
     #[serde(default)]
-    bases: BTreeMap<String, DateTime<Utc>>,
+    bases: BTreeMap<String, Timestamp>,
 }
 
 impl Seen {
@@ -60,19 +60,20 @@ impl Seen {
 
 /// A merged item still worth a look: closed, delivered as merged, not yet
 /// known to be reverted, merged within the window.
-pub fn watched(i: &Item, now: DateTime<Utc>) -> bool {
+pub fn watched(i: &Item, now: Timestamp) -> bool {
     i.state == State::Closed
         && i.delivered.as_deref() == Some("merged")
         && i.reverted.is_none()
         && i.pr_url.as_deref().is_some_and(|u| u.contains("/pull/"))
-        && now - i.delivered_at.unwrap_or(i.state_since) <= Duration::days(WINDOW_DAYS)
+        && now.duration_since(i.delivered_at.unwrap_or(i.state_since))
+            <= SignedDuration::from_hours(WINDOW_DAYS * 24)
 }
 
 /// Whether `base` was read less than [`EVERY`] seconds ago.
-fn throttled(seen: &Seen, base: &str, now: DateTime<Utc>) -> bool {
+fn throttled(seen: &Seen, base: &str, now: Timestamp) -> bool {
     seen.bases
         .get(base)
-        .is_some_and(|t| now - *t < Duration::seconds(EVERY))
+        .is_some_and(|t| now.duration_since(*t) < SignedDuration::from_secs(EVERY))
 }
 
 /// One commit of the base, newest first in the list.
@@ -141,7 +142,7 @@ pub fn revert_of<'a>(log: &'a [Commit], landed: &Commit) -> Option<&'a Commit> {
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let items = repo.index()?.items(true)?;
     let mut by_base: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
     for i in items.iter().filter(|i| watched(i, now)) {
@@ -316,8 +317,8 @@ mod tests {
     }
 
     fn shipped(delivered_ago: i64, state_ago: i64) -> Item {
-        let now = Utc::now();
-        let t = now - Duration::days(state_ago);
+        let now = Timestamp::now();
+        let t = now - SignedDuration::from_hours(state_ago * 24);
         Item {
             id: crate::item::ItemId(1),
             title: "t".into(),
@@ -349,7 +350,7 @@ mod tests {
             ci_fixes: 0,
             ci_declined: None,
             delivered: Some("merged".into()),
-            delivered_at: Some(now - Duration::days(delivered_ago)),
+            delivered_at: Some(now - SignedDuration::from_hours(delivered_ago * 24)),
             merged: None,
             merge_approved: None,
             reverted: None,
@@ -367,7 +368,7 @@ mod tests {
 
     #[test]
     fn the_window_counts_from_the_merge() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         // Shipped 40 days ago, merged 2 days ago: watched.
         assert!(watched(&shipped(2, 40), now));
         // Shipped 40 days ago, merged 31 days ago: not.
@@ -377,15 +378,15 @@ mod tests {
 
     #[test]
     fn a_fresh_read_throttles_the_base() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut seen = Seen::default();
         assert!(!throttled(&seen, "main", now));
         seen.bases
-            .insert("main".into(), now - Duration::seconds(EVERY - 60));
+            .insert("main".into(), now - SignedDuration::from_secs(EVERY - 60));
         assert!(throttled(&seen, "main", now));
         assert!(!throttled(&seen, "dev", now));
         seen.bases
-            .insert("main".into(), now - Duration::seconds(EVERY + 1));
+            .insert("main".into(), now - SignedDuration::from_secs(EVERY + 1));
         assert!(!throttled(&seen, "main", now));
     }
 

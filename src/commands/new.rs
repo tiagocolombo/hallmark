@@ -793,7 +793,7 @@ fn save_runs(repo: &Repo, id: ItemId, raw: &[(String, String)]) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S");
     for (role, text) in raw {
         let _ = std::fs::write(dir.join(format!("{stamp}-{role}.jsonl")), text);
     }

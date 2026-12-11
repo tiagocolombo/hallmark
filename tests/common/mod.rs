@@ -124,14 +124,17 @@ impl Env {
         &self,
         dir: &Path,
         script: &Path,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
         args: &[&str],
     ) -> Reply {
         let out = self
             .cmd(dir)
             .env("HALL_RUNNER", format!("fake:{}", script.display()))
             .env("HALL_PLUGIN_DIR", self.root.join("plugin"))
-            .env("HALL_WORKER_NOW", now.to_rfc3339())
+            .env(
+                "HALL_WORKER_NOW",
+                now.display_with_offset(jiff::tz::Offset::UTC).to_string(),
+            )
             .args(args)
             .output()
             .unwrap();
