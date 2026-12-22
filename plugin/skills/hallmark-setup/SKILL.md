@@ -68,6 +68,9 @@ are happy with.
    means only `/hallmark` starts items.
 5. **Worktrees and shipping**, only if they use their own tooling:
    - `worktree`, with placeholders `{repo} {id} {branch} {slug} {base}`;
+   - `assay_dir`, the directory for the check and review checkouts, with
+     `{repo}`; default `..`, next to the main checkout. Someone who moves
+     `worktree` usually moves this too (`../.worktrees/{repo}`);
    - `branch`, with `{id} {slug}`;
    - `ship`, with `{branch} {id} {base} {title} {body_file} {review_file} {issue}`
      (`{body_file}` is the What, Why, How, Testing, How to revert and Risk description);

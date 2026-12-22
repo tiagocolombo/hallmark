@@ -205,6 +205,11 @@ fn bad_keys_and_values_are_usage_errors() {
             "invalid",
         ),
         (vec!["config", "get", "notify"], "notify is a table"),
+        (vec!["config", "set", "assay_dir", ""], "assay_dir is empty"),
+        (
+            vec!["config", "set", "assay_dir", "../{id}"],
+            "assay_dir can't use {id}",
+        ),
     ] {
         let r = env.hall(&env.repo, &args);
         assert_eq!(r.code, 2, "{args:?}: {}", r.stdout);
@@ -217,6 +222,21 @@ fn bad_keys_and_values_are_usage_errors() {
     assert_eq!(r.json["error"]["next"][0], "hall config list budget");
     let after = std::fs::read_to_string(env.repo.join(".hallmark.toml")).unwrap();
     assert_eq!(before, after);
+}
+
+#[test]
+fn assay_dir_defaults_to_next_to_the_main_checkout_and_takes_repo() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["config", "get", "assay_dir"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], "..");
+    assert_eq!(entry(&r)["source"], "default");
+    let r = env.hall(
+        &env.repo,
+        &["config", "set", "assay_dir", "../.worktrees/{repo}"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], "../.worktrees/{repo}");
 }
 
 #[test]
