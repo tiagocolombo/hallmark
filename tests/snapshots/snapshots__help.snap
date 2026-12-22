@@ -1,6 +1,5 @@
 ---
 source: tests/snapshots.rs
-assertion_line: 168
 expression: v
 ---
 {
@@ -1016,6 +1015,157 @@ expression: v
       "usage": "hall daemon run [OPTIONS]"
     },
     {
+      "about": "Projects: make one from nothing, add a repository you have, or list, remove and rename them (ADR 0080)",
+      "args": [],
+      "name": "project",
+      "schema": "hall schema project",
+      "usage": "hall project [OPTIONS] <COMMAND>"
+    },
+    {
+      "about": "Make a project from nothing: a folder under the projects root (`projects.root`, default ~/hallmark), git, `hall init` and a first commit, with your brief kept verbatim",
+      "args": [
+        {
+          "help": "One folder name, such as recipe-box",
+          "name": "name",
+          "required": true,
+          "syntax": "<name>",
+          "takes_value": true
+        },
+        {
+          "help": "Make it here instead of `<projects root>/<name>`. It must be empty or not exist",
+          "name": "path",
+          "required": false,
+          "syntax": "--path <path>",
+          "takes_value": true
+        },
+        {
+          "help": "What you want to build, in your words",
+          "name": "brief",
+          "required": false,
+          "syntax": "--brief <brief>",
+          "takes_value": true
+        },
+        {
+          "help": "The brief, from a file",
+          "name": "brief_file",
+          "required": false,
+          "syntax": "--brief-file <brief_file>",
+          "takes_value": true
+        },
+        {
+          "help": "Who starts items, says \"ready\" and merges. Default: autopilot",
+          "name": "autopilot",
+          "required": false,
+          "syntax": "--autopilot <autopilot>",
+          "takes_value": true,
+          "values": [
+            "manual",
+            "assisted",
+            "autopilot"
+          ]
+        },
+        {
+          "help": "Where the project memory is kept. Default: local",
+          "name": "memory",
+          "required": false,
+          "syntax": "--memory <memory>",
+          "takes_value": true,
+          "values": [
+            "local",
+            "repo"
+          ]
+        }
+      ],
+      "name": "project new",
+      "schema": "hall schema project",
+      "usage": "hall project new [OPTIONS] <NAME>"
+    },
+    {
+      "about": "Register a repository you already have, running `hall init` there when it isn't set up",
+      "args": [
+        {
+          "name": "path",
+          "required": true,
+          "syntax": "<path>",
+          "takes_value": true
+        },
+        {
+          "help": "The name to register it under. Default: its folder's name",
+          "name": "name",
+          "required": false,
+          "syntax": "--name <name>",
+          "takes_value": true
+        },
+        {
+          "help": "Default: assisted",
+          "name": "autopilot",
+          "required": false,
+          "syntax": "--autopilot <autopilot>",
+          "takes_value": true,
+          "values": [
+            "manual",
+            "assisted",
+            "autopilot"
+          ]
+        },
+        {
+          "help": "Default: local",
+          "name": "memory",
+          "required": false,
+          "syntax": "--memory <memory>",
+          "takes_value": true,
+          "values": [
+            "local",
+            "repo"
+          ]
+        }
+      ],
+      "name": "project add",
+      "schema": "hall schema project",
+      "usage": "hall project add [OPTIONS] <PATH>"
+    },
+    {
+      "about": "Every registered project, and whether its folder is still there",
+      "args": [],
+      "name": "project list",
+      "schema": "hall schema project",
+      "usage": "hall project list [OPTIONS]"
+    },
+    {
+      "about": "Unregister a project. Its files are never deleted",
+      "args": [
+        {
+          "name": "name",
+          "required": true,
+          "syntax": "<name>",
+          "takes_value": true
+        }
+      ],
+      "name": "project remove",
+      "schema": "hall schema project",
+      "usage": "hall project remove [OPTIONS] <NAME>"
+    },
+    {
+      "about": "Change a project's registered name",
+      "args": [
+        {
+          "name": "name",
+          "required": true,
+          "syntax": "<name>",
+          "takes_value": true
+        },
+        {
+          "name": "new",
+          "required": true,
+          "syntax": "<new>",
+          "takes_value": true
+        }
+      ],
+      "name": "project rename",
+      "schema": "hall schema project",
+      "usage": "hall project rename [OPTIONS] <NAME> <NEW>"
+    },
+    {
       "about": "Claim the next piece of work for a role, with a lease (agents)",
       "args": [
         {
@@ -1861,6 +2011,10 @@ expression: v
       "exit": 3
     },
     {
+      "code": "PROJECT_NOT_FOUND",
+      "exit": 3
+    },
+    {
       "code": "WRONG_STATE",
       "exit": 4
     },
@@ -1936,7 +2090,7 @@ expression: v
     },
     {
       "code": 3,
-      "meaning": "not found (repo, item, question)"
+      "meaning": "not found (repo, project, item, question)"
     },
     {
       "code": 4,

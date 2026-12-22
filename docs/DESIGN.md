@@ -347,7 +347,7 @@ Agents are the primary users of `hall`, so the command line is an API.
 | 0 | done | — |
 | 1 | internal error | `INTERNAL`, `COMMAND_FAILED`, `GH_UNAVAILABLE`, `RUN_FAILED` |
 | 2 | bad arguments | `USAGE`, `INVALID_VERDICT` |
-| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND` |
+| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND`, `PROJECT_NOT_FOUND` |
 | 4 | wrong state | `WRONG_STATE`, `ITEM_IN_REVIEW`, `DIRTY_WORKTREE`, `ALREADY_ANSWERED`, `CHILDREN_OPEN`, `MERGE_CONFLICT`, `BUDGET_EXCEEDED` |
 | 5 | gate denied | `GATE_DENIED` |
 | 6 | checks failed | `CHECKS_FAILED` |
@@ -421,6 +421,7 @@ an item can't loosen its own gate from its worktree (ADR 0012).
 ```toml
 base        = "main"            # hall init detects origin/HEAD
 worktree    = "git worktree add ../{repo}-{id} -b {branch}"
+assay_dir   = ".."              # where the Assay Office keeps its checkouts
 branch      = "hm/{id}-{slug}"
 ship        = "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body_file}"
 review_comment = "gh pr comment {pr} --body-file {review_file}"   # each review is a PR comment
@@ -599,10 +600,12 @@ gets `--settings` from `runner::confinement`:
   credential paths in `deny_read`;
 - its commands run in Claude Code's sandbox (macOS, Linux, WSL2). They write
   only the run's directory, the temp dir and the worktree's git directory,
-  never its hooks or config. They reach only the repo's `domains` and
+  never its hooks or config. They also start programs, and read the caches,
+  under `allow_read` (ADR 0088: toolchains in the home directory, never
+  writable, never overlapping `deny_read`). They reach only the repo's `domains` and
   `unix_sockets`, can't skip `--allowedTools`, and can't retry unsandboxed.
 
-The one widening (ADR 0071): a fixer run after failed checks also reads the
+The widenings: `allow_read` above, and (ADR 0071) a fixer run after failed checks also reads the
 item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`). `Edit` and
 `Write` deny rules keep it read-only, and without a deny list to extend it
 isn't added.

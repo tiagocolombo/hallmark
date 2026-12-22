@@ -49,6 +49,7 @@ Claude to "set up Hallmark" and the
 ```toml
 base        = "main"
 worktree    = "git worktree add ../{repo}-{id} -b {branch}"
+assay_dir   = ".."          # where the Assay Office keeps its check and review checkouts
 branch      = "hm/{id}-{slug}"
 ship        = "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body_file}"
 update      = "git push --force-with-lease={branch}:{pr_head} origin {branch} && gh pr edit {pr} --base {base}"
@@ -85,6 +86,12 @@ push_allow = []            # scripts the strict guard lets through, as prefixes:
 [sandbox]                   # what every headless claude -p run may reach: see "The sandbox"
 mode          = "auto"      # or "required", "off"
 allow_write   = []          # paths its commands may write besides the worktree, temp and git dirs
+allow_read    = ["~/.local/share/fnm", "~/.local/state/fnm_multishells", "~/.nvm", "~/.volta",
+                 "~/.bun", "~/.deno/bin", "~/.cargo/bin", "~/.cargo/registry", "~/.cargo/git",
+                 "~/.rustup", "~/.local/bin", "~/.local/share/mise", "~/.asdf", "~/.pyenv",
+                 "~/.rbenv", "~/.sdkman", "~/go/bin", "~/.nix-profile"]
+                            # toolchains and caches its commands may read and run, never write.
+                            # Literal, ~ or absolute paths; globs don't match.
 deny_read     = ["~/.ssh", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/gh",
                  "~/.docker/config.json", "~/.gnupg", "~/.kube", "~/.netrc", "~/.npmrc",
                  "~/.claude.json", "~/.claude/.credentials.json"]
@@ -346,6 +353,7 @@ and follow it at once.
 | Key | Placeholders |
 | --- | --- |
 | `worktree` | `{repo}` `{id}` `{branch}` `{slug}` `{base}` |
+| `assay_dir` | `{repo}` |
 | `branch` | `{id}` `{slug}` |
 | `ship` | `{branch}` `{id}` `{base}` `{title}` `{body_file}` (the PR description: What, Why, How, Testing, How to revert and Risk) `{review_file}` (the review) `{issue}` |
 | `update` | those of `ship`, plus `{pr}` (the PR's URL) and `{pr_head}` (the commit the PR's head was at when the item took it over or last shipped; or the branch's head on `origin` when this item hallmarked that commit, as after an update that pushed and then failed, ADR 0042) |
@@ -406,6 +414,55 @@ An `update` that `hall init` wrote before this change posted the PR body as
 a comment; Hallmark reads it as today's default. If your own `ship` or
 `update` comments `{body_file}`, drop that step.
 
+## Where the checkouts go
+
+Hallmark's checkouts go in two places:
+
+- **Item worktrees:** `worktree` makes them, so they go where that command
+  puts them.
+- **The Assay Office's checkouts** go in `assay_dir`: one kept checkout for
+  each check slot (`<repo>-assay`, `<repo>-assay-2`, … up to
+  `[parallel] checks`), and one checkout for each review while it runs
+  (`<repo>-review-<id>`). The default, `".."`, puts them next to the main
+  checkout ([ADR 0090](decisions/0090-assay-dir.md)).
+
+To keep all of them out of the folder that holds your projects, set the two
+keys together:
+
+```toml
+worktree  = "git worktree add ../.worktrees/{repo}/{id} -b {branch}"
+assay_dir = "../.worktrees/{repo}"
+```
+
+For `~/code/app`, the checks then run in `~/code/.worktrees/app/app-assay`
+and `app-assay-2`, and a review in `~/code/.worktrees/app/app-review-H-0001`.
+
+- `assay_dir` is a directory: relative to the main checkout, absolute, or
+  starting with `~/`. Its one placeholder is `{repo}`. The names inside are
+  fixed.
+- It can't be inside the git directory. An empty value or another
+  placeholder is refused when the file is read.
+- A directory inside the main checkout (`.worktrees`) works. Add it to
+  `.gitignore`, or tools that scan the checkout see the copies. Tools that
+  look in parent directories for their settings (a workspace file, a lint
+  config) find the main checkout's too.
+- Don't put it under a `[sandbox] deny_read` path: the reviewer reads its
+  checkout.
+- Two repos with the same directory name can't share one absolute
+  `assay_dir`, even with `{repo}`, which is the same for both. Give each
+  repo its own directory.
+
+After you change `assay_dir`, the next checks and reviews use the new
+directory, and the first checks there start with a cold build cache. Cached
+gate results still count. Hallmark doesn't remove the old slot checkouts,
+which hold their build caches. `hall doctor` lists them (`assay checkouts`)
+with the commands that remove them:
+
+```sh
+git worktree remove --force ../app-assay     # and ../app-assay-2, …
+git worktree prune
+```
+
 ## Your own tooling
 
 A repo with its own tooling overrides only the commands. For example, with a
@@ -440,13 +497,28 @@ in every worktree path (or use direnv's whitelist prefix) before using it.
 
 ### A toolchain in the sandbox
 
-Headless runs work in the sandbox (see "The sandbox" below). A toolchain that
-writes a cache in your home directory, talks to a daemon or downloads
-packages needs that allowed. For a Nix flake and cargo on macOS:
+Headless runs work in the sandbox (see "The sandbox" below). A toolchain
+installed under your home directory must be in `allow_read`, or its commands
+fail with "operation not permitted" before they start. The default covers
+fnm, nvm, Volta, Bun, Deno, rustup, cargo's `bin`, `registry` and `git`,
+mise (and `~/.local/bin`, where its binary lives, which its shims start),
+asdf, pyenv, rbenv, SDKMAN, Go's `bin` and a Nix profile; add yours if it
+lives elsewhere, keeping the defaults you still want. Check the resolved
+path, not the shim's: `realpath "$(which node)"`.
+
+A cache under your home directory that a toolchain reads and writes needs
+both lists: `allow_write` alone makes it writable but not readable, and
+`allow_read` alone not writable. Name the cache's subdirectories, never
+`~/.cargo` (which holds registry tokens) and never `~/.cargo/bin` in
+`allow_write` (a toolchain directory stays unwritable). A toolchain that talks
+to a daemon or downloads packages needs those allowed too. For a Nix flake and
+cargo on macOS (cargo's `registry` and `git` are in the default `allow_read`;
+list them again if you set your own):
 
 ```toml
 [sandbox]
-allow_write  = ["~/.cache/nix", "~/.cargo"]
+allow_write  = ["~/.cache/nix", "~/.cargo/registry", "~/.cargo/git"]
+allow_read   = ["~/.cache/nix", "~/.cargo/bin", "~/.cargo/registry", "~/.cargo/git", "~/.rustup"]
 unix_sockets = ["/private/var/run/nix-daemon.socket"]   # the resolved path, not /var/run/…
 domains      = ["crates.io", "index.crates.io", "static.crates.io"]
 ```
@@ -518,7 +590,12 @@ change your machine (ADR 0053):
 - **Commands run in Claude Code's sandbox:** Seatbelt on macOS, bubblewrap on
   Linux and WSL2. They write only the run's working directory, the temp dir,
   the repo's git directory (never its hooks or config) and `allow_write`.
-  They reach only `domains` and `unix_sockets`. A command still needs a rule
+  They start programs from the system paths, the Nix store and `allow_read`,
+  which they may read but never write. An `allow_read` entry that equals,
+  contains or lies inside a `deny_read` one is refused, so `~/.docker` can't
+  be listed but `~/.docker/cli-plugins` can. Name a
+  toolchain's `bin` and cache subdirectories, not a directory that also holds
+  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach only `domains` and `unix_sockets`. A command still needs a rule
   in the run's allowlist, and none may retry outside the sandbox.
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.
@@ -534,7 +611,7 @@ change your machine (ADR 0053):
 | `off` | Not sandboxed. `deny_read`, `remove_env` and the rest still apply. |
 
 A list you set replaces the default, so keep the defaults you still want in
-`deny_read` and `remove_env`.
+`allow_read`, `deny_read` and `remove_env`.
 
 `claude_args` can't loosen any of this. `.hallmark.toml` is refused when it
 holds `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`,
@@ -570,6 +647,21 @@ cargo  = "/Users/me/.cargo/bin/cargo"   # for hall update
 
 `HALL_CLAUDE`, `HALL_GH`, `HALL_QMD` and `HALL_CARGO` override these. With
 neither, `gh` is also looked for in the Nix store.
+
+## Where new projects go
+
+`hall project new <name>` makes `<name>` in the projects root, `~/hallmark`
+by default (ADR 0080). To use another folder:
+
+```toml
+# <user data dir>/hallmark/config.toml
+[projects]
+root = "~/code"     # a leading ~ is your home directory
+```
+
+or `hall config set --user projects.root ~/code`. A relative path is taken
+from your home directory too. `--path` on `hall project new` puts one project
+anywhere.
 
 ## Budgets
 

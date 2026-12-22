@@ -3,6 +3,7 @@ source: tests/config.rs
 expression: keys
 ---
 [
+  "repo assay_dir string",
   "repo auto_ready bool",
   "repo base string",
   "repo branch string",
@@ -90,6 +91,7 @@ expression: keys
   "repo parallel.ship integer",
   "repo review_comment string",
   "repo rules list",
+  "repo sandbox.allow_read list",
   "repo sandbox.allow_write list",
   "repo sandbox.deny_read list",
   "repo sandbox.domains list",
@@ -104,6 +106,7 @@ expression: keys
   "repo update string",
   "repo verify string",
   "repo worktree string",
+  "user projects.root string",
   "user tools.cargo string",
   "user tools.claude string",
   "user tools.gh string",

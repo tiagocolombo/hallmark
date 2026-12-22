@@ -1,6 +1,6 @@
 # 0018. The Assay Office: checks, then an isolated review
 
-Status: Accepted, 2026-10-09
+Status: Accepted, 2026-10-09. Amended by 0090: the assay worktree is in `assay_dir`.
 
 ## Context
 

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.36](https://github.com/tiagocolombo/hallmark/compare/v0.3.35...v0.3.36) - 2026-12-22
+
+### Added
+
+- assay_dir sets where the Assay Office keeps its check and review checkouts ([#205](https://github.com/tiagocolombo/hallmark/pull/205))
+
+## [0.3.35](https://github.com/tiagocolombo/hallmark/compare/v0.3.34...v0.3.35) - 2026-12-11
+
+### Fixed
+
+- Headless runs can run toolchains installed under the home directory ([#210](https://github.com/tiagocolombo/hallmark/pull/210))
+
+## [0.3.34](https://github.com/tiagocolombo/hallmark/compare/v0.3.33...v0.3.34) - 2026-12-11
+
+### Added
+
+- Projects: a registry hall can create and add (hall project) ([#208](https://github.com/tiagocolombo/hallmark/pull/208))
+
+## [0.3.33](https://github.com/tiagocolombo/hallmark/compare/v0.3.32...v0.3.33) - 2026-12-11
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [0.3.32](https://github.com/tiagocolombo/hallmark/compare/v0.3.31...v0.3.32) - 2026-11-28
 
 ### Fixed
