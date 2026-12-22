@@ -7,6 +7,28 @@ page, with the animated floor plan, the state map and a step-by-step replay, is
 [`design.html`](design.html). Open it from a clone (`open docs/design.html` on
 macOS, `xdg-open` on Linux, `start` on Windows).
 
+## Projects
+
+Hallmark works in **projects**: folders it builds in, each a git repository
+with Hallmark set up. They're listed in your project registry
+(`<user data dir>/hallmark/repos.json`), which the daemon, the terminal app
+and `hall web` read (ADR 0080).
+
+- `hall project new <name> --brief "<your idea>"` makes one from nothing,
+  under `~/hallmark` (`projects.root`). The brief is kept verbatim as the
+  first entry of the project's memory.
+- `hall project add <path>` registers a repository you have; `hall init` in
+  a repository registers it too.
+- Each project records where finished work goes (`target`: `local`, merged
+  on your machine, or `github`, a pull request), who starts and merges work
+  (`autopilot`: `manual`, `assisted` or `autopilot`), where its memory is
+  kept (`memory`), and whether it was `created` or `added`. Projects
+  registered before 0.4 read as added, `github`, `assisted` and `local`.
+- `hall project list`, `remove` (it never deletes files) and `rename` keep
+  the registry.
+- A `repos.json` that doesn't parse (a hand edit gone wrong) reads as empty,
+  and is kept as `repos.json.bak` when the registry is next written.
+
 ## The rooms
 
 | Room | What happens there | Who works there |

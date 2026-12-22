@@ -630,8 +630,17 @@ pub struct Sandbox {
     pub mode: SandboxMode,
     /// Paths a run's commands may write besides its working directory, the
     /// temp dir and the repo's git directory, such as tool caches
-    /// ("~/.cargo").
+    /// ("~/.cargo/registry", "~/.cargo/git"). A cache that is read must
+    /// also be in `allow_read`.
     pub allow_write: Vec<String>,
+    /// Paths a run's commands may read and run programs from, never write:
+    /// toolchains installed under the home directory ("~/.cargo/bin",
+    /// "~/.nvm"), and the caches they read ("~/.cargo/registry"). Literal,
+    /// `~` or absolute paths; globs don't match. Without them the sandbox
+    /// refuses to start such a program (docs/spikes.md, spike 7).
+    /// An entry that equals, contains or lies inside a `deny_read` one is
+    /// refused.
+    pub allow_read: Vec<String>,
     /// Paths a run may never read, with its tools or its commands, in every
     /// mode.
     pub deny_read: Vec<String>,
@@ -651,6 +660,32 @@ impl Default for Sandbox {
         Sandbox {
             mode: SandboxMode::Auto,
             allow_write: Vec::new(),
+            // Where version managers and language installers put their
+            // programs. `~/.cargo/bin`, not `~/.cargo`, which holds
+            // registry tokens. `~/.cargo/registry` and `~/.cargo/git` are
+            // the crate caches cargo reads to build. `~/.local/bin` holds
+            // mise's own binary, which its shims start. Paths that don't
+            // exist are ignored.
+            allow_read: s(&[
+                "~/.local/share/fnm",
+                "~/.local/state/fnm_multishells",
+                "~/.nvm",
+                "~/.volta",
+                "~/.bun",
+                "~/.deno/bin",
+                "~/.cargo/bin",
+                "~/.cargo/registry",
+                "~/.cargo/git",
+                "~/.rustup",
+                "~/.local/bin",
+                "~/.local/share/mise",
+                "~/.asdf",
+                "~/.pyenv",
+                "~/.rbenv",
+                "~/.sdkman",
+                "~/go/bin",
+                "~/.nix-profile",
+            ]),
             deny_read: s(&[
                 "~/.ssh",
                 "~/.aws",
@@ -991,6 +1026,40 @@ pub struct UserConfig {
     pub notify: Option<Notify>,
     /// Where the programs Hallmark runs live.
     pub tools: Tools,
+    /// Where `hall project new` makes projects.
+    pub projects: Projects,
+}
+
+/// `[projects]`: where new projects go (ADR 0080).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Projects {
+    /// The folder `hall project new <name>` creates `<name>` in. Default
+    /// `~/hallmark`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+}
+
+impl Projects {
+    /// The projects root, with a leading `~` expanded. A relative path is
+    /// taken from the home directory, so it names one folder from anywhere.
+    pub fn root_dir(&self) -> PathBuf {
+        let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+        match self
+            .root
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            None => home.join("hallmark"),
+            Some("~") => home,
+            Some(r) => match r.strip_prefix("~/").or_else(|| r.strip_prefix("~\\")) {
+                Some(rest) => home.join(rest),
+                // `join` keeps an absolute path as it is.
+                None => home.join(r),
+            },
+        }
+    }
 }
 
 /// `[tools]`: the programs Hallmark runs, for when they aren't on PATH. The
@@ -1202,6 +1271,17 @@ impl Config {
                 .next(["hall schema config"]));
             }
         }
+        // An `allow_read` entry may take precedence over `deny_read` in the
+        // sandbox, so the two may never overlap (ADR 0088).
+        if let Some((a, d)) = read_overlap(&c.sandbox) {
+            return Err(HallError::new(
+                ErrorCode::Usage,
+                format!(
+                    ".hallmark.toml: [sandbox] allow_read `{a}` overlaps deny_read `{d}`: it could open what deny_read closes. List narrower directories in allow_read"
+                ),
+            )
+            .next(["hall schema config"]));
+        }
         // `hall init` wrote the old default, which posted the PR body as a
         // comment; the review comment does that job now (ADR 0039).
         if c.update == OLD_UPDATE {
@@ -1273,6 +1353,51 @@ fn check_assay_dir(dir: &str) -> Result<()> {
         .next(["hall schema config"]));
     }
     Ok(())
+}
+
+/// The first `allow_read` entry that equals, contains or lies inside a
+/// `deny_read` one, after expanding `~`. For a `deny_read` pattern with
+/// wildcards: an entry that contains the directory the pattern starts in, or
+/// that the pattern matches (itself or a parent).
+fn read_overlap(s: &Sandbox) -> Option<(&str, &str)> {
+    let home = dirs::home_dir();
+    let expand = |p: &str| {
+        let path = match (&home, p.strip_prefix('~')) {
+            (Some(h), Some(rest)) => h.join(rest.trim_start_matches(['/', '\\'])),
+            _ => PathBuf::from(p),
+        };
+        crate::paths::normalize(&path)
+    };
+    let wild = |p: &str| p.contains(['*', '?', '[', '{']);
+    for d in &s.deny_read {
+        // `dir/**` is the same as `dir`.
+        let d_path = expand(d.trim_end_matches("/**").trim_end_matches("/*"));
+        let text = crate::paths::display(&d_path);
+        let glob = wild(&text)
+            .then(|| {
+                globset::GlobBuilder::new(&text)
+                    .literal_separator(true)
+                    .build()
+                    .ok()
+            })
+            .flatten()
+            .map(|g| g.compile_matcher());
+        let start: PathBuf = d_path
+            .components()
+            .take_while(|c| !wild(&c.as_os_str().to_string_lossy()))
+            .collect();
+        for a in &s.allow_read {
+            let a_path = expand(a);
+            let inside = match &glob {
+                Some(g) => a_path.ancestors().any(|p| g.is_match(p)),
+                None => a_path.starts_with(&d_path),
+            };
+            if inside || start.starts_with(&a_path) {
+                return Some((a, d));
+            }
+        }
+    }
+    None
 }
 
 /// Parses "800k", "4M", "1.5M", "1200" into a token count.
@@ -1379,6 +1504,24 @@ fn toml_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_projects_root_names_one_folder() {
+        let home = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+        let root = |r: Option<&str>| {
+            Projects {
+                root: r.map(str::to_string),
+            }
+            .root_dir()
+        };
+        assert_eq!(root(None), home.join("hallmark"));
+        assert_eq!(root(Some("")), home.join("hallmark"));
+        assert_eq!(root(Some("~")), home);
+        assert_eq!(root(Some("~/code")), home.join("code"));
+        assert_eq!(root(Some("code")), home.join("code"));
+        let absolute = std::env::temp_dir().join("projects");
+        assert_eq!(root(absolute.to_str()), absolute);
+    }
 
     #[test]
     fn empty_file_gives_defaults() {
@@ -1736,6 +1879,40 @@ timeout = "5m"
             "no network unless the repo names hosts"
         );
         assert!(s.allow_write.is_empty());
+        assert_eq!(
+            s.allow_read,
+            [
+                "~/.local/share/fnm",
+                "~/.local/state/fnm_multishells",
+                "~/.nvm",
+                "~/.volta",
+                "~/.bun",
+                "~/.deno/bin",
+                "~/.cargo/bin",
+                "~/.cargo/registry",
+                "~/.cargo/git",
+                "~/.rustup",
+                "~/.local/bin",
+                "~/.local/share/mise",
+                "~/.asdf",
+                "~/.pyenv",
+                "~/.rbenv",
+                "~/.sdkman",
+                "~/go/bin",
+                "~/.nix-profile",
+            ]
+        );
+        // A readable toolchain never opens a credentials path: not all of
+        // `~/.cargo` (registry tokens), and nothing `deny_read` covers.
+        for p in &s.allow_read {
+            assert_ne!(p, "~/.cargo");
+            assert!(
+                !s.deny_read
+                    .iter()
+                    .any(|d| d.starts_with(p.as_str()) || p.starts_with(d.as_str())),
+                "{p} overlaps deny_read"
+            );
+        }
         for p in ["~/.ssh", "~/.aws", "~/.config/gh", "~/.claude.json"] {
             assert!(s.deny_read.iter().any(|d| d == p), "{p}");
         }
@@ -1748,6 +1925,7 @@ timeout = "5m"
 [sandbox]
 mode = "required"
 allow_write = ["~/.cargo"]
+allow_read = ["~/tools/bin"]
 domains = ["crates.io"]
 unix_sockets = ["/private/var/run/nix-daemon.socket"]
 local_binding = false
@@ -1756,10 +1934,44 @@ local_binding = false
         .unwrap();
         assert_eq!(c.sandbox.mode, SandboxMode::Required);
         assert_eq!(c.sandbox.allow_write, ["~/.cargo"]);
+        // A list you set replaces the default.
+        assert_eq!(c.sandbox.allow_read, ["~/tools/bin"]);
         assert_eq!(c.sandbox.domains, ["crates.io"]);
         assert!(!c.sandbox.local_binding);
         // Keys left out keep their defaults.
         assert_eq!(c.sandbox.deny_read, s.deny_read);
         assert!(Config::parse("[sandbox]\nmode = \"sometimes\"\n").is_err());
+    }
+
+    #[test]
+    fn allow_read_may_not_overlap_deny_read() {
+        let parse = |allow: &str, deny: Option<&str>| {
+            let deny = deny.map_or(String::new(), |d| format!("deny_read = ['{d}']\n"));
+            Config::parse(&format!("[sandbox]\nallow_read = ['{allow}']\n{deny}"))
+        };
+        let home = crate::paths::display(&dirs::home_dir().unwrap());
+        // Against the default deny_read: equal, containing and inside.
+        for allow in ["~/.ssh", "~/.docker", "~", "~/.aws/sso", &home] {
+            let e = parse(allow, None).unwrap_err();
+            assert!(e.to_string().contains("overlaps deny_read"), "{allow}: {e}");
+        }
+        for (allow, deny) in [
+            // `~` and the absolute path name the same directory.
+            (format!("{home}/tools"), "~/tools/token"),
+            ("~/tools".into(), "~/tools/**"),
+            ("~/tools".into(), "~/tools/*.pem"),
+            ("~/tools/a/bin".into(), "~/tools/*"),
+            ("~/tools/a".into(), "~/tool?"),
+        ] {
+            assert!(parse(&allow, Some(deny)).is_err(), "{allow} {deny}");
+        }
+        for (allow, deny) in [
+            ("~/.docker/cli-plugins", None),
+            // A shared prefix of a name is not containment.
+            ("~/.sshx", None),
+            ("~/tools", Some("~/**/.env")),
+        ] {
+            assert!(parse(allow, deny).is_ok(), "{allow} {deny:?}");
+        }
     }
 }
