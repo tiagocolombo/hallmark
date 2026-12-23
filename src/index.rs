@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::tz::{Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp, Zoned};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -82,7 +83,7 @@ pub struct InboxEntry {
     pub default: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     /// The command that settles it.
     pub answer_with: Vec<String>,
     /// A notice, not an escalation: the loop is handling it, or it is news.
@@ -104,14 +105,14 @@ pub struct QuestionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<DateTime<Utc>>,
-    pub asked_at: DateTime<Utc>,
+    pub deadline: Option<Timestamp>,
+    pub asked_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub answered_at: Option<DateTime<Utc>>,
+    pub answered_at: Option<Timestamp>,
 }
 
 impl InboxEntry {
@@ -134,7 +135,7 @@ impl InboxEntry {
         format!(
             "{}:{who}:{}:{h:016x}",
             self.kind,
-            self.since.timestamp_millis()
+            self.since.as_millisecond()
         )
     }
 }
@@ -181,7 +182,7 @@ pub struct FindingRow {
     pub item: ItemId,
     pub id: String,
     pub round: u32,
-    pub t: DateTime<Utc>,
+    pub t: Timestamp,
     pub lens: String,
     pub severity: String,
     pub file: String,
@@ -213,7 +214,7 @@ impl Index {
         &self,
         item: Option<ItemId>,
         lens: Option<&str>,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
     ) -> Result<Vec<FindingRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT item, id, round, t, lens, severity, file, line, title, scenario, fix, status,
@@ -223,11 +224,7 @@ impl Index {
              ORDER BY t DESC, item, CAST(SUBSTR(id, 2) AS INTEGER)",
         )?;
         let rows = stmt.query_map(
-            params![
-                item.map(|i| i.to_string()),
-                lens,
-                since.map(|t| t.to_rfc3339())
-            ],
+            params![item.map(|i| i.to_string()), lens, since.map(rfc3339)],
             |r| {
                 Ok(FindingRow {
                     item: r.get::<_, String>(0)?.parse().unwrap_or(ItemId(0)),
@@ -315,14 +312,14 @@ impl Index {
 
     /// The item fields of the newest hall that synced this index, and when
     /// it last did.
-    pub fn writer(&self) -> Option<(Vec<String>, DateTime<Utc>)> {
+    pub fn writer(&self) -> Option<(Vec<String>, Timestamp)> {
         writer(&self.conn)
     }
 
     /// Records `fields` as this index's item format. Written at most every
     /// five minutes.
     #[doc(hidden)]
-    pub fn mark_writer(&self, fields: &[String], now: DateTime<Utc>) -> Result<()> {
+    pub fn mark_writer(&self, fields: &[String], now: Timestamp) -> Result<()> {
         mark_writer(&self.conn, fields, now)
     }
 
@@ -441,7 +438,7 @@ impl Index {
             }
         } else {
             tx.execute("DELETE FROM meta WHERE key = 'items_stale'", [])?;
-            mark_writer(&tx, &mine, Utc::now())?;
+            mark_writer(&tx, &mine, Timestamp::now())?;
         }
         tx.commit()?;
         Ok(())
@@ -621,7 +618,7 @@ impl Index {
                                 "{}: no progress in {} since {}",
                                 item.title,
                                 item.state,
-                                item.updated_at.format("%H:%M")
+                                item.updated_at.strftime("%H:%M")
                             ),
                             options: vec![],
                             default: None,
@@ -901,13 +898,13 @@ impl Index {
                 options: vec![],
                 default: None,
                 session: None,
-                since: since.unwrap_or_else(Utc::now),
+                since: since.unwrap_or_else(Timestamp::now),
                 answer_with: vec!["hall library review".into()],
                 // The Library never waits for you (ADR 0027).
                 notice: true,
             });
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         if let Some(st) = crate::daemon::state::load()
             && let Some(since) = st.stopped_unexpectedly(now)
         {
@@ -932,14 +929,14 @@ impl Index {
             let until = p
                 .until
                 .map(|u| {
-                    let u = u.with_timezone(&chrono::Local);
+                    let u = u.to_zoned(TimeZone::system());
                     // A pause past today (a weekly limit) names its day.
-                    let fmt = if u.date_naive() == chrono::Local::now().date_naive() {
+                    let fmt = if u.date() == Zoned::now().date() {
                         "%H:%M"
                     } else {
                         "%a %b %-d %H:%M"
                     };
-                    format!(", until {}", u.format(fmt))
+                    format!(", until {}", u.strftime(fmt))
                 })
                 .unwrap_or_default();
             // A spent daily cap pauses again at once on resume: the grant
@@ -982,7 +979,7 @@ impl Index {
     pub fn usage(
         &self,
         by: UsageBy,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         item: Option<ItemId>,
     ) -> Result<Vec<UsageRow>> {
         let key = match by {
@@ -999,7 +996,7 @@ impl Index {
              FROM usage WHERE (?1 IS NULL OR t >= ?1) AND (?2 IS NULL OR item = ?2)
              GROUP BY 1 ORDER BY SUM(cost_usd) DESC, 1"
         );
-        let since = since.map(|t| t.to_rfc3339());
+        let since = since.map(rfc3339);
         let item = item.map(|i| i.to_string());
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![since, item], |r| {
@@ -1056,14 +1053,16 @@ fn remove_db(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn parse_time(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|t| t.with_timezone(&Utc))
-        .unwrap_or_default()
+fn rfc3339(t: Timestamp) -> String {
+    t.display_with_offset(Offset::UTC).to_string()
+}
+
+fn parse_time(s: &str) -> Timestamp {
+    s.parse::<Timestamp>().unwrap_or_default()
 }
 
 fn question_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuestionRow> {
-    let opt_time = |i: usize| -> rusqlite::Result<Option<DateTime<Utc>>> {
+    let opt_time = |i: usize| -> rusqlite::Result<Option<Timestamp>> {
         Ok(r.get::<_, Option<String>>(i)?.map(|s| parse_time(&s)))
     };
     Ok(QuestionRow {
@@ -1097,33 +1096,32 @@ fn meta_get(c: &Connection, k: &str) -> Option<String> {
     .ok()
 }
 
-fn writer(c: &Connection) -> Option<(Vec<String>, DateTime<Utc>)> {
+fn writer(c: &Connection) -> Option<(Vec<String>, Timestamp)> {
     let fields = serde_json::from_str(&meta_get(c, "item_fields")?).ok()?;
-    let at = DateTime::parse_from_rfc3339(&meta_get(c, "item_fields_at")?)
-        .ok()?
-        .with_timezone(&Utc);
+    let at = meta_get(c, "item_fields_at")?.parse::<Timestamp>().ok()?;
     Some((fields, at))
 }
 
 fn owned_by_newer(c: &Connection) -> bool {
     let mine = item_fields();
     writer(c).is_some_and(|(fields, at)| {
-        fields.iter().any(|f| !mine.contains(f)) && Utc::now() - at < chrono::Duration::hours(1)
+        fields.iter().any(|f| !mine.contains(f))
+            && Timestamp::now().duration_since(at) < SignedDuration::from_hours(1)
     })
 }
 
-fn mark_writer(c: &Connection, fields: &[String], now: DateTime<Utc>) -> Result<()> {
+fn mark_writer(c: &Connection, fields: &[String], now: Timestamp) -> Result<()> {
     if let Some((known, at)) = writer(c)
         && known == fields
         && at <= now
-        && now - at < chrono::Duration::minutes(5)
+        && now.duration_since(at) < SignedDuration::from_mins(5)
     {
         return Ok(());
     }
     c.execute(
         "INSERT INTO meta(key, value) VALUES ('item_fields', ?1), ('item_fields_at', ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![serde_json::to_string(fields)?, now.to_rfc3339()],
+        params![serde_json::to_string(fields)?, rfc3339(now)],
     )?;
     Ok(())
 }
@@ -1216,8 +1214,12 @@ fn upsert_item_merged(tx: &rusqlite::Transaction<'_>, item: &Item, mine: &[Strin
                 item.state.as_str(),
                 item.branch,
                 item.worktree,
-                item.updated_at.to_rfc3339(),
-                item.state_since.to_rfc3339(),
+                item.updated_at
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
+                item.state_since
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
                 serde_json::to_string(&json)?,
             ],
         )?;
@@ -1239,8 +1241,8 @@ fn upsert_item(tx: &rusqlite::Transaction<'_>, item: &Item) -> Result<()> {
             item.state.as_str(),
             item.branch,
             item.worktree,
-            item.updated_at.to_rfc3339(),
-            item.state_since.to_rfc3339(),
+            rfc3339(item.updated_at),
+            rfc3339(item.state_since),
             serde_json::to_string(item)?,
         ],
     )?;
@@ -1249,7 +1251,7 @@ fn upsert_item(tx: &rusqlite::Transaction<'_>, item: &Item) -> Result<()> {
 
 fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Event) -> Result<()> {
     let item = e.item.or(file_item).map(|i| i.to_string());
-    let t = e.t.to_rfc3339();
+    let t = rfc3339(e.t);
     tx.execute(
         "INSERT INTO events(item, t, actor, event, session, json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
@@ -1270,7 +1272,7 @@ fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Ev
                 params![
                     item,
                     t,
-                    e.t.format("%Y-%m-%d").to_string(),
+                    e.t.strftime("%Y-%m-%d").to_string(),
                     u.source,
                     u.room,
                     u.role,
@@ -1305,7 +1307,7 @@ fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Ev
                     serde_json::to_string(options)?,
                     default,
                     wait,
-                    deadline.map(|d| d.to_rfc3339()),
+                    deadline.map(rfc3339),
                     t,
                     e.actor,
                     e.session,

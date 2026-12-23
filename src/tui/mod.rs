@@ -24,8 +24,8 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
 use crossterm::event::{self, Event as TermEvent};
+use jiff::Timestamp;
 
 pub use app::{App, Effect, Input, Trace, UsageGroup, View};
 
@@ -155,7 +155,7 @@ fn event_loop(
                                 ))
                             })?;
                             terminal.clear()?;
-                            app.now = Utc::now();
+                            app.now = Timestamp::now();
                             app.ran(&program, r);
                         }
                         Effect::None => {}
@@ -179,7 +179,7 @@ fn event_loop(
         if let Some(first) = first_change
             && (last_change.elapsed() >= SETTLE || first.elapsed() >= MAX_WAIT)
         {
-            app.now = Utc::now();
+            app.now = Timestamp::now();
             for i in std::mem::take(&mut stale) {
                 app.reload_repo(i);
             }
@@ -200,7 +200,7 @@ fn event_loop(
             {
                 return Ok(Exit::Updated(exe.clone()));
             }
-            app.now = Utc::now();
+            app.now = Timestamp::now();
             app.daemon = crate::daemon::state::load();
             if !watching {
                 for i in 0..app.repos.len() {

@@ -55,10 +55,12 @@ impl Stop {
     pub fn progress(&self) -> crate::worker::Progress {
         match self.level {
             Level::Daily => {
-                let tomorrow = (chrono::Utc::now() + chrono::Duration::days(1))
-                    .date_naive()
-                    .and_hms_opt(0, 0, 0)
-                    .map(|t| t.and_utc());
+                let tomorrow = jiff::Timestamp::now()
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .date()
+                    .tomorrow()
+                    .ok()
+                    .and_then(|d| jiff::tz::Offset::UTC.to_timestamp(d.at(0, 0, 0, 0)).ok());
                 crate::worker::Progress::Pause {
                     reason: self.reason.clone(),
                     until: tomorrow,
@@ -71,7 +73,7 @@ impl Stop {
 
 /// The UTC date budgets count against, as the index writes it (`usage.day`).
 pub fn today() -> String {
-    chrono::Utc::now().format("%Y-%m-%d").to_string()
+    jiff::Timestamp::now().strftime("%Y-%m-%d").to_string()
 }
 
 /// A run role (`reviewer`, `fixer`, …, or the config's `review`, `fix`) as a

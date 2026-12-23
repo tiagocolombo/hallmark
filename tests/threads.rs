@@ -1,18 +1,20 @@
 //! `hall threads` replies (ADR 0070): the JSON shapes and the text renders
 //! are pinned exactly, built from fixed threads so nothing varies.
 
-use chrono::{DateTime, TimeZone, Utc};
 use hallmark::commands::threads::{Tally, ThreadOut, ThreadRow, ThreadsList};
 use hallmark::item::State;
 use hallmark::output::Response;
 use hallmark::threads::{Kind, Post, PostKind, Thread, ThreadStatus};
+use jiff::Timestamp;
 use serde_json::json;
 
-fn at(min: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 3, 1, 10, min, 0).unwrap()
+fn at(min: i8) -> Timestamp {
+    jiff::tz::Offset::UTC
+        .to_timestamp(jiff::civil::date(2026, 3, 1).at(10, min, 0, 0))
+        .unwrap()
 }
 
-fn post(min: u32, author: &str, kind: PostKind, body: &str) -> Post {
+fn post(min: i8, author: &str, kind: PostKind, body: &str) -> Post {
     Post {
         t: at(min),
         author: author.into(),

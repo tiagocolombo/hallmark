@@ -14,7 +14,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -177,7 +177,7 @@ pub fn eval(cwd: &Path, a: EvalArgs) -> Result<Response> {
         Some(s) => {
             let secs = crate::config::parse_duration(s)
                 .ok_or_else(|| HallError::usage(format!("--since {s}: use a duration like 90d")))?;
-            Some(Utc::now() - Duration::seconds(secs))
+            Some(Timestamp::now() - SignedDuration::from_secs(secs))
         }
     };
     let items = repo.index()?.items(true)?;

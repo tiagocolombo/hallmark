@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -366,19 +368,20 @@ fn pending(store: &Store) -> Vec<Pending> {
 
 /// Learnings retired in the last 30 days (the date is in their body), so
 /// an automatic retirement can be seen and undone with `--accept`.
-fn recently_retired(store: &Store, now: chrono::DateTime<Utc>) -> Vec<Retired> {
+fn recently_retired(store: &Store, now: Timestamp) -> Vec<Retired> {
     let mut out = Vec::new();
+    let today = now.to_zoned(TimeZone::UTC).date();
     for l in store.read() {
         if l.learning.status != Status::Retired {
             continue;
         }
         let Some(date) = l.learning.body.lines().rev().find_map(|line| {
             let d = line.strip_prefix("Retired ")?.get(..10)?;
-            chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()
+            d.parse::<Date>().ok()
         }) else {
             continue;
         };
-        if (now.date_naive() - date).num_days() <= 30 {
+        if date.until(today).is_ok_and(|s| s.get_days() <= 30) {
             out.push(Retired {
                 id: l.learning.id,
                 title: l.learning.title,
@@ -456,7 +459,7 @@ fn review(
                 }
                 accepted.push(id.clone());
             }
-            let now = Utc::now();
+            let now = Timestamp::now();
             for id in &reject {
                 if store.was_rejected(id) {
                     rejected.push(id.clone());
@@ -483,7 +486,7 @@ fn review(
             ids[0]
         ));
     }
-    let recently_retired = recently_retired(&store, Utc::now());
+    let recently_retired = recently_retired(&store, Timestamp::now());
     if let Some(r) = recently_retired.first() {
         next.push(format!("hall library review --accept {}", r.id));
     }
@@ -513,7 +516,7 @@ fn retire(repo: &Repo, id: &str, reason: &str) -> Result<Response> {
             });
         }
         let mut l = cur.learning;
-        librarian::retire_text(&mut l, reason, Utc::now());
+        librarian::retire_text(&mut l, reason, Timestamp::now());
         let stats = store::usage(repo)?;
         librarian::refresh_usage(&mut l, &stats);
         let written = store.write(&l)?;

@@ -23,7 +23,7 @@
 
 use std::fmt;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -160,7 +160,7 @@ pub struct Learning {
     /// Reviews it informed.
     pub used: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_used: Option<NaiveDate>,
+    pub last_used: Option<Date>,
     pub title: String,
     pub body: String,
     /// Frontmatter keys Hallmark doesn't know, kept verbatim.
@@ -274,7 +274,7 @@ impl Learning {
         s.push_str(&format!("status: {}\n", self.status));
         s.push_str(&format!("used: {}\n", self.used));
         if let Some(d) = self.last_used {
-            s.push_str(&format!("last_used: {}\n", d.format("%Y-%m-%d")));
+            s.push_str(&format!("last_used: {}\n", d.strftime("%Y-%m-%d")));
         }
         for (k, v) in &self.extra {
             if v.contains('\n') {
@@ -309,9 +309,9 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn parse_date(s: &str) -> Option<NaiveDate> {
+fn parse_date(s: &str) -> Option<Date> {
     let t = s.trim();
-    NaiveDate::parse_from_str(t.get(..10).unwrap_or(t), "%Y-%m-%d").ok()
+    t.get(..10).unwrap_or(t).parse::<Date>().ok()
 }
 
 /// The title is a leading `# heading`, or else the first paragraph.
@@ -561,7 +561,7 @@ queued deliveries until the job notices.
         assert_eq!(l.source, vec!["H-0042/F1"]);
         assert_eq!(l.status, Status::Accepted);
         assert_eq!(l.used, 4);
-        assert_eq!(l.last_used, NaiveDate::from_ymd_opt(2026, 10, 9));
+        assert_eq!(l.last_used, Date::new(2026, 10, 9).ok());
         assert!(l.title.starts_with("A retry must check"), "{}", l.title);
         assert!(l.title.ends_with("until the job notices."));
         assert!(l.extra.is_empty());

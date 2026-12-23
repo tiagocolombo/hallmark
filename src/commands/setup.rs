@@ -1024,7 +1024,7 @@ fn daemon_is_stale(exe: &Path) -> bool {
     let built = std::fs::metadata(exe)
         .and_then(|m| m.modified())
         .ok()
-        .map(chrono::DateTime::<chrono::Utc>::from);
+        .and_then(|t| jiff::Timestamp::try_from(t).ok());
     matches!((started, built), (Some(s), Some(b)) if b > s)
 }
 

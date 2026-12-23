@@ -12,7 +12,10 @@ pub mod schedule;
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::fmt::temporal::{DateTimeParser, PiecesOffset};
+use jiff::tz::{Offset, TimeZone};
+use jiff::{Timestamp, Zoned};
 
 use crate::config::Notify;
 use crate::error::Result;
@@ -47,11 +50,20 @@ pub fn save_state(repo: &Repo, s: &NotifyState) -> Result<()> {
 }
 
 /// Local time now. `HALL_NOTIFY_NOW` (RFC 3339) pins it, for tests.
-pub fn now() -> DateTime<FixedOffset> {
+pub fn now() -> Zoned {
     std::env::var("HALL_NOTIFY_NOW")
         .ok()
-        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-        .unwrap_or_else(|| Local::now().fixed_offset())
+        .and_then(|s| {
+            let p = DateTimeParser::new().parse_pieces(&s).ok()?;
+            let tz = match p.offset() {
+                Some(PiecesOffset::Numeric(n)) => n.offset().to_time_zone(),
+                Some(PiecesOffset::Zulu) => TimeZone::UTC,
+                _ => return None,
+            };
+            let dt = p.date().to_datetime(p.time().unwrap_or_default());
+            tz.to_ambiguous_zoned(dt).compatible().ok()
+        })
+        .unwrap_or_else(Zoned::now)
 }
 
 /// Sends what is new or due in this repo's inbox.
@@ -62,11 +74,11 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let entries = ix.inbox()?;
     let mut state = load_state(repo);
     let now = now();
-    let plan = schedule::plan(&state, &entries, now, &cfg);
+    let plan = schedule::plan(&state, &entries, &now, &cfg);
     if plan.sends.is_empty() && plan.forget.is_empty() && plan.digest.is_none() {
         return Ok(Progress::Idle);
     }
-    let utc = now.with_timezone(&Utc);
+    let utc = now.timestamp();
     let mut done = Vec::new();
     for due in &plan.sends {
         let e = &entries[due.entry];
@@ -107,8 +119,8 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         state.entries.remove(k);
     }
     if let Some(chs) = &plan.digest {
-        let today = now.date_naive();
-        match digest(repo, &ix, &entries, now)? {
+        let today = now.date();
+        match digest(repo, &ix, &entries, &now)? {
             // Nothing to report: no digest today.
             None => state.digest_day = Some(today),
             Some(msg) => {
@@ -144,7 +156,7 @@ fn deliver(
     channels: &[String],
     msg: &Message,
     t: &mut Tracked,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<String> {
     let mut ok = Vec::new();
     for c in channels {
@@ -264,10 +276,10 @@ pub fn digest(
     repo: &Repo,
     ix: &Index,
     entries: &[InboxEntry],
-    now: DateTime<FixedOffset>,
+    now: &Zoned,
 ) -> Result<Option<Message>> {
-    let today = now.date_naive();
-    let yesterday = today - Duration::days(1);
+    let today = now.date();
+    let yesterday = today.yesterday().unwrap_or(today);
     let (from, to) = (local_start(yesterday, now), local_start(today, now));
     let closed: Vec<String> = ix
         .items(true)?
@@ -320,22 +332,25 @@ pub fn digest(
 }
 
 /// The UTC instant a local day starts, in `now`'s offset.
-fn local_start(day: NaiveDate, now: DateTime<FixedOffset>) -> DateTime<Utc> {
-    day.and_hms_opt(0, 0, 0)
-        .and_then(|t| t.and_local_timezone(*now.offset()).single())
-        .map(|t| t.with_timezone(&Utc))
-        .unwrap_or_else(|| now.with_timezone(&Utc))
+fn local_start(day: Date, now: &Zoned) -> Timestamp {
+    now.offset()
+        .to_timestamp(day.at(0, 0, 0, 0))
+        .unwrap_or_else(|_| now.timestamp())
 }
 
 /// (loop tokens, loop cost, workshop tokens) between two instants.
-fn usage_between(ix: &Index, from: DateTime<Utc>, to: DateTime<Utc>) -> (u64, f64, u64) {
+fn usage_between(ix: &Index, from: Timestamp, to: Timestamp) -> (u64, f64, u64) {
     let q = |source: &str| -> (u64, f64) {
         ix.conn()
             .query_row(
                 "SELECT SUM(COALESCE(input,0) + COALESCE(output,0) + COALESCE(cache_read,0)
                           + COALESCE(cache_write,0)), SUM(cost_usd)
                  FROM usage WHERE source = ?1 AND t >= ?2 AND t < ?3",
-                rusqlite::params![source, from.to_rfc3339(), to.to_rfc3339()],
+                rusqlite::params![
+                    source,
+                    from.display_with_offset(Offset::UTC).to_string(),
+                    to.display_with_offset(Offset::UTC).to_string()
+                ],
                 |r| {
                     Ok((
                         r.get::<_, Option<i64>>(0)?.unwrap_or(0).max(0) as u64,
@@ -364,7 +379,7 @@ mod tests {
             options: vec!["billed".into(), "raw".into()],
             default: Some("billed".into()),
             session: Some("s".into()),
-            since: Utc::now(),
+            since: Timestamp::now(),
             answer_with: vec!["hall answer Q-12 billed".into()],
             notice: false,
         };

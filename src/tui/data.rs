@@ -7,7 +7,8 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::tz::{Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
 
 use crate::commands::init::Registry;
@@ -64,7 +65,7 @@ pub struct RepoData {
     pub rejected_today: u64,
     /// The `now` line of each open item: what it is doing, and for how long
     /// (the same line `hall status` and the HUD show).
-    pub now: BTreeMap<ItemId, (String, DateTime<Utc>)>,
+    pub now: BTreeMap<ItemId, (String, Timestamp)>,
     /// The merge queue as the merger last planned it; `None` while the
     /// merger is off (`[merge] mode`).
     pub merge_queue: Option<MergeQueue>,
@@ -75,7 +76,7 @@ pub struct RepoData {
 #[derive(Debug, Clone, Default)]
 pub struct MergeQueue {
     /// When the merger last looked; `None` before its first pass.
-    pub at: Option<DateTime<Utc>>,
+    pub at: Option<Timestamp>,
     /// By base, in the order the merger takes them.
     pub entries: Vec<crate::merger::Entry>,
 }
@@ -86,7 +87,7 @@ fn now_lines(
     path: &Path,
     config: &Config,
     items: &[Item],
-) -> BTreeMap<ItemId, (String, DateTime<Utc>)> {
+) -> BTreeMap<ItemId, (String, Timestamp)> {
     let repo = Repo {
         cwd: path.to_path_buf(),
         toplevel: path.to_path_buf(),
@@ -168,7 +169,7 @@ pub struct DayRow {
 }
 
 impl RepoSlot {
-    pub fn open(name: String, path: PathBuf, now: DateTime<Utc>) -> RepoSlot {
+    pub fn open(name: String, path: PathBuf, now: Timestamp) -> RepoSlot {
         let mut s = RepoSlot {
             name,
             path,
@@ -187,7 +188,7 @@ impl RepoSlot {
 
     /// Re-reads the repo. A failure never escapes: it becomes the repo's
     /// status, so one broken repo can't take the app down.
-    pub fn reload(&mut self, now: DateTime<Utc>) {
+    pub fn reload(&mut self, now: Timestamp) {
         if !self.path.is_dir() {
             self.data = RepoData::empty(RepoStatus::Missing);
             self.index = None;
@@ -229,7 +230,7 @@ impl RepoSlot {
         }
     }
 
-    fn read(&mut self, hall: &Hall, now: DateTime<Utc>) -> crate::error::Result<RepoData> {
+    fn read(&mut self, hall: &Hall, now: Timestamp) -> crate::error::Result<RepoData> {
         if self.index.is_none() {
             self.index = Some(Index::open(hall)?);
         }
@@ -248,7 +249,11 @@ impl RepoSlot {
         let rejected_today = ix.conn().query_row(
             "SELECT COUNT(*) FROM events WHERE event = 'verdict' AND t >= ?1
                AND json LIKE '%\"verdict\":\"changes\"%'",
-            params![start_of_day(now).to_rfc3339()],
+            params![
+                start_of_day(now)
+                    .display_with_offset(Offset::UTC)
+                    .to_string()
+            ],
             |r| r.get::<_, i64>(0),
         )? as u64;
         let now_map = now_lines(hall, &self.path, &config, &items);
@@ -279,7 +284,7 @@ impl RepoSlot {
 }
 
 impl UsageData {
-    fn load(ix: &Index, now: DateTime<Utc>) -> crate::error::Result<UsageData> {
+    fn load(ix: &Index, now: Timestamp) -> crate::error::Result<UsageData> {
         let today = start_of_day(now);
         let by_room = ix.usage(UsageBy::Room, Some(today), None)?;
         let loop_today = by_room.iter().filter(|r| r.key != "workshop").fold(
@@ -290,8 +295,8 @@ impl UsageData {
                 s
             },
         );
-        let first_day = (now - Duration::days(USAGE_DAYS - 1))
-            .format("%Y-%m-%d")
+        let first_day = (now - SignedDuration::from_hours((USAGE_DAYS - 1) * 24))
+            .strftime("%Y-%m-%d")
             .to_string();
         let mut stmt = ix.conn().prepare(
             "SELECT day, COUNT(*),
@@ -337,10 +342,9 @@ impl UsageData {
 }
 
 /// Midnight UTC: budgets reset then (ADR 0016).
-pub fn start_of_day(now: DateTime<Utc>) -> DateTime<Utc> {
-    now.date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|t| t.and_utc())
+pub fn start_of_day(now: Timestamp) -> Timestamp {
+    Offset::UTC
+        .to_timestamp(now.to_zoned(TimeZone::UTC).date().at(0, 0, 0, 0))
         .unwrap_or(now)
 }
 

@@ -17,7 +17,9 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use jiff::civil::DateTime;
+use jiff::tz::{Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,7 +41,7 @@ pub struct RunEnd {
     /// `hall_run_end`.
     #[serde(rename = "type")]
     pub kind: String,
-    pub t: DateTime<Utc>,
+    pub t: Timestamp,
     pub duration_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -52,7 +54,7 @@ impl RunEnd {
     pub fn new(duration_ms: u64, exit_code: Option<i32>, failure: Option<String>) -> RunEnd {
         RunEnd {
             kind: END.into(),
-            t: Utc::now(),
+            t: Timestamp::now(),
             duration_ms,
             exit_code,
             failure,
@@ -71,7 +73,7 @@ pub struct RunFile {
     pub path: PathBuf,
     /// reviewer, fixer, intake, librarian, resume…
     pub role: String,
-    pub started: DateTime<Utc>,
+    pub started: Timestamp,
     /// A `.jsonl` stream; false for an older `.json` result.
     pub streamed: bool,
 }
@@ -94,7 +96,7 @@ pub fn mark_interrupted(
         return;
     };
     // Run files are stamped to the second.
-    let began = run.started + chrono::Duration::seconds(1);
+    let began = run.started + SignedDuration::from_secs(1);
     // The writer's lock decides when there is one: a run made without an
     // item lease (resume, distill) is still going while it is held.
     info.interrupted = match crate::runner::writer_gone(&run.path) {
@@ -143,9 +145,9 @@ fn run_file(path: &Path) -> Option<RunFile> {
         (name.strip_suffix(".json")?, false)
     };
     let (stamp, role) = stem.split_once('-')?;
-    let started = NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%S")
-        .ok()?
-        .and_utc();
+    let started = DateTime::strptime("%Y%m%dT%H%M%S", stamp)
+        .ok()
+        .and_then(|dt| Offset::UTC.to_timestamp(dt).ok())?;
     if role.is_empty() {
         return None;
     }
@@ -179,7 +181,7 @@ pub enum StepKind {
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub t: Option<DateTime<Utc>>,
+    pub t: Option<Timestamp>,
     pub kind: StepKind,
     /// The tool's name, for `tool`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -195,7 +197,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(t: Option<DateTime<Utc>>, kind: StepKind, text: String) -> Step {
+    fn new(t: Option<Timestamp>, kind: StepKind, text: String) -> Step {
         Step {
             t,
             kind,
@@ -208,16 +210,13 @@ impl Step {
 
     /// For terminals, in local time: `21:51:47  ▸ Bash  wc -c note.txt`.
     pub fn render(&self) -> String {
-        self.render_in(&chrono::Local)
+        self.render_in(&TimeZone::system())
     }
 
-    pub fn render_in<Tz: TimeZone>(&self, tz: &Tz) -> String
-    where
-        Tz::Offset: std::fmt::Display,
-    {
+    pub fn render_in(&self, tz: &TimeZone) -> String {
         let t = self
             .t
-            .map(|t| t.with_timezone(tz).format("%H:%M:%S").to_string())
+            .map(|t| t.to_zoned(tz.clone()).strftime("%H:%M:%S").to_string())
             .unwrap_or_else(|| " ".repeat(8));
         let indent = if self.nested { "  " } else { "" };
         match self.kind {
@@ -320,8 +319,7 @@ fn steps_of(v: &Value) -> Vec<Step> {
     let t = v
         .get("timestamp")
         .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
+        .and_then(|s| s.parse::<Timestamp>().ok());
     let nested = v.get("parent_tool_use_id").is_some_and(|p| !p.is_null());
     let mut out = match v.get("type").and_then(Value::as_str) {
         Some("system") if v.get("subtype").and_then(Value::as_str) == Some("init") => {
@@ -340,7 +338,7 @@ fn steps_of(v: &Value) -> Vec<Step> {
     out
 }
 
-fn content(v: &Value, t: Option<DateTime<Utc>>) -> Vec<Step> {
+fn content(v: &Value, t: Option<Timestamp>) -> Vec<Step> {
     let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -404,7 +402,7 @@ fn result_text(b: &Value) -> String {
     }
 }
 
-fn done(v: &Value, t: Option<DateTime<Utc>>) -> Step {
+fn done(v: &Value, t: Option<Timestamp>) -> Step {
     let error = v.get("is_error").and_then(Value::as_bool) == Some(true)
         || v.get("subtype").and_then(Value::as_str) != Some("success");
     let secs = v.get("duration_ms").and_then(Value::as_u64).unwrap_or(0) / 1000;
@@ -520,7 +518,7 @@ mod tests {
         assert!(!all[6].error);
         insta::assert_snapshot!(
             all.iter()
-                .map(|s| s.render_in(&Utc))
+                .map(|s| s.render_in(&TimeZone::UTC))
                 .collect::<Vec<_>>()
                 .join("\n")
         );

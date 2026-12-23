@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -45,7 +45,7 @@ impl Render for WatchOut {
 /// One progress line.
 #[derive(Serialize, JsonSchema)]
 pub struct Change<'a> {
-    pub t: chrono::DateTime<Utc>,
+    pub t: jiff::Timestamp,
     pub id: ItemId,
     pub state: State,
     /// working, queued, running, waiting_for_you, held, stuck, done.
@@ -140,7 +140,7 @@ pub fn watch(cwd: &Path, a: WatchArgs, mode: Mode) -> Result<Response> {
             let mut out = std::io::stdout().lock();
             if mode == Mode::Json {
                 let line = Change {
-                    t: Utc::now(),
+                    t: Timestamp::now(),
                     id,
                     state: item.state,
                     status: &now.status,
@@ -154,7 +154,7 @@ pub fn watch(cwd: &Path, a: WatchArgs, mode: Mode) -> Result<Response> {
                     let _ = writeln!(
                         out,
                         "{} {:12} {}",
-                        Utc::now().format("%H:%M:%S"),
+                        Timestamp::now().strftime("%H:%M:%S"),
                         item.state.as_str(),
                         now.doing
                     );

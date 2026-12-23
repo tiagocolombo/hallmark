@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 /// Appends a journal event to an item.
 fn append(env: &Env, id: &str, actor: &str, mut body: Value) {
     body["v"] = json!(1);
-    body["t"] = json!(chrono::Utc::now().to_rfc3339());
+    body["t"] = json!(
+        jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string()
+    );
     body["actor"] = json!(actor);
     body["item"] = json!(id);
     let p = env

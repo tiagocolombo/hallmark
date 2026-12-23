@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -59,7 +59,7 @@ pub fn conclude(checks: &[GhCheck]) -> Outcome {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Watch {
     #[serde(default)]
-    last: BTreeMap<String, DateTime<Utc>>,
+    last: BTreeMap<String, Timestamp>,
     /// What was already logged, so a stuck PR doesn't fill the live log.
     #[serde(default)]
     noted: std::collections::BTreeSet<String>,
@@ -68,7 +68,7 @@ struct Watch {
 /// The shipped items whose PR checks haven't finished, oldest check first,
 /// and the items reopened to fix their PR's CI that wait for you (ADR 0047):
 /// a re-run that passes sends them back to the PR.
-pub fn watched(items: &[Item], now: DateTime<Utc>) -> Vec<Item> {
+pub fn watched(items: &[Item], now: Timestamp) -> Vec<Item> {
     items
         .iter()
         .filter(|i| {
@@ -80,11 +80,11 @@ pub fn watched(items: &[Item], now: DateTime<Utc>) -> Vec<Item> {
                 && i.pr_url.as_deref().is_some_and(|u| u.contains("/pull/"))
                 && i.hold
                     .as_ref()
-                    .is_some_and(|h| now - h.since < Duration::hours(GIVE_UP_HOURS)))
+                    .is_some_and(|h| now.duration_since(h.since) < SignedDuration::from_hours(GIVE_UP_HOURS)))
                 || i.state == State::Closed
                     && i.pr_url.as_deref().is_some_and(|u| u.contains("/pull/"))
                     && match &i.ci {
-                        None => now - i.state_since < Duration::hours(GIVE_UP_HOURS),
+                        None => now.duration_since(i.state_since) < SignedDuration::from_hours(GIVE_UP_HOURS),
                         // A failed PR is watched until it turns green or closes.
                         // An outage or a PR the office gave up on stays watched
                         // while it is open, so a green re-run clears its entry.
@@ -97,7 +97,7 @@ pub fn watched(items: &[Item], now: DateTime<Utc>) -> Vec<Item> {
                             && (c.not_started.is_some()
                                 || i.ci_fixes >= crate::delivery::CI_FIXES
                                 || i.ci_declined.is_some()
-                                || now - c.t < Duration::hours(GIVE_UP_HOURS))
+                                || now.duration_since(c.t) < SignedDuration::from_hours(GIVE_UP_HOURS))
                         }
                     }
         })
@@ -107,7 +107,7 @@ pub fn watched(items: &[Item], now: DateTime<Utc>) -> Vec<Item> {
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let items = repo.index()?.items(true)?;
     let candidates = watched(&items, now);
     let path = repo.hall.root.join("ci-watch.json");
@@ -121,7 +121,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         i.state == State::Closed
             && i.ci.is_none()
             && i.pr_url.as_deref().is_some_and(|u| u.contains("/pull/"))
-            && now - i.state_since >= Duration::hours(GIVE_UP_HOURS)
+            && now.duration_since(i.state_since) >= SignedDuration::from_hours(GIVE_UP_HOURS)
     }) {
         if watch.noted.insert(format!("gave-up-{}", i.id)) {
             changed = true;
@@ -144,7 +144,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
             watch
                 .last
                 .get(&i.id.to_string())
-                .is_none_or(|t| now - *t >= Duration::seconds(EVERY))
+                .is_none_or(|t| now.duration_since(*t) >= SignedDuration::from_secs(EVERY))
         })
         .min_by_key(|i| watch.last.get(&i.id.to_string()).copied());
     let Some(item) = due else {

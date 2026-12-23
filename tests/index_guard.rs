@@ -41,11 +41,12 @@ fn meta(env: &Env, key: &str) -> Option<String> {
         .ok()
 }
 
-fn newer_wrote_it(env: &Env, ago: chrono::Duration) {
+fn newer_wrote_it(env: &Env, ago: jiff::SignedDuration) {
     let ix = Index::open(&hall(env)).unwrap();
     let mut fields = item_fields();
     fields.push("from_a_newer_hall".into());
-    ix.mark_writer(&fields, chrono::Utc::now() - ago).unwrap();
+    ix.mark_writer(&fields, jiff::Timestamp::now() - ago)
+        .unwrap();
 }
 
 #[test]
@@ -55,7 +56,7 @@ fn an_older_hall_leaves_a_newer_ones_rows_alone() {
     assert_eq!(env.hall(&env.repo, &["status", "--all"]).code, 0);
     assert_eq!(row_state(&env, &id), "development");
 
-    newer_wrote_it(&env, chrono::Duration::minutes(1));
+    newer_wrote_it(&env, jiff::SignedDuration::from_mins(1));
     add_unknown_field(&env, &id);
     let r = env.hall(&env.repo, &["drop", &id, "--reason", "not needed"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
@@ -71,7 +72,7 @@ fn an_older_hall_leaves_a_newer_ones_rows_alone() {
     assert!(meta(&env, "items_stale").is_some());
 
     // An hour without the newer hall (a downgrade): this one takes over.
-    newer_wrote_it(&env, chrono::Duration::hours(2));
+    newer_wrote_it(&env, jiff::SignedDuration::from_hours(2));
     assert_eq!(env.hall(&env.repo, &["status", "--all"]).code, 0);
     assert_eq!(row_state(&env, &id), "dropped");
     assert!(meta(&env, "items_stale").is_none());
@@ -89,8 +90,11 @@ fn a_newer_hall_refolds_rows_an_older_one_wrote() {
     let ix = Index::open(&hall(&env)).unwrap();
     let mut fields = item_fields();
     let dropped = fields.pop().unwrap();
-    ix.mark_writer(&fields, chrono::Utc::now() + chrono::Duration::hours(1))
-        .unwrap();
+    ix.mark_writer(
+        &fields,
+        jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+    )
+    .unwrap();
     drop(ix);
     assert_eq!(env.hall(&env.repo, &["status", "--all"]).code, 0);
     let (fields, _) = Index::open(&hall(&env)).unwrap().writer().unwrap();
@@ -103,7 +107,7 @@ fn reindex_force_takes_the_index_over() {
     let env = Env::initialized();
     let (id, _) = env.new_item("Retry webhooks");
     assert_eq!(env.hall(&env.repo, &["status", "--all"]).code, 0);
-    newer_wrote_it(&env, chrono::Duration::minutes(1));
+    newer_wrote_it(&env, jiff::SignedDuration::from_mins(1));
     assert_eq!(env.hall(&env.repo, &["reindex", "--force"]).code, 0);
     let (fields, _) = Index::open(&hall(&env)).unwrap().writer().unwrap();
     assert_eq!(fields, item_fields());
@@ -133,7 +137,7 @@ fn append_line(env: &Env, id: &str, line: serde_json::Value) {
 
 fn dropped(id: &str) -> serde_json::Value {
     serde_json::json!({
-        "v": 1, "t": chrono::Utc::now().to_rfc3339(), "actor": "you", "item": id,
+        "v": 1, "t": jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(), "actor": "you", "item": id,
         "event": "dropped", "reason": "not needed", "worktree_removed": false
     })
 }
@@ -207,7 +211,7 @@ fn a_fold_that_skipped_a_line_is_redone_by_a_build_that_reads_it() {
         &env,
         &id,
         serde_json::json!({
-            "v": 1, "t": chrono::Utc::now().to_rfc3339(), "actor": "hall", "item": id,
+            "v": 1, "t": jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(), "actor": "hall", "item": id,
             "event": "from_a_newer_hall"
         }),
     );

@@ -18,7 +18,7 @@ pub mod page;
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -224,7 +224,7 @@ pub struct Edition {
     pub state: State,
     pub path: String,
     /// When the item reached its state.
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 /// Every item with a printed page, newest first.

@@ -285,7 +285,7 @@ impl<'a> Bench<'a> {
                 os: k.os,
                 item: self.id.to_string(),
                 sha: self.sha.clone(),
-                at: chrono::Utc::now(),
+                at: jiff::Timestamp::now(),
                 exit_code,
                 duration_ms,
                 log: Some(format!("items/{}/{}", self.id, self.rel)),

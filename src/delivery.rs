@@ -30,7 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Role;
@@ -175,7 +175,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
 
 fn rebase_next(ctx: &WorkerCtx) -> Result<Option<Progress>> {
     let repo = ctx.repo;
-    let ttl = Duration::seconds(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
+    let ttl = SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
     let Some((item, _)) = lease::claim_next(repo, ACTOR, &ctx.holder, ttl, None)? else {
         return Ok(None);
     };
@@ -394,7 +394,7 @@ fn send_to_review(repo: &Repo, id: ItemId, wt: &Path, note: &str) -> Result<Prog
         id,
         sha: head.clone(),
         round: item.round,
-        queued_at: Utc::now(),
+        queued_at: Timestamp::now(),
     })?;
     let what = format!(
         "{id} {note} at {}; sent to review (round {})",
@@ -1001,7 +1001,7 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event], target: &Target, files: &[
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Watch {
     #[serde(default)]
-    last: BTreeMap<String, DateTime<Utc>>,
+    last: BTreeMap<String, Timestamp>,
     /// PRs whose mergeability GitHub was still computing: read again soon.
     #[serde(default)]
     soon: BTreeSet<String>,
@@ -1009,7 +1009,7 @@ struct Watch {
     #[serde(default)]
     bases: BTreeMap<String, String>,
     #[serde(default)]
-    bases_at: Option<DateTime<Utc>>,
+    bases_at: Option<Timestamp>,
     #[serde(default)]
     noted: BTreeSet<String>,
 }
@@ -1034,7 +1034,7 @@ impl Watch {
         }
     }
 
-    fn is_due(&self, id: ItemId, now: DateTime<Utc>) -> bool {
+    fn is_due(&self, id: ItemId, now: Timestamp) -> bool {
         let key = id.to_string();
         let every = if self.soon.contains(&key) {
             SOON
@@ -1043,16 +1043,16 @@ impl Watch {
         };
         self.last
             .get(&key)
-            .is_none_or(|t| now - *t >= Duration::seconds(every))
+            .is_none_or(|t| now.duration_since(*t) >= SignedDuration::from_secs(every))
     }
 
     /// Asks `origin` where each base is, at most every [`BASE_EVERY`]
     /// seconds. Every PR on a base that moved is due now: a merge moves its
     /// base, and the PRs left on it may conflict.
-    fn look_at_bases(&mut self, repo: &Repo, items: &[Item], now: DateTime<Utc>) {
+    fn look_at_bases(&mut self, repo: &Repo, items: &[Item], now: Timestamp) {
         if self
             .bases_at
-            .is_some_and(|t| now - t < Duration::seconds(BASE_EVERY))
+            .is_some_and(|t| now.duration_since(t) < SignedDuration::from_secs(BASE_EVERY))
         {
             return;
         }
@@ -1090,7 +1090,7 @@ pub fn watched(items: &[Item]) -> Vec<Item> {
 /// first.
 pub fn watch_tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let candidates = watched(&repo.index()?.items(true)?);
     if candidates.is_empty() {
         return Ok(Progress::Idle);
@@ -1123,7 +1123,7 @@ fn read_pr(
     item: &Item,
     watch: &mut Watch,
     path: &Path,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Progress> {
     let id = item.id;
     let url = item.pr_url.clone().unwrap_or_default();
@@ -1255,7 +1255,7 @@ fn read_pr(
                 watch.note_once(
                     repo,
                     path,
-                    format!("feedback-{id}-{}", until.timestamp()),
+                    format!("feedback-{id}-{}", until.as_second()),
                     format!(
                         "{id} delivery: {url} has new comments, but someone else pushed to it or \
                          its worktree {} is missing or dirty; `hall adopt --pr {url}` to address \
@@ -1320,7 +1320,7 @@ fn decline_ci(
             },
         )?;
         note_once(
-            format!("ci-{id}-{}", ci.t.timestamp()),
+            format!("ci-{id}-{}", ci.t.as_second()),
             format!(
                 "{id} delivery: CI failed on {url}, but {why}; `hall adopt --pr {url}` to \
                  fix it by hand"
@@ -1421,7 +1421,7 @@ pub(crate) fn is_ours(body: &str) -> bool {
 /// Comments and reviews on the PR since the last ones handled (or since it
 /// first shipped), oldest first, with the newest one's time. Approvals,
 /// empty bodies, bots and Hallmark's own comments don't count.
-pub fn new_comments(events: &[Event], pr: &crate::gh::GhPr) -> (Vec<PrComment>, DateTime<Utc>) {
+pub fn new_comments(events: &[Event], pr: &crate::gh::GhPr) -> (Vec<PrComment>, Timestamp) {
     let handled = events
         .iter()
         .filter_map(|e| match &e.body {
@@ -1432,9 +1432,9 @@ pub fn new_comments(events: &[Event], pr: &crate::gh::GhPr) -> (Vec<PrComment>, 
     // A ship that no office request led to (a person reopened the item, fixed
     // what the comments asked, and shipped the update) handled what was on
     // the PR by then; so did the first ship.
-    let mut shipped: Option<DateTime<Utc>> = None;
+    let mut shipped: Option<Timestamp> = None;
     let mut requested = false;
-    let mut reopened_at: Option<DateTime<Utc>> = None;
+    let mut reopened_at: Option<Timestamp> = None;
     for e in events {
         match &e.body {
             Body::Reopened { .. } => {
@@ -1457,7 +1457,7 @@ pub fn new_comments(events: &[Event], pr: &crate::gh::GhPr) -> (Vec<PrComment>, 
         }
     }
     let Some(since) = handled.max(shipped) else {
-        return (vec![], Utc::now());
+        return (vec![], Timestamp::now());
     };
     let mut out: Vec<PrComment> = pr
         .reviews
@@ -1572,7 +1572,7 @@ mod tests {
         let id = Some(crate::item::ItemId(20));
         let ev = |mins: i64, body: Body| {
             let mut e = Event::new("t", id, body);
-            e.t = Utc::now() + chrono::Duration::minutes(mins);
+            e.t = Timestamp::now() + jiff::SignedDuration::from_mins(mins);
             e
         };
         let shipped = |m| {
@@ -1602,7 +1602,7 @@ mod tests {
             "comments": [{
                 "author": {"login": "bob"}, "authorAssociation": "MEMBER",
                 "body": "also log the retry count",
-                "createdAt": (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339()
+                "createdAt": (Timestamp::now() - jiff::SignedDuration::from_mins(30)).display_with_offset(jiff::tz::Offset::UTC).to_string()
             }]
         }))
         .unwrap();

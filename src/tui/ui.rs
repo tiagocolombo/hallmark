@@ -1752,7 +1752,7 @@ fn trace_view(f: &mut Frame, area: Rect, app: &App) {
 /// One step as `hall trace` prints it, coloured by kind and clipped to the
 /// pane.
 fn step_line(app: &App, s: &Step, width: usize) -> Line<'static> {
-    let r = app.show_text(&s.render_in(&chrono::Local));
+    let r = app.show_text(&s.render_in(&jiff::tz::TimeZone::system()));
     // Every rendered step starts with its time, or eight spaces.
     let (time, rest) = match r.get(..8) {
         Some(t) => (t.to_string(), r[8..].to_string()),

@@ -37,7 +37,7 @@ fn continue_does_what_the_item_needs() {
     let mut text = std::fs::read_to_string(&journal).unwrap();
     text.push_str(&format!(
         "{{\"v\":1,\"t\":\"{}\",\"actor\":\"fixer\",\"item\":\"{id}\",\"event\":\"held\",\"kind\":\"budget\",\"reason\":\"cap\"}}\n",
-        chrono::Utc::now().to_rfc3339()
+        jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC)
     ));
     std::fs::write(&journal, text).unwrap();
     let r = env.hall(&env.repo, &["continue", &id, "--reason", "raised the cap"]);

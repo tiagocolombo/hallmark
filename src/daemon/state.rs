@@ -10,8 +10,8 @@
 use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use fs4::FileExt;
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -24,10 +24,10 @@ pub const STALE_AFTER_SECS: i64 = 180;
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DaemonState {
     pub pid: u32,
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     /// Refreshed every few seconds while the loop runs; cleared when it
     /// stops cleanly.
-    pub heartbeat: Option<DateTime<Utc>>,
+    pub heartbeat: Option<Timestamp>,
     /// True between `hall daemon start` and `hall daemon stop`.
     pub wanted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,7 +37,7 @@ pub struct DaemonState {
     pub current: Option<String>,
     /// When the loop last exited cleanly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopped_at: Option<DateTime<Utc>>,
+    pub stopped_at: Option<Timestamp>,
     /// Passes run since `started_at`.
     #[serde(default)]
     pub passes: u64,
@@ -50,8 +50,8 @@ pub struct DaemonState {
 pub struct Pause {
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<DateTime<Utc>>,
-    pub since: DateTime<Utc>,
+    pub until: Option<Timestamp>,
+    pub since: Timestamp,
     /// The repository whose worker asked for the pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -67,7 +67,7 @@ pub struct RepoPass {
     pub name: String,
     /// The main checkout, as registered.
     pub path: String,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// idle, worked, paused, error, missing, not_initialized.
     pub result: String,
     /// What the workers did, or why the repo was skipped.
@@ -168,19 +168,19 @@ pub fn instance_running() -> bool {
         }
         Ok(None) => true,
         // Can't tell: trust the heartbeat.
-        Err(_) => load().is_some_and(|s| s.alive(Utc::now())),
+        Err(_) => load().is_some_and(|s| s.alive(Timestamp::now())),
     }
 }
 
 impl DaemonState {
     /// Running: a fresh heartbeat.
-    pub fn alive(&self, now: DateTime<Utc>) -> bool {
+    pub fn alive(&self, now: Timestamp) -> bool {
         self.heartbeat
-            .is_some_and(|h| now - h < Duration::seconds(STALE_AFTER_SECS))
+            .is_some_and(|h| now.duration_since(h) < SignedDuration::from_secs(STALE_AFTER_SECS))
     }
 
     /// Wanted, but no fresh heartbeat: since when it has been silent.
-    pub fn stopped_unexpectedly(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn stopped_unexpectedly(&self, now: Timestamp) -> Option<Timestamp> {
         (self.wanted && !self.alive(now)).then(|| {
             self.heartbeat
                 .or(self.stopped_at)
@@ -190,7 +190,7 @@ impl DaemonState {
     }
 
     /// The pause in force at `now`, if any (an expired one doesn't count).
-    pub fn pause_at(&self, now: DateTime<Utc>) -> Option<&Pause> {
+    pub fn pause_at(&self, now: Timestamp) -> Option<&Pause> {
         self.paused
             .as_ref()
             .filter(|p| p.until.is_none_or(|u| u > now))
@@ -203,10 +203,10 @@ mod tests {
 
     #[test]
     fn a_silent_wanted_daemon_is_flagged() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut s = DaemonState {
             wanted: true,
-            heartbeat: Some(now - Duration::seconds(STALE_AFTER_SECS + 5)),
+            heartbeat: Some(now - SignedDuration::from_secs(STALE_AFTER_SECS + 5)),
             ..Default::default()
         };
         assert!(!s.alive(now));
@@ -222,19 +222,19 @@ mod tests {
 
     #[test]
     fn an_expired_pause_is_not_in_force() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut s = DaemonState {
             paused: Some(Pause {
                 reason: "rate limited".into(),
-                until: Some(now - Duration::seconds(1)),
-                since: now - Duration::minutes(30),
+                until: Some(now - SignedDuration::from_secs(1)),
+                since: now - SignedDuration::from_mins(30),
                 repo: None,
                 journals: vec![],
             }),
             ..Default::default()
         };
         assert!(s.pause_at(now).is_none());
-        s.paused.as_mut().unwrap().until = Some(now + Duration::minutes(1));
+        s.paused.as_mut().unwrap().until = Some(now + SignedDuration::from_mins(1));
         assert!(s.pause_at(now).is_some());
     }
 }

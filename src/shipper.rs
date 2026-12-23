@@ -29,13 +29,13 @@ const SHIP_TIMEOUT_SECS: u64 = 600;
 
 /// The lease held while the gates run after a rebase: longer than the
 /// slowest gate, and than the ship command.
-fn rebase_lease_ttl(config: &crate::config::Config) -> chrono::Duration {
-    chrono::Duration::seconds(SHIP_TIMEOUT_SECS.max(config.longest_gate_secs()) as i64 + 900)
+fn rebase_lease_ttl(config: &crate::config::Config) -> jiff::SignedDuration {
+    jiff::SignedDuration::from_secs(SHIP_TIMEOUT_SECS.max(config.longest_gate_secs()) as i64 + 900)
 }
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let ttl = chrono::Duration::seconds(SHIP_TIMEOUT_SECS as i64 + 300);
+    let ttl = jiff::SignedDuration::from_secs(SHIP_TIMEOUT_SECS as i64 + 300);
     let Some((item, _)) = lease::claim_next(repo, "shipper", &ctx.holder, ttl, None)? else {
         return Ok(Progress::Idle);
     };
@@ -260,7 +260,7 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
     let _ = std::fs::write(
         runs.join(format!(
             "{}-ship.log",
-            chrono::Utc::now().format("%Y%m%dT%H%M%S")
+            jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S")
         )),
         format!("$ {cmd}\n{}\n{}", run.stdout, run.stderr),
     );
@@ -387,7 +387,7 @@ fn post_review(
     let _ = std::fs::write(
         repo.hall.item_runs(id).join(format!(
             "{}-review-comment.log",
-            chrono::Utc::now().format("%Y%m%dT%H%M%S")
+            jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S")
         )),
         format!("$ {cmd}\n{}\n{}", run.stdout, run.stderr),
     );
@@ -587,7 +587,7 @@ fn freshen(
         id,
         sha: to.clone(),
         round,
-        queued_at: chrono::Utc::now(),
+        queued_at: jiff::Timestamp::now(),
     })?;
     let what = format!(
         "{id} not shipped: rebased onto {} at {}; {}; back to review",
@@ -1344,13 +1344,13 @@ mod tests {
     fn a_slow_gate_gets_a_rebase_lease_longer_than_itself() {
         let c = crate::config::Config::parse("gates = [{ cmd = 'cargo test', timeout = '2h' }]\n")
             .unwrap();
-        assert!(rebase_lease_ttl(&c).num_seconds() > 7200);
-        assert!(rebase_lease_ttl(&crate::config::Config::default()).num_seconds() < 7200);
+        assert!(rebase_lease_ttl(&c).as_secs() > 7200);
+        assert!(rebase_lease_ttl(&crate::config::Config::default()).as_secs() < 7200);
     }
     use serde_json::{Value, json};
 
     fn item(follow_up: Option<&str>) -> Item {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let mut v = json!({
             "id": "H-0042", "title": "Retry webhooks", "state": "hallmarked",
             "branch": "hm/H-0042-retry", "worktree": "/w", "base": "main",

@@ -6,8 +6,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use fs4::FileExt;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorCode, HallError, Result};
@@ -96,7 +96,11 @@ impl Hall {
             let _ = fs::rename(&path, path.with_extension("log.1"));
         }
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(f, "{} {line}", Utc::now().format("%Y-%m-%dT%H:%M:%SZ"));
+            let _ = writeln!(
+                f,
+                "{} {line}",
+                Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ")
+            );
         }
     }
 
@@ -358,7 +362,11 @@ impl Hall {
             .append(true)
             .open(self.hook_log())
         {
-            let _ = writeln!(f, "{} {event}: {err}", Utc::now().to_rfc3339());
+            let _ = writeln!(
+                f,
+                "{} {event}: {err}",
+                Timestamp::now().display_with_offset(jiff::tz::Offset::UTC)
+            );
         }
     }
 }
@@ -375,7 +383,7 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_request: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     /// Inbox entries this session has already been told about
     /// (`kind:item:qid`), so each is announced once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -388,7 +396,7 @@ pub struct Ticket {
     pub id: ItemId,
     pub sha: String,
     pub round: u32,
-    pub queued_at: DateTime<Utc>,
+    pub queued_at: Timestamp,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

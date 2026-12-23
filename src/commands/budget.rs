@@ -455,7 +455,7 @@ fn grant(repo: &Repo, day: &str, tokens: &str, reason: Option<&str>) -> Result<G
 /// recorded. Other pauses (a rate limit) are left alone.
 fn lift_budget_pause() -> Result<bool> {
     use crate::daemon::{pause, state};
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     state::update(|s| -> Result<bool> {
         let is_budget = s
             .pause_at(now)
@@ -464,7 +464,7 @@ fn lift_budget_pause() -> Result<bool> {
             return Ok(false);
         }
         if let Some(p) = s.paused.as_mut() {
-            p.until = Some(now - chrono::Duration::seconds(1));
+            p.until = Some(now - jiff::SignedDuration::from_secs(1));
         }
         Ok(pause::settle(s, now)?.is_some())
     })?
@@ -474,7 +474,7 @@ fn lift_budget_pause() -> Result<bool> {
 enum Kind {
     Tokens,
     Usd,
-    Duration,
+    SignedDuration,
     Text,
 }
 
@@ -501,7 +501,7 @@ fn resolve_key(key: &str) -> Option<(Option<&'static str>, &'static str, Kind)> 
     let (field, kind) = match field {
         "daily" => ("daily", Kind::Tokens),
         "max_usd" => ("max_usd", Kind::Usd),
-        "timeout" => ("timeout", Kind::Duration),
+        "timeout" => ("timeout", Kind::SignedDuration),
         "model" => ("model", Kind::Text),
         "effort" => ("effort", Kind::Text),
         _ => return None,
@@ -572,7 +572,7 @@ pub fn apply_sets(text: &str, sets: &[String]) -> Result<(String, Vec<String>)> 
                         })?;
                     n.into()
                 }
-                Kind::Duration => {
+                Kind::SignedDuration => {
                     parse_duration(v).ok_or_else(|| {
                         HallError::usage(format!(
                             "--set {s}: {v} is not a duration; use 20m, 90s or 1h"

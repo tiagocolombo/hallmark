@@ -7,7 +7,6 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{TimeZone, Utc};
 use common::{Env, fixture, p};
 use hallmark::trace::RunEnd;
 use insta::assert_json_snapshot;
@@ -51,7 +50,9 @@ fn hold(env: &Env, id: &str) {
 fn end_line(failure: Option<&str>) -> String {
     RunEnd {
         kind: "hall_run_end".into(),
-        t: Utc.with_ymd_and_hms(2026, 10, 12, 21, 51, 52).unwrap(),
+        t: jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::date(2026, 10, 12).at(21, 51, 52, 0))
+            .unwrap(),
         duration_ms: 4_000,
         exit_code: Some(if failure.is_some() { 1 } else { 0 }),
         failure: failure.map(String::from),

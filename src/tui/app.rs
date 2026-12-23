@@ -4,8 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use super::data::{self, RepoSlot, RepoStatus};
 use crate::cli::{DropArgs, PullBackArgs, ReadyArgs, RetryArgs};
@@ -359,7 +361,7 @@ pub struct App {
     pub inbox_scroll: usize,
     pub status: Option<Status>,
     pub daemon: Option<DaemonState>,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     pub redact: Redact,
 }
 
@@ -368,7 +370,7 @@ impl App {
     /// The repo at `cwd` starts active. Never fails: unreadable repos show
     /// their problem instead.
     pub fn load(cwd: &Path, registry: &Path) -> App {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let (list, here) = data::discover(cwd, registry);
         let repos = list
             .into_iter()
@@ -447,8 +449,8 @@ impl App {
     }
 
     /// The local date of `t`.
-    fn local_day(t: DateTime<Utc>) -> chrono::NaiveDate {
-        t.with_timezone(&Local).date_naive()
+    fn local_day(t: Timestamp) -> Date {
+        t.to_zoned(TimeZone::system()).date()
     }
 
     pub fn matches(&self, item: &Item) -> bool {
@@ -505,7 +507,7 @@ impl App {
         }
         // Closed today: newest first, each part still under its parent.
         let closed = &mut cols[COLUMNS.len() - 1];
-        let when: std::collections::HashMap<ItemId, chrono::DateTime<chrono::Utc>> = closed
+        let when: std::collections::HashMap<ItemId, Timestamp> = closed
             .iter()
             .map(|r| (r.item.id, r.item.state_since))
             .collect();
@@ -1857,29 +1859,31 @@ impl App {
     }
 
     /// A clock time, local.
-    pub fn clock(&self, t: DateTime<Utc>) -> String {
+    pub fn clock(&self, t: Timestamp) -> String {
         if self.redact.times {
             "hh:mm".into()
         } else {
-            t.with_timezone(&Local).format("%H:%M").to_string()
+            t.to_zoned(TimeZone::system()).strftime("%H:%M").to_string()
         }
     }
 
     /// A date, local.
-    pub fn date(&self, t: DateTime<Utc>) -> String {
+    pub fn date(&self, t: Timestamp) -> String {
         if self.redact.times {
             "yyyy-mm-dd".into()
         } else {
-            t.with_timezone(&Local).format("%Y-%m-%d").to_string()
+            t.to_zoned(TimeZone::system())
+                .strftime("%Y-%m-%d")
+                .to_string()
         }
     }
 
     /// "now", "12m", "3h 05m", "2d".
-    pub fn age(&self, t: DateTime<Utc>) -> String {
+    pub fn age(&self, t: Timestamp) -> String {
         if self.redact.times {
             return "–".into();
         }
-        let s = (self.now - t).num_seconds().max(0);
+        let s = self.now.duration_since(t).as_secs().max(0);
         match s {
             s if s < 60 => "now".into(),
             s if s < 3600 => format!("{}m", s / 60),

@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -31,8 +31,8 @@ pub struct ThreadRow {
     pub status: ThreadStatus,
     pub title: String,
     pub asked_by: String,
-    pub asked_at: DateTime<Utc>,
-    pub last_at: DateTime<Utc>,
+    pub asked_at: Timestamp,
+    pub last_at: Timestamp,
     pub tags: Vec<String>,
     pub replies: usize,
 }
@@ -138,7 +138,7 @@ impl Render for ThreadsList {
                 r.asked_by,
                 r.replies,
                 if r.replies == 1 { "y" } else { "ies" },
-                r.last_at.format("%Y-%m-%d %H:%M")
+                r.last_at.strftime("%Y-%m-%d %H:%M")
             );
         }
         if self.threads.len() < self.total {
@@ -193,7 +193,7 @@ impl Render for ThreadOut {
             if let Some(sha) = &p.sha {
                 meta.push(crate::event::short(sha).to_string());
             }
-            meta.push(p.t.format("%Y-%m-%d %H:%M").to_string());
+            meta.push(p.t.strftime("%Y-%m-%d %H:%M").to_string());
             let _ = writeln!(s, "\n{mark} {kind} · {}", meta.join(" · "));
             for line in p.body.lines() {
                 if line.trim().is_empty() {

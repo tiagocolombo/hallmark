@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -250,7 +250,7 @@ pub fn submit(
             id: item.id,
             sha: head.clone(),
             round: item.round,
-            queued_at: Utc::now(),
+            queued_at: Timestamp::now(),
         })?;
         // The fix is in: whoever held the fixer lease is done, and the
         // assayer must not wait for it to expire.

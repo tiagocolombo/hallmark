@@ -3,7 +3,7 @@
 //! daemon calls them in [`ORDER`]; tests call them through
 //! `hall daemon run --once`.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::error::Result;
@@ -14,11 +14,11 @@ use crate::runner::Runner;
 /// question's wait are measured against it. `HALL_WORKER_NOW` (RFC 3339)
 /// pins it, for tests, so a check of "not yet" doesn't race the clock on a
 /// slow machine.
-pub fn now() -> DateTime<Utc> {
+pub fn now() -> Timestamp {
     std::env::var("HALL_WORKER_NOW")
         .ok()
-        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-        .map_or_else(Utc::now, |t| t.with_timezone(&Utc))
+        .and_then(|s| s.parse::<Timestamp>().ok())
+        .unwrap_or_else(Timestamp::now)
 }
 
 /// What a worker gets.
@@ -41,7 +41,7 @@ pub enum Progress {
     Pause {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        until: Option<DateTime<Utc>>,
+        until: Option<Timestamp>,
     },
 }
 
