@@ -7,6 +7,11 @@ use crate::error::{ErrorCode, HallError, Result};
 
 pub const NOTES_REF: &str = "refs/notes/hallmark";
 
+/// Where the sweeper moves the branches of items that are over (ADR 0091):
+/// `refs/hallmark/items/H-0042`. Outside `refs/heads/`, so `git branch` and
+/// `git push --all` don't see them, and the commits stay.
+pub const ITEMS_REF: &str = "refs/hallmark/items/";
+
 fn command(dir: &Path) -> Command {
     let mut c = crate::process::command("git");
     c.arg("-C").arg(dir);
@@ -89,6 +94,38 @@ pub fn branch_exists(dir: &Path, branch: &str) -> bool {
             &format!("refs/heads/{branch}"),
         ],
     )
+}
+
+/// Every ref under the `prefixes` (each ending in `/`), with the commit it
+/// names: `refs/heads/main` -> its commit.
+pub fn refs(dir: &Path, prefixes: &[&str]) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+    args.extend_from_slice(prefixes);
+    let s = run(dir, &args)?;
+    Ok(s.lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(sha, name)| (name.to_string(), sha.to_string()))
+        .collect())
+}
+
+/// Moves `branch` to the ref `to`: `to` is set to `tip`, then the branch is
+/// deleted only while it is still at `tip` (a compare-and-swap, so a commit
+/// made since is never lost), then its `branch.<name>` config goes. Unlike
+/// `git branch -d` it works for a squash-merged branch; unlike `git branch
+/// -D` the delete is tied to the commit `to` saved. It doesn't refuse a
+/// branch a worktree has checked out: the caller checks.
+pub fn move_branch(dir: &Path, branch: &str, to: &str, tip: &str) -> Result<()> {
+    run(dir, &["update-ref", to, tip])?;
+    run(
+        dir,
+        &["update-ref", "-d", &format!("refs/heads/{branch}"), tip],
+    )?;
+    // None is fine: not every branch has config.
+    let _ = run(
+        dir,
+        &["config", "--remove-section", &format!("branch.{branch}")],
+    );
+    Ok(())
 }
 
 pub fn is_ignored(dir: &Path, path: &Path) -> bool {
@@ -323,4 +360,61 @@ pub fn version() -> Option<String> {
             .trim_start_matches("git version ")
             .to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repo on `main` with one commit, and a branch `b` one commit ahead
+    /// with an upstream in its config: (dir, b's tip).
+    fn repo() -> (tempfile::TempDir, PathBuf, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let git = |args: &[&str]| run(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@hallmark.invalid"]);
+        git(&["config", "user.name", "Hallmark Test"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&["switch", "-q", "-c", "b"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "work"]);
+        git(&["switch", "-q", "main"]);
+        git(&["config", "branch.b.remote", "origin"]);
+        git(&["config", "branch.b.merge", "refs/heads/b"]);
+        let tip = git(&["rev-parse", "b"]);
+        (tmp, dir, tip)
+    }
+
+    #[test]
+    fn a_moved_branch_keeps_its_commit_under_the_new_ref() {
+        let (_tmp, dir, tip) = repo();
+        move_branch(&dir, "b", "refs/hallmark/items/H-0001", &tip).unwrap();
+        assert!(!branch_exists(&dir, "b"));
+        let refs = refs(&dir, &["refs/heads/", "refs/hallmark/items/"]).unwrap();
+        assert_eq!(
+            refs.get("refs/hallmark/items/H-0001"),
+            Some(&tip),
+            "{refs:?}"
+        );
+        assert!(!refs.contains_key("refs/heads/b"));
+        assert_eq!(refs.get("refs/heads/main"), rev(&dir, "main").as_ref());
+        // Its upstream config goes with it.
+        assert!(run(&dir, &["config", "--get", "branch.b.remote"]).is_err());
+    }
+
+    #[test]
+    fn a_branch_that_moved_since_its_tip_was_read_is_not_deleted() {
+        let (_tmp, dir, old) = repo();
+        run(&dir, &["switch", "-q", "b"]).unwrap();
+        run(&dir, &["commit", "-q", "--allow-empty", "-m", "more"]).unwrap();
+        run(&dir, &["switch", "-q", "main"]).unwrap();
+        let now = rev(&dir, "b").unwrap();
+
+        assert!(move_branch(&dir, "b", "refs/hallmark/items/H-0001", &old).is_err());
+        assert_eq!(rev(&dir, "b").as_deref(), Some(now.as_str()));
+        assert_eq!(
+            run(&dir, &["config", "--get", "branch.b.remote"]).unwrap(),
+            "origin"
+        );
+    }
 }

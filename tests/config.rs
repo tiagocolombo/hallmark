@@ -72,6 +72,21 @@ fn set_get_unset_keep_the_file_and_are_idempotent() {
 }
 
 #[test]
+fn sweep_branches_is_off_until_you_turn_it_on() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["config", "get", "sweep_branches"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], false);
+    assert_eq!(entry(&r)["source"], "default");
+
+    let r = env.hall(&env.repo, &["config", "set", "sweep_branches", "true"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], true);
+    let text = std::fs::read_to_string(env.repo.join(".hallmark.toml")).unwrap();
+    assert!(text.contains("sweep_branches = true"), "{text}");
+}
+
+#[test]
 fn budgets_cap_by_default_and_none_turns_a_cap_off() {
     let env = Env::initialized();
     for (key, value) in [

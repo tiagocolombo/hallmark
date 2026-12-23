@@ -654,7 +654,7 @@ fn adopt_pr(repo: &Repo, pr_ref: &str, a: &AdoptArgs) -> Result<Response> {
                 )
                 .next([format!("hall new --follow-up {}", pr.url)]));
             }
-            let wt = worktree_of(repo, &it.branch).ok_or_else(|| no_worktree(&it))?;
+            let wt = worktree_of(repo, &it.branch).ok_or_else(|| no_worktree(repo, &it))?;
             return reopen(repo, &it, &pr, &wt, a.base.as_deref(), true);
         }
         return existing_item(repo, it.id, a.base.as_deref());
@@ -1050,7 +1050,20 @@ fn worktree_of(repo: &Repo, branch: &str) -> Option<std::path::PathBuf> {
         .map(|w| w.path)
 }
 
-fn no_worktree(it: &Item) -> HallError {
+fn no_worktree(repo: &Repo, it: &Item) -> HallError {
+    let mut next = Vec::new();
+    // The sweeper moved the branch out of `git branch` (ADR 0091).
+    if let Some(r) = &it.branch_ref
+        && !git::branch_exists(&repo.main_root, &it.branch)
+    {
+        next.push(format!("git branch {} {r}", it.branch));
+    }
+    next.push(format!(
+        "git worktree add {} {}",
+        shell_quote(&it.worktree),
+        it.branch
+    ));
+    next.push(format!("cd {} && hall adopt", shell_quote(&it.worktree)));
     HallError::new(
         ErrorCode::WrongState,
         format!(
@@ -1058,14 +1071,7 @@ fn no_worktree(it: &Item) -> HallError {
             it.id, it.branch
         ),
     )
-    .next([
-        format!(
-            "git worktree add {} {}",
-            shell_quote(&it.worktree),
-            it.branch
-        ),
-        format!("cd {} && hall adopt", shell_quote(&it.worktree)),
-    ])
+    .next(next)
 }
 
 /// The request of an item that took a PR over.

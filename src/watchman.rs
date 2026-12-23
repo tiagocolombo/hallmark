@@ -123,6 +123,7 @@ mod tests {
             needs_person: None,
             own_worktree: true,
             swept: false,
+            branch_ref: None,
             has_criteria: false,
             hold: None,
             stuck_since: None,

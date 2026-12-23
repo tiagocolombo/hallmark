@@ -216,6 +216,7 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("max_check_failures", ""),
             ("auto_ready", ""),
             ("stuck_after", ""),
+            ("sweep_branches", ""),
             ("lenses", ""),
             (
                 "security_review",
@@ -1348,7 +1349,7 @@ mod tests {
             "",                // update
             "",                // review_comment
         ];
-        answers.extend([""; 15]); // the loop: fixer … parallel.ship
+        answers.extend([""; 16]); // the loop: fixer … parallel.ship
         answers.extend([
             "2", // capture: ask
             "",  // capture.free

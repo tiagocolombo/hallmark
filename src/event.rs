@@ -533,6 +533,14 @@ pub enum Body {
     WorktreeRemoved {
         path: String,
     },
+    /// With `sweep_branches`, the sweeper moved the branch of an item that
+    /// is over out of `refs/heads/` (ADR 0091): `to` holds `sha`, the commit
+    /// the branch was at.
+    BranchSwept {
+        branch: String,
+        to: String,
+        sha: String,
+    },
     /// You dismissed inbox entries (`hall inbox --dismiss`, `--clear`):
     /// each stays hidden until it changes. Kept in its own journal file.
     InboxDismissed {
@@ -650,6 +658,7 @@ impl Body {
             Body::Delivered { .. } => "delivered",
             Body::Reverted { .. } => "reverted",
             Body::WorktreeRemoved { .. } => "worktree_removed",
+            Body::BranchSwept { .. } => "branch_swept",
             Body::Attached { .. } => "attached",
             Body::FeedbackRequested { .. } => "feedback_requested",
         }
@@ -980,6 +989,7 @@ impl Body {
                 c(subject, 50)
             ),
             Body::WorktreeRemoved { path } => format!("worktree removed · {path}"),
+            Body::BranchSwept { branch, to, .. } => format!("branch swept · {branch} → {to}"),
             Body::Attached { path, caption } => match caption {
                 Some(c) => format!("attached {path}: {c}"),
                 None => format!("attached {path}"),
@@ -1159,6 +1169,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         needs_person: None,
         own_worktree: own_worktree.unwrap_or(!*adopted),
         swept: false,
+        branch_ref: None,
         has_criteria: criteria_of(events).iter().any(|c| !c.trim().is_empty()),
     };
     let mut ledger = Ledger::default();
@@ -1295,6 +1306,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 // again, with its worktree, until it ends again.
                 item.own_worktree &= item.worktree == *worktree;
                 item.swept = false;
+                item.branch_ref = None;
                 item.delivered = None;
                 item.delivered_at = None;
                 item.merged = None;
@@ -1344,6 +1356,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 })
             }
             Body::WorktreeRemoved { .. } => item.swept = true,
+            Body::BranchSwept { to, .. } => item.branch_ref = Some(to.clone()),
             Body::FeedbackRequested { comments, .. } => {
                 item.feedback = Some(crate::item::FeedbackRequest {
                     comments: comments.clone(),
@@ -1844,6 +1857,44 @@ mod tests {
         events2.extend(through_review("bbb", 2, None));
         events2.push(events[events.len() - 1].clone());
         assert!(!fold(ItemId(1), &events2).unwrap().own_worktree);
+    }
+
+    #[test]
+    fn a_swept_branch_is_recorded_and_a_reopening_clears_it() {
+        let url = "https://github.com/acme/app/pull/7";
+        let mut events = vec![created()];
+        events.extend(through_review("aaa", 1, Some(url)));
+        events.push(ev(Body::Delivered {
+            pr_url: url.into(),
+            outcome: "closed".into(),
+        }));
+        let item = fold(ItemId(1), &events).unwrap();
+        assert_eq!(item.branch_ref, None);
+        assert_eq!(item.tip(), item.branch);
+
+        events.push(ev(Body::BranchSwept {
+            branch: item.branch.clone(),
+            to: "refs/hallmark/items/H-0001".into(),
+            sha: "aaa".into(),
+        }));
+        let swept = fold(ItemId(1), &events).unwrap();
+        assert_eq!(
+            swept.branch_ref.as_deref(),
+            Some("refs/hallmark/items/H-0001")
+        );
+        assert_eq!(swept.tip(), "refs/hallmark/items/H-0001");
+        // The branch's name stays: it is what a reopening brings back.
+        assert_eq!(swept.branch, item.branch);
+
+        events.push(ev(Body::Reopened {
+            pr_url: url.into(),
+            pr_head: "aaa".into(),
+            base: "main".into(),
+            worktree: "/tmp/repo-H-0001".into(),
+        }));
+        let item = fold(ItemId(1), &events).unwrap();
+        assert_eq!(item.branch_ref, None);
+        assert_eq!(item.tip(), item.branch);
     }
 
     #[test]

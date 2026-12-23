@@ -966,6 +966,36 @@ fn open_and_diff() {
 }
 
 #[test]
+fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("Abandoned");
+    commit_file(&wt, "webhooks.rs", "fn retry() { dedupe() }\n");
+    assert_eq!(
+        env.hall(&env.repo, &["drop", &id, "--reason", "not needed"])
+            .code,
+        0
+    );
+    // `sweep_branches` moves its branch (ADR 0091); it has no frozen commit.
+    let r = env.hall(&env.repo, &["config", "set", "sweep_branches", "true"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let r = env.hall(&env.repo, &["daemon", "run", "--once", "--only", "sweeper"]);
+    assert_eq!(r.json["steps"][0]["progress"], "worked", "{}", r.stdout);
+
+    let mut app = load(&env, &env.repo);
+    select(&mut app, 1);
+    key(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.view, View::Diff);
+    let d = app.diff.as_ref().unwrap();
+    // The title is clipped; the lines show the diff was read.
+    assert!(
+        d.title.starts_with(&format!("{id} · diff main...refs/")),
+        "{}",
+        d.title
+    );
+    assert!(d.lines.iter().any(|l| l == "+fn retry() { dedupe() }"));
+}
+
+#[test]
 fn switches_repos_and_survives_odd_ones() {
     let env = building();
     more_repos(&env);
