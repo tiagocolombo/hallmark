@@ -1,7 +1,12 @@
 name: CI
 
+# Pull requests and main only. Running on every branch and tag push as well ran
+# the same commit two or three times, and the extra macOS jobs waited for a
+# runner until GitHub cancelled them.
 on:
   push:
+    branches:
+      - main
   pull_request:
 
 permissions:
