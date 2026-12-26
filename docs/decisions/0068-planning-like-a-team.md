@@ -2,7 +2,8 @@
 
 Status: Accepted in part, 2026-11-25: step 1 is built (H-0109); the rest is
 proposed. Amends 0008 (a new state), 0024 (the Front
-Desk), 0036 (the test audit) and 0057 (the PR description).
+Desk), 0036 (the test audit) and 0057 (the PR description). Amended by 0076,
+0084, 0085 and 0092.
 
 ## Context
 

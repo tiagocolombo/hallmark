@@ -1,6 +1,6 @@
 # 0027. The Library stays local: learnings live next to the journal
 
-Status: Accepted, 2026-10-10. Supersedes the parts of
+Status: Accepted, 2026-10-10. Amended by 0077. Supersedes the parts of
 [ADR 0021](0021-the-library.md) about where learnings live, knowledge items,
 reading from the base branch, review and retirement. Superseded in part by
 [ADR 0066](0066-records-in-the-repo.md): with `[library] commit = true`,

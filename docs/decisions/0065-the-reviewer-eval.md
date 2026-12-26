@@ -1,6 +1,6 @@
 # 0065. The reviewer eval: replay today's reviewer on the changes the loop got wrong
 
-Status: Accepted, 2026-10-27. Amends 0056 and 0061.
+Status: Accepted, 2026-10-27. Amends 0056 and 0061. Amended by 0087.
 
 ## Context
 

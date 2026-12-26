@@ -1,6 +1,6 @@
 # 0044. Your reasons reach the next agent
 
-Status: Accepted, 2026-10-16.
+Status: Accepted, 2026-10-16. Amended by 0076.
 
 ## Context
 

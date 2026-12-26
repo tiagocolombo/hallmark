@@ -1,6 +1,6 @@
 # 0005. Hooks call `hall hook <event>`
 
-Status: Accepted, 2026-10-09
+Status: Accepted, 2026-10-09. Amended by 0079.
 
 ## Context
 

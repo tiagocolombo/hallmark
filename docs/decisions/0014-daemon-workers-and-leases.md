@@ -1,6 +1,6 @@
 # 0014. The daemon is a loop of workers, with leases
 
-Status: Accepted, 2026-10-09
+Status: Accepted, 2026-10-09. Amended by 0084.
 
 ## Context
 

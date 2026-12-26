@@ -1,6 +1,6 @@
 # 0037. Repo skills: a repository extends or replaces Hallmark's skills
 
-Status: Accepted, 2026-10-12
+Status: Accepted, 2026-10-12. Amended by 0080.
 
 ## Context
 

@@ -473,3 +473,134 @@ The sandbox does deny reads of the whole home directory. It re-allows
 `~/.gitconfig` and `~/.config/git/*` by name, which is why
 `git config --global` works. `allowRead` opens named holes in that wall,
 none of which may overlap a `denyRead` path. Used by ADR 0088.
+
+# 0.4, M0: spikes
+
+The spikes [the 0.4 plan](plans/v0.4.md#milestones) relies on, run the same
+way as Step 0: throwaway repos, real CLIs, results written down before any
+product code depends on them.
+
+## S1. A Builder scaffolding a new project in the sandbox
+
+- Date: 2026-11-28. Claude Code 2.1.332 on macOS (Seatbelt), `--model
+  sonnet`, Node 25 from fnm (installed under the home directory).
+- The run: an empty git repo, `claude -p` with **hall's own sandbox
+  settings** (`runner::settings` with the default `[sandbox]`), told to
+  scaffold a React + TypeScript app with `npm create vite@latest`, install,
+  add vitest with one test, run the test and the build, and report each step
+  without writing package files by hand.
+
+| Run | Settings changed from hall's | Result |
+| --- | --- | --- |
+| a | none | `operation not permitted: npm`: nothing runs |
+| c | none (Haiku, `node`, `npm`, `git --version` only) | `node` and `npm` refused; `git` (from the nix store) runs |
+| c′ | `blockReadsOutsideWorkingDirectories: false` | all three run |
+| d | as c′ | `npm error code E403 … GET https://registry.npmjs.org/create-vite`: no network |
+| e | as c′, `domains = ["registry.npmjs.org"]`, `allow_write = ["~/.npm"]` | the registry is reached; `create-vite` cancels, the directory isn't empty |
+| f | as e, told to scaffold into `./_scaffold` and move the files up | **scaffold, install, test and build all ok**, 14 turns, 30 s, $0.26 |
+
+**Findings:**
+
+1. **`blockReadsOutsideWorkingDirectories: true` stops sandboxed commands
+   from executing binaries outside the run's directories and the system
+   paths.** Toolchains installed under the home directory (fnm, nvm,
+   rustup's `~/.cargo/bin`, mise, pyenv) can't run at all in a headless run
+   today. This is a 0.3 bug too: a fixer can't run such a repo's gates. The
+   fix needs a probe of its own: a way to make toolchain directories
+   readable and executable without making them writable, or without opening
+   reads elsewhere.
+   Fixed since: `[sandbox] allow_read` (ADR 0088, probed in section 7).
+2. **The network allowlist works as designed.** One registry domain and its
+   cache directory were enough for npm. Blueprints (ADR 0080) must name both
+   the domains and the cache paths (`~/.npm`, `~/.cargo/registry`, …).
+3. **Claude Code writes `.claude/.cc-writes/` into the working directory**,
+   so the directory is never empty, and generators that refuse a non-empty
+   directory (create-vite in non-interactive mode) cancel. The foundation
+   item's work order must say to scaffold into a subdirectory and move the
+   files up, or hall must pre-create the scaffold. The package then takes
+   the subdirectory's name, which the work order should name.
+4. With those three handled, a Sonnet Builder scaffolds and verifies a
+   standard stack in about 30 seconds for about $0.26. That makes the
+   foundation item viable for a non-developer on Claude. Antigravity CLI's
+   sandbox got the same test in S2.
+
+## S2. Antigravity CLI headless: output, schema, resume, sandbox, hooks
+
+- Date: 2026-11-28. Antigravity CLI (`agy`) 1.5.19 on macOS, signed in with
+  a Google account. Models from `agy models`: `gemini-3.8-flash-medium` for
+  the probes, `gemini-4-carbon-medium` for the scaffold.
+- Docs read: `antigravity.google/docs/cli/headless`, `sandbox`,
+  `permissions` and `hooks`.
+
+| Probe | Result |
+| --- | --- |
+| `agy -p … --output-format json` | `{"conversation_id","status":"SUCCESS","response","duration_seconds","num_turns","usage":{"input_tokens","output_tokens","thinking_tokens","cache_read_tokens","total_tokens"}}`. No cost field. |
+| `--json-schema '<schema>'` | adds `structured_output` (the parsed object) and echoes `json_schema`, the same shape hall reads from `claude -p` |
+| `--output-format stream-json` | NDJSON: `init` (model, cwd, tools, `permission_mode`), then `step_update` for each step (`user_input`, `agent_response` with `text_delta` and usage, `tool` with `tool_info.name`, `parameters` and `output`), then `result` |
+| `--conversation <id>` | resumes: the second run recalled a word from the first, `num_turns: 2`, with cache reads |
+| `--mode auto` | "not available for this account; continuing in the default mode". Hall must not depend on it. |
+| Working directory after a run | only `.git`: unlike Claude Code, agy writes nothing into the workspace (its state lives in `~/.gemini/antigravity-cli/brain/`) |
+| S1's scaffold with `--sandbox` | **scaffold, install, test and build all ok**, in place, with no settings: 212 s, about 64k tokens plus 252k cache reads |
+| `--sandbox`: `touch ~/x` | `Operation not permitted` |
+| `--sandbox`: `touch ../x` (under `/private/tmp`) | allowed: temp directories are writable |
+| `--sandbox`: `head ~/.gitconfig` | allowed: home reads aren't blocked unless a `deny` rule names them |
+| `--sandbox`: `curl https://example.com` and `https://registry.npmjs.org/` | `000`: no general network |
+| `--sandbox`: `npm view hono version` with an empty cache | `4.13.23`: package registries are reachable (the docs: "common build caches" are writable; how npm's traffic is let through isn't documented) |
+| A workspace `PreToolUse` hook (`.agents/hooks.json`) in `agy -p` | fires; stdin carries `hookEventName`, `conversationId`, `cwd`, `workspacePaths`, `transcriptPath`, `modelName`, `lastUserInput` and `toolCall {name: "run_command", args: {CommandLine}}`; `{"decision":"deny","reason":…}` blocks the call, and the model sees "tool call denied by pre-tool hook: <reason>" |
+
+**Findings:**
+
+1. **`agy -p` is close enough to `claude -p` for a thin adapter.** JSON and
+   stream events, schema-checked answers, resume and thinking-token usage
+   all map onto `RunOutcome` and hall's trace lines. Cost isn't reported,
+   so the adapter prices tokens from `[prices]` and the built-in table.
+2. **Its sandbox suits the Builder better than Claude Code's does today.**
+   Home toolchains run, registries are reachable with no settings, and
+   nothing pollutes the working directory. It doesn't block home reads by
+   default, so hall passes `deny` rules for `[sandbox] deny_read`. The docs
+   say the sandbox silently does nothing where the OS can't run it (Windows
+   10, some Linux containers), so hall must detect that itself.
+3. **A tool needing approval is soft-denied with exit 0.** The adapter reads
+   the stderr notice and `tool_info.error`, and grants what a role needs
+   through `permissions.allow` rules, never `--dangerously-skip-permissions`.
+4. **Hooks are enough for hall's gates.** `PreToolUse` fires in headless
+   runs and can deny with a reason, and the command line is in the stdin, so
+   `hall hook` can parse it as it does for Claude Code. `SessionStart`,
+   `PostToolUse` and `Stop` exist for capture and binding.
+5. **Still open, for M4's fixtures:**
+   - whether `--settings` can carry `permissions` per run (the docs don't
+     say, and `agy --help` lists the flag);
+   - exit codes and the `error` field for rate limits and quota;
+   - which file Antigravity reads its rules from;
+   - Linux and Windows behaviour.
+
+M4's first item reruns these probes and saves their outputs as fixtures
+under `tests/fixtures/antigravity/`, with paths sanitized.
+
+## S3. The planning cost baseline
+
+- Date: 2026-11-28. From this repository's own journal: `hall usage --by
+  role --since 30d` and `--by item`, list prices.
+
+| Role | Runs | Cost | Per run |
+| --- | --- | --- | --- |
+| `intake` (the Lead) | 5 | $0.21 | $0.042 |
+| `pm` | 3 | $0.005 | $0.002 |
+| `dev` (sessions) | 82 records | $69.00 | — |
+| `reviewer` | 35 | $48.94 | $1.40 |
+| `fixer` | 33 | $9.66 | $0.29 |
+| `librarian` | 17 | $0.21 | $0.013 |
+
+- Items over the same 30 days: 12. The median cost was $5.20 per item
+  (p25 $1.66, p75 $13.59, max $34.60).
+- **Planning today costs about $0.05 per request, about 1% of a median
+  item.** The 0.4 target (planning and desk runs together under 10% of an
+  issue's build and review, ADR 0076) leaves room for about $0.50 per
+  request at today's median. That's the budget for the PM, the Lead, core
+  memory and a few desk messages.
+- **Gap found:** planning runs are booked to room `front` with no item, so
+  `hall usage --item` can't show what an issue's planning cost. 0.4 must
+  book planning and desk runs to the issues they create or touch, or the
+  receipt (ADR 0087) and the M2 target can't be measured per issue.
+- The sample is small (5 Lead runs, most requests made with `--no-split`).
+  M2 measures it again on a bootstrapped repository.

@@ -1,6 +1,6 @@
 # 0069. Agents consult the Lead: answers between agents, kept in the Library
 
-Status: Proposed, 2026-11-25. Amends 0027 (a new kind) and 0031 (what may
+Status: Superseded by 0086 (never built). Proposed, 2026-11-25. Amends 0027 (a new kind) and 0031 (what may
 reach the inbox).
 
 ## Context

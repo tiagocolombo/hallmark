@@ -1,6 +1,6 @@
 # 0010. Where the gates apply
 
-Status: Accepted, 2026-10-09. The final control is amended by 0048.
+Status: Accepted, 2026-10-09. The final control is amended by 0048. Amended by 0079 and 0083.
 
 ## Context
 
