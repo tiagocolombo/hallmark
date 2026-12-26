@@ -373,7 +373,7 @@ $ echo $?
 | `hall setup claude [--dry-run]` | Installs the Claude Code plugin at user level. |
 | `hall new [<request>] [--title] [--issue <n>] [--open] [--branch]` | Creates an item, its branch and its worktree. `--open` starts Claude there. |
 | `hall adopt [--title] [--pr] [--base]` | Turns the current branch and worktree, or an open PR (`--pr`, Hallmark's or not), into an item that updates that PR. On the branch of a shipped item whose PR is still open, reopens the item (`closed → development`). `--base` stacks it on another branch (ADR 0029). |
-| `hall status [<id>] [--all]` | Lists items by state, or shows one item in detail. |
+| `hall status [<id>] [--all\|--open]` | Lists items by state, or shows one item in detail. |
 | `hall log [<id>] [--kind] [--limit]` | Prints the item's journal. |
 | `hall inbox` | Lists the escalations waiting for you, oldest first. `<n> --dismiss` hides one entry and `--clear` hides them all, until each changes; `--all` shows them. `--notices` lists what the loop handles on its own. |
 | `hall ready [<id>] [--note]` | Freezes HEAD and queues the item. A dirty worktree is refused, and so is a branch the Delivery office was asked to rebase that isn't on its base yet (`WRONG_STATE`, ADR 0043). |

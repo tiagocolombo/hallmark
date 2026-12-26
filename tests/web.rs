@@ -208,6 +208,52 @@ fn it_runs_hall_commands_in_a_repo_as_you() {
     assert_eq!(r["reply"]["error"]["code"], "ITEM_NOT_FOUND");
 }
 
+/// An item adopted in the main checkout makes a bare `hall status` there
+/// mean that item; the page still lists every open one.
+#[test]
+fn the_page_lists_every_open_item_when_the_main_checkout_is_one() {
+    let env = Env::initialized();
+    let (other, _) = env.new_item("Retry webhooks");
+    let (dropped, _) = env.new_item("Not this one");
+    let r = env.hall(&env.repo, &["drop", &dropped, "--reason", "not needed"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    let web = start(&env);
+    let listed = || {
+        let (code, r) = web.run(&path(&env), &["status", "--open"]);
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(r["exit"], 0, "{r}");
+        let mut ids: Vec<String> = r["reply"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no items list: {r}"))
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(listed(), std::slice::from_ref(&other));
+
+    common::git(&env.repo, &["checkout", "-q", "-b", "side"]);
+    let r = env.hall(&env.repo, &["adopt", "--title", "Adopted here"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let here = r.json["id"].as_str().unwrap().to_string();
+    let mut both = vec![other, here.clone()];
+    both.sort();
+    assert_eq!(listed(), both);
+
+    // Without the flag, `hall status` there is still its item.
+    let r = env.hall(&env.repo, &["status"]);
+    assert_eq!(r.json["id"], here.as_str());
+    assert!(r.json.get("items").is_none(), "{}", r.stdout);
+
+    // The page has no JS harness: pin the call that fills the rail, the
+    // floor and the counts.
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("hall(['status', '--open'])"));
+    assert!(!js.contains("hall(['status'])"));
+}
+
 #[test]
 fn page_actions_are_yours_whatever_session_started_the_server() {
     let env = Env::initialized();

@@ -96,14 +96,15 @@ impl Render for StatusItem {
     }
 }
 
-pub fn status(cwd: &Path, id: Option<&str>, all: bool, bare: bool) -> Result<Response> {
+pub fn status(cwd: &Path, id: Option<&str>, all: bool, open: bool, bare: bool) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
     let ix = repo.index()?;
-    // In a worktree, `hall status` means this item.
+    // In a worktree, `hall status` means this item. The main checkout can be
+    // one too (`hall adopt`), so a caller that needs the list says so.
     let target = match id {
         Some(id) => Some(repo.resolve(Some(id))?),
-        None if !all => repo.current_item(),
+        None if !all && !open => repo.current_item(),
         None => None,
     };
     if let Some(item) = target {
