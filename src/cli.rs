@@ -235,6 +235,9 @@ pub struct StatusArgs {
     /// Include closed and dropped items.
     #[arg(long)]
     pub all: bool,
+    /// List the open items, even inside an item's worktree.
+    #[arg(long, conflicts_with_all = ["id", "all"])]
+    pub open: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1185,12 +1188,12 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
     use commands::*;
     match cmd {
         None if mode == Mode::Text => crate::tui::run(cwd),
-        None => status::status(cwd, None, false, true),
+        None => status::status(cwd, None, false, false, true),
         Some(Cmd::Init(a)) => init::init(cwd, a, mode),
         Some(Cmd::Doctor) => doctor::doctor(cwd),
         Some(Cmd::New(a)) => new::new(cwd, a, mode),
         Some(Cmd::Adopt(a)) => new::adopt(cwd, a),
-        Some(Cmd::Status(a)) => status::status(cwd, a.id.as_deref(), a.all, false),
+        Some(Cmd::Status(a)) => status::status(cwd, a.id.as_deref(), a.all, a.open, false),
         Some(Cmd::Log(a)) => status::log(cwd, a),
         Some(Cmd::Inbox(a)) => status::inbox(cwd, a),
         Some(Cmd::Watch(a)) => watch::watch(cwd, a, mode),

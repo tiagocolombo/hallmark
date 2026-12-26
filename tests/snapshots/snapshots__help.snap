@@ -182,6 +182,14 @@ expression: v
           "required": false,
           "syntax": "--all",
           "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "List the open items, even inside an item's worktree",
+          "name": "open",
+          "required": false,
+          "syntax": "--open",
+          "takes_value": false
         }
       ],
       "name": "status",

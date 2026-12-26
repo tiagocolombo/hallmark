@@ -1137,10 +1137,12 @@ const SUB = {
 
 // Reads what the rail, the feed and the chips show: the items, the HUD
 // (the loop, the inbox, the daemon's log) and, now and then, the daemon.
+// `--open`: a bare `hall status` is one item when the main checkout is an
+// item's worktree.
 async function refreshShell() {
   if (!S.token || !S.repo || S.locked) return;
   const repo = S.repo;
-  const [st, h] = await Promise.all([hall(['status']), hall(['hud', '--lines', '150'])]);
+  const [st, h] = await Promise.all([hall(['status', '--open']), hall(['hud', '--lines', '150'])]);
   if (S.ticks++ % 3 === 0 || !S.daemon) {
     const dm = await hall(['daemon', 'status']);
     S.daemon = dm.reply || {};
