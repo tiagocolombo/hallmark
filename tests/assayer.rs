@@ -3021,3 +3021,75 @@ fn the_review_reads_the_added_scope_and_every_criterion() {
         "{prompt}"
     );
 }
+
+#[test]
+fn the_assay_checkouts_go_where_assay_dir_says() {
+    let env = Env::initialized();
+    configure(
+        &env,
+        &[
+            ("gates", &format!("[\"{PASS}\"]")),
+            ("assay_dir", "\"../.worktrees/{repo}\""),
+        ],
+    );
+    let (id, _, sha) = ready_item(&env, "Retry webhooks", "retry.rs", "fn retry() {}\n");
+    let mut step = reviewer(verdict(vec![], json!([])));
+    // Record the reviewer's HEAD while it runs, next to its checkout.
+    step["run"] = json!(["git rev-parse HEAD > \"{cwd}.head\""]);
+    let script = env.script(json!([step]));
+    let dir = env.root.join(".worktrees").join("app");
+
+    // The check slot is in assay_dir, a detached checkout of the frozen
+    // commit, and nothing is made next to the main checkout.
+    let r = tick(&env, &script);
+    assert!(what(&r).contains("checks passed"), "{}", r.stdout);
+    assert_eq!(git(&dir.join("app-assay"), &["rev-parse", "HEAD"]), sha);
+    assert!(!env.root.join("app-assay").exists());
+
+    // The review checkout is there too, and is removed after the verdict.
+    tick(&env, &script);
+    assert_eq!(state(&env, &id), "hallmarked");
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 1);
+    let cwd = PathBuf::from(calls[0]["cwd"].as_str().unwrap());
+    assert!(
+        cwd.ends_with(
+            Path::new(".worktrees")
+                .join("app")
+                .join(format!("app-review-{id}"))
+        ),
+        "{}",
+        cwd.display()
+    );
+    assert!(!cwd.exists(), "removed after the verdict");
+    let head = std::fs::read_to_string(format!("{}.head", cwd.display())).unwrap();
+    assert_eq!(head.trim(), sha, "the review ran at the frozen commit");
+    assert!(!env.root.join(format!("app-review-{id}")).exists());
+}
+
+#[test]
+fn an_assay_dir_inside_the_git_directory_stops_the_checks_with_a_reason() {
+    let env = Env::initialized();
+    configure(
+        &env,
+        &[
+            ("gates", &format!("[\"{PASS}\"]")),
+            ("assay_dir", "\".git/assay\""),
+        ],
+    );
+    let (id, _, _) = ready_item(&env, "Retry webhooks", "retry.rs", "fn retry() {}\n");
+    let script = env.script(json!([]));
+    let r = env.hall_fake(
+        &env.repo,
+        &script,
+        &["daemon", "run", "--once", "--only", "assayer"],
+    );
+    let error = r.json["steps"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with("USAGE: assay_dir can't be inside the git directory"),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(state(&env, &id), "checks", "nothing was checked");
+    assert!(!env.repo.join(".git/assay").exists());
+}

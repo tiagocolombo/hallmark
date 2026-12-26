@@ -51,6 +51,60 @@ fn check(name: &str, ok: bool, detail: impl Into<String>, fix: Option<&str>) -> 
     }
 }
 
+/// The Assay Office's checkouts left outside `assay_dir`, as after a change
+/// of it (ADR 0090), or an `assay_dir` that can't be used. None when every
+/// checkout is in place.
+fn assay_checkouts_check(repo: &Repo) -> Option<Check> {
+    match crate::assayer::assay_dir(repo) {
+        Ok(dir) => left_outside(&git::worktrees(&repo.main_root).ok()?, &dir, &repo.name),
+        Err(e) => Some(check(
+            "assay checkouts",
+            false,
+            e.message,
+            Some("hall config unset assay_dir"),
+        )),
+    }
+}
+
+/// The detached worktrees with an assay checkout's name whose directory
+/// isn't `dir`.
+fn left_outside(worktrees: &[git::Worktree], dir: &Path, repo_name: &str) -> Option<Check> {
+    let left: Vec<&Path> = worktrees
+        .iter()
+        .filter(|w| w.branch.is_none())
+        .map(|w| w.path.as_path())
+        .filter(|p| p.parent() != Some(dir))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| crate::assayer::is_checkout_name(repo_name, &n.to_string_lossy()))
+        })
+        .collect();
+    if left.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = left.iter().map(|p| paths::display(p)).collect();
+    let fix: Vec<String> = left
+        .iter()
+        .map(|p| {
+            format!(
+                "git worktree remove --force {}",
+                crate::commands::new::shell_quote(&p.to_string_lossy())
+            )
+        })
+        .collect();
+    Some(check(
+        "assay checkouts",
+        false,
+        format!(
+            "{} outside assay_dir ({}): {}",
+            left.len(),
+            paths::display(dir),
+            shown.join(", ")
+        ),
+        Some(&fix.join(" && ")),
+    ))
+}
+
 fn claude_version(claude: &str) -> Option<String> {
     let out = crate::process::command(claude)
         .arg("--version")
@@ -299,6 +353,7 @@ pub fn doctor(cwd: &Path) -> Result<Response> {
                     ));
                 }
                 checks.extend(gate_timeout_check(&repo.config));
+                checks.extend(assay_checkouts_check(&repo));
                 checks.extend(skills_check(&repo));
                 checks.extend(extensions_check(&repo));
             } else {
@@ -377,5 +432,67 @@ mod tests {
         assert!(none(
             "gates = ['make']\ngates_timeout = '0s'\n[budget.review]\ntimeout = '60m'\n"
         ));
+    }
+
+    #[test]
+    fn assay_checkouts_outside_assay_dir_are_listed_with_their_removal() {
+        let base = std::path::PathBuf::from("/code");
+        let dir = base.join(".worktrees").join("app");
+        let wt = |p: &std::path::Path, branch: Option<&str>| git::Worktree {
+            path: p.to_path_buf(),
+            branch: branch.map(String::from),
+            head: None,
+        };
+        let worktrees = [
+            wt(&base.join("app"), Some("main")),
+            wt(&base.join("app-assay"), None),
+            wt(&base.join("app-assay-2"), None),
+            wt(&base.join("app-review-H-0001"), None),
+            wt(&dir.join("app-assay"), None),
+            wt(&base.join("app-H-0002"), Some("hm/H-0002-retry")),
+            wt(&base.join("app-review-notes"), Some("notes")),
+            wt(&base.join("app-assay-x"), None),
+            wt(&base.join("other-assay"), None),
+        ];
+        let k = left_outside(&worktrees, &dir, "app").unwrap();
+        assert!(!k.ok);
+        assert!(k.detail.starts_with("3 outside assay_dir"), "{}", k.detail);
+        for name in ["app-assay", "app-assay-2", "app-review-H-0001"] {
+            assert!(
+                k.detail.contains(&paths::display(&base.join(name))),
+                "{name}: {}",
+                k.detail
+            );
+        }
+        let fix = k.fix.unwrap();
+        assert_eq!(
+            fix.matches("git worktree remove --force ").count(),
+            3,
+            "{fix}"
+        );
+        assert!(left_outside(&worktrees[4..], &dir, "app").is_none());
+    }
+
+    #[test]
+    fn assay_checkout_names() {
+        use crate::assayer::is_checkout_name;
+        for yes in [
+            "app-assay",
+            "app-assay-2",
+            "app-assay-12",
+            "app-review-H-0001",
+        ] {
+            assert!(is_checkout_name("app", yes), "{yes}");
+        }
+        for no in [
+            "app",
+            "app-assay-",
+            "app-assay-x",
+            "app-review-",
+            "app-H-0001",
+            "other-assay",
+        ] {
+            assert!(!is_checkout_name("app", no), "{no}");
+        }
     }
 }

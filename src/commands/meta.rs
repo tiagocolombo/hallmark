@@ -314,6 +314,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "hud",
     "web",
     "web-line",
+    "project",
     "ps",
     "kill",
     "threads",
@@ -379,6 +380,7 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "hud" => schema_for!(Out<HudOut>),
         // Runs until stopped, or -d's reply; -l and --kill are ps's and kill's.
         "web" => schema_for!(WebReply),
+        "project" => schema_for!(Out<super::project::ProjectOut>),
         "ps" => schema_for!(Out<super::ps::PsOut>),
         "kill" => schema_for!(Out<super::ps::KillOut>),
         "threads" => schema_for!(super::threads::ThreadsReply),

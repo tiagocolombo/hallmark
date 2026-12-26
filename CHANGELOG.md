@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.38](https://github.com/tiagocolombo/hallmark/compare/v0.3.37...v0.3.38) - 2026-12-25
+
+### Other
+
+- update Rust dependencies ([#222](https://github.com/tiagocolombo/hallmark/pull/222))
+
+## [0.3.37](https://github.com/tiagocolombo/hallmark/compare/v0.3.36...v0.3.37) - 2026-12-23
+
+### Added
+
+- sweep_branches moves a finished item's branch to refs/hallmark/items/<id> ([#207](https://github.com/tiagocolombo/hallmark/pull/207))
+
+## [0.3.36](https://github.com/tiagocolombo/hallmark/compare/v0.3.35...v0.3.36) - 2026-12-22
+
+### Added
+
+- assay_dir sets where the Assay Office keeps its check and review checkouts ([#205](https://github.com/tiagocolombo/hallmark/pull/205))
+
+## [0.3.35](https://github.com/tiagocolombo/hallmark/compare/v0.3.34...v0.3.35) - 2026-12-11
+
+### Fixed
+
+- Headless runs can run toolchains installed under the home directory ([#210](https://github.com/tiagocolombo/hallmark/pull/210))
+
+## [0.3.34](https://github.com/tiagocolombo/hallmark/compare/v0.3.33...v0.3.34) - 2026-12-11
+
+### Added
+
+- Projects: a registry hall can create and add (hall project) ([#208](https://github.com/tiagocolombo/hallmark/pull/208))
+
+## [0.3.33](https://github.com/tiagocolombo/hallmark/compare/v0.3.32...v0.3.33) - 2026-12-11
+
+### Other
+
+- update Cargo.lock dependencies
+
+## [0.3.32](https://github.com/tiagocolombo/hallmark/compare/v0.3.31...v0.3.32) - 2026-11-28
+
+### Fixed
+
+- Daemon: check each repo once a round, and log a missing one once ([#200](https://github.com/tiagocolombo/hallmark/pull/200))
+
 ## [0.3.31](https://github.com/tiagocolombo/hallmark/compare/v0.3.30...v0.3.31) - 2026-11-27
 
 ### Other

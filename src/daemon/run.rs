@@ -207,34 +207,40 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     // When each repo's worker last did something, to wake its extra slots.
     let mut busy: BTreeMap<String, Instant> = BTreeMap::new();
     let mut targets: Vec<(Target, crate::config::Parallel)> = Vec::new();
+    let mut skips = targets::Skips::default();
     let mut refreshed: Option<Instant> = None;
     loop {
         ctl.check();
         // The registry and each repo's [parallel] are read again every poll
         // interval, so a repo added with `hall init` joins without a restart.
+        // Each repo is opened once here: one that's gone or not set up gets
+        // no worker jobs, and is logged once when it starts being skipped
+        // and once when it's back (ADR 0089).
         if refreshed.is_none_or(|r| r.elapsed() >= opts.poll) {
             let list = match &opts.repo {
                 Some(t) => vec![t.clone()],
                 None => targets::registered(),
             };
-            targets = list
+            let round = list
                 .into_iter()
                 .map(|t| {
-                    let par = targets::open(&t)
-                        .map(|r| r.config.parallel.clone())
-                        .unwrap_or_default();
-                    (t, par)
+                    let opened =
+                        targets::open(&t).map(|r| (r.config.parallel.clone(), r.hall.clone()));
+                    (t, opened)
                 })
                 .collect();
+            let (served, changes) = skips.sort(round);
             refreshed = Some(Instant::now());
-            for (t, _) in &targets {
+            for (t, (_, hall)) in &served {
                 let key = crate::paths::display(&t.path);
                 if !announced.contains(&key) {
-                    if let Ok(r) = targets::open(t) {
-                        r.hall.live(&format!("daemon {pid} is watching {}", t.name));
-                    }
+                    hall.live(&format!("daemon {pid} is watching {}", t.name));
                     announced.push(key);
                 }
+            }
+            targets = served.into_iter().map(|(t, (par, _))| (t, par)).collect();
+            for change in changes {
+                record_skip_change(&change);
             }
         }
         // Start the jobs whose turn it is.
@@ -457,6 +463,45 @@ pub fn raise_open_files() -> Option<(u64, u64)> {
 #[cfg(not(unix))]
 pub fn raise_open_files() -> Option<(u64, u64)> {
     None
+}
+
+/// A repo started or stopped being skipped: one log line, and its entry in
+/// the daemon state, so `hall daemon status` says why. Rounds in between
+/// write neither (ADR 0089).
+fn record_skip_change(change: &targets::Change) {
+    let (line, path, entry) = match change {
+        targets::Change::Skipped(t, skip) => {
+            let o = Outcome {
+                target: t.clone(),
+                hall: None,
+                steps: vec![],
+                skip: Some(skip.clone()),
+            };
+            (
+                format!("{}: skipped until it's back: {}", t.name, skip.note()),
+                crate::paths::display(&t.path),
+                Some(o.summary()),
+            )
+        }
+        targets::Change::Back(t) => (
+            format!("{}: back; its workers start again", t.name),
+            crate::paths::display(&t.path),
+            None,
+        ),
+    };
+    log(&line);
+    // Back: drop the skip entry, so the next pass is recorded even if idle.
+    if let Err(e) = state::update(|s| {
+        s.repos.retain(|r| r.path != path);
+        if let Some(e) = entry {
+            s.repos.push(e);
+        }
+    }) {
+        log(&format!(
+            "could not record {path} in the daemon state: {}",
+            e.message
+        ));
+    }
 }
 
 /// What a pass did, one line per worker that did something.

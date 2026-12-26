@@ -72,6 +72,21 @@ fn set_get_unset_keep_the_file_and_are_idempotent() {
 }
 
 #[test]
+fn sweep_branches_is_off_until_you_turn_it_on() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["config", "get", "sweep_branches"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], false);
+    assert_eq!(entry(&r)["source"], "default");
+
+    let r = env.hall(&env.repo, &["config", "set", "sweep_branches", "true"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], true);
+    let text = std::fs::read_to_string(env.repo.join(".hallmark.toml")).unwrap();
+    assert!(text.contains("sweep_branches = true"), "{text}");
+}
+
+#[test]
 fn budgets_cap_by_default_and_none_turns_a_cap_off() {
     let env = Env::initialized();
     for (key, value) in [
@@ -205,6 +220,11 @@ fn bad_keys_and_values_are_usage_errors() {
             "invalid",
         ),
         (vec!["config", "get", "notify"], "notify is a table"),
+        (vec!["config", "set", "assay_dir", ""], "assay_dir is empty"),
+        (
+            vec!["config", "set", "assay_dir", "../{id}"],
+            "assay_dir can't use {id}",
+        ),
     ] {
         let r = env.hall(&env.repo, &args);
         assert_eq!(r.code, 2, "{args:?}: {}", r.stdout);
@@ -217,6 +237,21 @@ fn bad_keys_and_values_are_usage_errors() {
     assert_eq!(r.json["error"]["next"][0], "hall config list budget");
     let after = std::fs::read_to_string(env.repo.join(".hallmark.toml")).unwrap();
     assert_eq!(before, after);
+}
+
+#[test]
+fn assay_dir_defaults_to_next_to_the_main_checkout_and_takes_repo() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["config", "get", "assay_dir"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], "..");
+    assert_eq!(entry(&r)["source"], "default");
+    let r = env.hall(
+        &env.repo,
+        &["config", "set", "assay_dir", "../.worktrees/{repo}"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(entry(&r)["value"], "../.worktrees/{repo}");
 }
 
 #[test]

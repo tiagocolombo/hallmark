@@ -298,10 +298,23 @@ pub struct Item {
     /// The sweeper removed the worktree; cleared when the item reopens.
     #[serde(default, skip_serializing_if = "is_false")]
     pub swept: bool,
+    /// Where the sweeper moved the branch once the item was over
+    /// (`refs/hallmark/items/H-0042`, with `sweep_branches`; ADR 0091).
+    /// Cleared when the item reopens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_ref: Option<String>,
     /// The item carries acceptance criteria (ADR 0068): `propose-ready`
     /// needs `--tested` for it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_criteria: bool,
+}
+
+impl Item {
+    /// The ref that holds the item's commits: where the sweeper moved its
+    /// branch, else the branch.
+    pub fn tip(&self) -> &str {
+        self.branch_ref.as_deref().unwrap_or(&self.branch)
+    }
 }
 
 fn own_default() -> bool {
