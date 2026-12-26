@@ -1,6 +1,6 @@
 # 0092. Planning methods: the PM and the Lead pick how to plan each request
 
-Status: Proposed, 2026-12-26. Amends 0068, 0076, 0086. Part of the 0.4 plan
+Status: Accepted, 2026-12-26. Amends 0068, 0076, 0086. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 1c).
 
 ## Context
