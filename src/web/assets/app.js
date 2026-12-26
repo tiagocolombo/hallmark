@@ -970,7 +970,8 @@ async function settings(group) {
         ? `<select id="${id}"><option value=""></option>${e.values.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
         : e.kind === 'string' && (e.values || []).length
           ? suggest(id, e, v)
-          : `<input id="${id}" value="${esc(v)}" placeholder="${e.value == null ? 'unset' : ''}" class="mono">`;
+          : `<input id="${id}" value="${esc(v)}" placeholder="${e.value == null ? 'unset' : ''}" class="mono"${(e.values || []).length ? ` list="${id}-l"` : ''}>
+          ${(e.values || []).length ? `<datalist id="${id}-l">${e.values.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>` : ''}`;
     return `<div class="cfg"><label for="${id}"><div class="mono">${esc(e.key)}</div>${e.help ? `<div class="help">${esc(e.help)}</div>` : ''}</label>
       ${input}<div class="row"><span class="src ${esc(e.source)}">${esc(e.source)}</span>
       <button type="button" class="btn sm" data-cfg="${esc(e.key)}" data-input="${id}">Save</button>

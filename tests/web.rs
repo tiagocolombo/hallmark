@@ -324,10 +324,17 @@ fn suggested_values_are_a_dropdown_with_other() {
         "data-other=\"${id}-other\"",
         "if (el.dataset.other)",
         "if (input.value === OTHER)",
+        // A configured model the list lacks stays selected.
+        "v === '' || e.values.includes(v) ? e.values : [v, ...e.values]",
+        // An unset key shows "unset", and the first option is the empty one.
+        "<option value=\"\">${v === '' ? 'unset' : 'Default'}</option>",
+        // Other… with nothing typed doesn't unset the key.
+        "if (!val) { other.focus(); return; }",
+        // Number keys keep their word hints (`none`).
+        "<datalist id=\"${id}-l\">",
     ] {
         assert!(js.contains(needle), "app.js lost `{needle}`");
     }
-    assert!(!js.contains("<datalist"), "a text box with hints is back");
 }
 
 #[test]
