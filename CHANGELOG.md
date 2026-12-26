@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.39](https://github.com/tiagocolombo/hallmark/compare/v0.3.38...v0.3.39) - 2026-12-26
+
+### Fixed
+
+- hall web lists every open item when the main checkout is one (hall status --open) ([#225](https://github.com/tiagocolombo/hallmark/pull/225))
+
 ## [0.3.38](https://github.com/tiagocolombo/hallmark/compare/v0.3.37...v0.3.38) - 2026-12-25
 
 ### Other
