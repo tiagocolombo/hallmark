@@ -1,6 +1,7 @@
 # 0081. Requests from anywhere: lists, not integrations
 
-Status: Accepted, 2026-11-28. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. `--from`, and M0's export fixtures, moved to
+0.4.x on 2026-12-26. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 6).
 
 ## Context
