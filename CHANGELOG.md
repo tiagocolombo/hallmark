@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.40](https://github.com/tiagocolombo/hallmark/compare/v0.3.39...v0.3.40) - 2026-12-26
+
+### Other
+
+- Docs: the 0.4 plan, ADRs 0076-0087 and 0092, and spikes ([#224](https://github.com/tiagocolombo/hallmark/pull/224))
+
 ## [0.3.39](https://github.com/tiagocolombo/hallmark/compare/v0.3.38...v0.3.39) - 2026-12-26
 
 ### Fixed
