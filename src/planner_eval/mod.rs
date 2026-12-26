@@ -56,8 +56,9 @@ pub struct Case {
     pub board: Vec<Open>,
     /// The priorities that fit; empty when it isn't scored.
     pub priority: Vec<String>,
-    /// The open item that covers it already, or empty.
-    pub duplicate_of: String,
+    /// The open item that covers it already, or empty; absent when it
+    /// isn't scored.
+    pub duplicate_of: Option<String>,
     /// The Lead's decisions that fit; empty when it isn't scored.
     pub decision: Vec<String>,
     /// The item those decisions name, or empty.
@@ -171,7 +172,8 @@ pub struct Answer {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
 pub struct Score {
     /// The Product Manager named the right duplicate, or rightly none.
-    pub duplicate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<bool>,
     /// The request's details the title and criteria keep.
@@ -230,7 +232,10 @@ pub fn score(case: &Case, a: &Answer) -> Score {
         .collect();
     let of = case.details.len() as u32;
     Score {
-        duplicate: a.duplicate_of == case.duplicate_of.parse().ok(),
+        duplicate: case
+            .duplicate_of
+            .as_ref()
+            .map(|d| a.duplicate_of == d.parse().ok()),
         priority: (!case.priority.is_empty()).then(|| case.priority.contains(&a.priority)),
         details: (of > 0).then(|| Tally {
             right: of - lost.len() as u32,
@@ -433,7 +438,7 @@ fn totals(cases: &[CaseOut]) -> PlannerTotals {
         t.cost_usd += c.cost_usd.unwrap_or(0.0);
         let Some(s) = &c.score else { continue };
         t.ran += 1;
-        t.duplicate.add(Some(s.duplicate));
+        t.duplicate.add(s.duplicate);
         t.priority.add(s.priority);
         t.unclear.add(s.unclear);
         t.decision.add(s.decision);
@@ -500,10 +505,8 @@ impl Render for PlannerOut {
 /// The checks an answer failed, in words.
 fn wrong(s: &Score) -> Vec<String> {
     let mut v = Vec::new();
-    if !s.duplicate {
-        v.push("duplicate".to_string());
-    }
     for (name, ok) in [
+        ("duplicate", s.duplicate),
         ("priority", s.priority),
         ("unclear", s.unclear),
         ("decision", s.decision),
@@ -576,17 +579,14 @@ mod tests {
             }
             // Every item a label names is on the board, and a decision that
             // names an item says which.
-            for id in [&c.duplicate_of, &c.target] {
+            for id in c.duplicate_of.iter().chain([&c.target]) {
                 assert!(
                     id.is_empty() || c.board.iter().any(|o| o.id.to_string() == *id),
                     "{n}: {id} isn't on its board"
                 );
             }
             let names_one = c.decision.iter().any(|d| d != "new");
-            assert!(
-                !names_one || !c.target.is_empty() || n == "feature-too-big-to-fold",
-                "{n}: no target"
-            );
+            assert!(!names_one || !c.target.is_empty(), "{n}: no target");
             assert!(
                 c.details.iter().all(|any| !any.is_empty()),
                 "{n}: a detail with no wording"
@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(
             s,
             Score {
-                duplicate: true,
+                duplicate: Some(true),
                 priority: Some(true),
                 details: Some(Tally { right: 2, of: 2 }),
                 lost: vec![],
@@ -688,7 +688,7 @@ mod tests {
         );
         a.duplicate_of = Some("H-0041".parse().unwrap());
         let s = score(&c, &a);
-        assert!(!s.duplicate);
+        assert_eq!(s.duplicate, Some(false));
         assert_eq!(s.priority, Some(false));
         assert_eq!(s.details, Some(Tally { right: 1, of: 2 }));
         assert_eq!(s.lost, ["410"]);
