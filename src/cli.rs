@@ -115,7 +115,8 @@ pub enum Cmd {
     /// each finding, the reviewer's noise, disputes.
     Stats(StatsArgs),
     /// Replay today's reviewer on the items whose merged PR was reverted,
-    /// scored against what the revert touched, then and now (spends usage).
+    /// scored against what the revert touched, then and now; or, with
+    /// `--role pm`, the planners on labelled requests (spends usage).
     Eval(EvalArgs),
     /// The merge queue: every open shipped PR in the order the merger
     /// merges them, and why each one waits.
@@ -713,16 +714,32 @@ pub struct StatsArgs {
 #[derive(Debug, Args)]
 pub struct EvalArgs {
     /// The items to replay (default: every reverted item, newest first).
+    /// With `--role pm`, the names of the cases to run (default: all).
     pub ids: Vec<String>,
+    /// Whose work to score: the reviewer on reverted changes, or the
+    /// planners (the Product Manager and the Lead) on labelled requests.
+    #[arg(long, value_enum, default_value_t)]
+    pub role: EvalRole,
     /// Only items reverted within this long, such as 90d.
     #[arg(long)]
     pub since: Option<String>,
-    /// How many cases at most (default 10).
+    /// How many cases at most (default 10; every case with `--role pm`).
     #[arg(long)]
     pub limit: Option<usize>,
+    /// With `--role pm`: how many cases run at once (default 4).
+    #[arg(long)]
+    pub jobs: Option<usize>,
     /// List the cases and the scores of the time without running a model.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// Whose work `hall eval` scores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum EvalRole {
+    #[default]
+    Reviewer,
+    Pm,
 }
 
 #[derive(Debug, Args)]

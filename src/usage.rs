@@ -236,6 +236,14 @@ pub struct ModelUsage {
 }
 
 impl PrintResult {
+    /// The model that did most of the run, by cost.
+    pub fn main_model(&self) -> Option<String> {
+        self.model_usage
+            .iter()
+            .max_by(|a, b| a.1.cost_usd.total_cmp(&b.1.cost_usd))
+            .map(|(m, _)| m.clone())
+    }
+
     pub fn parse(text: &str) -> Result<PrintResult> {
         if let Ok(r) = serde_json::from_str(text) {
             return Ok(r);

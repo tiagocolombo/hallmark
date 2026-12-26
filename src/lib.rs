@@ -39,6 +39,7 @@ pub mod notify;
 pub mod now;
 pub mod output;
 pub mod paths;
+pub mod planner_eval;
 pub mod plugin;
 pub mod process;
 pub mod repo;

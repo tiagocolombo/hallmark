@@ -1,0 +1,120 @@
+---
+source: tests/planner_eval.rs
+expression: r.json
+---
+{
+  "cases": [
+    {
+      "answer": {
+        "criteria": [
+          "A webhook that answers 410 is removed"
+        ],
+        "decision": "merge",
+        "priority": "next",
+        "reason": "it fits",
+        "target": "H-0041",
+        "title": "A story"
+      },
+      "cost_usd": 0.002,
+      "method": "direct",
+      "model": "claude-haiku-5-5",
+      "name": "bug-overlap-not-duplicate",
+      "request": "A webhook that answers 410 Gone should be removed at once and not retried.",
+      "score": {
+        "decision": true,
+        "details": {
+          "of": 2,
+          "right": 2
+        },
+        "duplicate": true,
+        "priority": true,
+        "unclear": true
+      },
+      "type": "bug"
+    },
+    {
+      "answer": {
+        "criteria": [
+          "A webhook that answers 410 is removed"
+        ],
+        "decision": "new",
+        "priority": "later",
+        "reason": "H-0041 can't take the request: it is in review, past development; a follow-up fits instead; planned as one new item",
+        "title": "A story"
+      },
+      "cost_usd": 0.002,
+      "method": "direct",
+      "model": "claude-haiku-5-5",
+      "name": "bug-overlap-frozen",
+      "request": "A webhook that answers 410 Gone should be removed at once and not retried.",
+      "score": {
+        "decision": false,
+        "details": {
+          "of": 2,
+          "right": 2
+        },
+        "duplicate": true,
+        "priority": false,
+        "unclear": true
+      },
+      "type": "bug"
+    },
+    {
+      "answer": {
+        "criteria": [
+          "Stop after 6 attempts"
+        ],
+        "decision": "new",
+        "priority": "next",
+        "reason": "it fits",
+        "title": "A story"
+      },
+      "cost_usd": 0.002,
+      "method": "direct",
+      "model": "claude-haiku-5-5",
+      "name": "bug-duplicate-retries",
+      "request": "Webhook retries never stop. They should give up after 6 attempts.",
+      "score": {
+        "decision": false,
+        "duplicate": false,
+        "unclear": true
+      },
+      "type": "bug"
+    }
+  ],
+  "dry_run": false,
+  "next": [
+    "hall eval --role pm --dry-run",
+    "hall usage --by role"
+  ],
+  "role": "pm",
+  "totals": {
+    "cases": 3,
+    "cost_usd": 0.006,
+    "decision": {
+      "of": 3,
+      "right": 1
+    },
+    "details": {
+      "of": 4,
+      "right": 4
+    },
+    "duplicate": {
+      "of": 3,
+      "right": 2
+    },
+    "not_answered": [
+      "type",
+      "method"
+    ],
+    "priority": {
+      "of": 2,
+      "right": 1
+    },
+    "ran": 3,
+    "unclear": {
+      "of": 3,
+      "right": 3
+    }
+  }
+}

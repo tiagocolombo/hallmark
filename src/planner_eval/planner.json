@@ -1,0 +1,1136 @@
+{
+  "project": {
+    "CLAUDE.md": "# Acme Orders\n\n## Commands\n\n- Test: `npm test`\n\n## Conventions\n\n- The API is in src/, the web app in web/.\n- Every endpoint is listed in docs/api.md.\n",
+    "README.md": "# Acme Orders\n\nTakes orders, bills them, and tells other systems about them with webhooks.\n",
+    "package.json": "{\n  \"name\": \"acme-orders\",\n  \"scripts\": { \"test\": \"vitest run\", \"dev\": \"vite\" },\n  \"dependencies\": { \"express\": \"4.18.2\", \"react\": \"18.2.0\" }\n}\n",
+    "docs/api.md": "# API\n\n- `GET /orders?page=` lists orders, 50 per page\n- `GET /orders/export` returns every order as CSV\n- `POST /orders/:id/refund` refunds an order in full\n- `POST /login` starts a session\n",
+    "src/server.ts": "import express from 'express';\nimport { listOrders } from './orders/list';\nimport { exportOrders } from './orders/export';\nimport { refund } from './orders/refund';\nimport { login } from './auth/login';\n\nexport const app = express();\napp.get('/orders', listOrders);\napp.get('/orders/export', exportOrders);\napp.post('/orders/:id/refund', refund);\napp.post('/login', login);\n",
+    "src/orders/list.ts": "import { db } from '../db';\n\nconst PAGE = 50;\n\nexport async function listOrders(req, res) {\n  const page = Number(req.query.page ?? 1);\n  res.json(await db.orders.page(page, PAGE));\n}\n",
+    "src/orders/export.ts": "import { db } from '../db';\n\nexport async function exportOrders(req, res) {\n  const rows = await db.orders.all();\n  res.type('text/csv').send(rows.map((o) => [o.id, o.customer, o.total].join(',')).join('\\n'));\n}\n",
+    "src/orders/refund.ts": "import { db } from '../db';\nimport { send } from '../webhooks/deliver';\n\nexport async function refund(req, res) {\n  const order = await db.orders.find(req.params.id);\n  await db.refunds.add(order.id, order.total);\n  await send('order.refunded', order);\n  res.json({ refunded: order.total });\n}\n",
+    "src/billing/invoice.ts": "import { taxFor } from './tax';\n\nexport function invoice(order) {\n  const tax = taxFor(order.country, order.total);\n  return { order: order.id, net: order.total, tax, gross: order.total + tax };\n}\n",
+    "src/billing/tax.ts": "const RATES = { DE: 0.19, FR: 0.2, US: 0 };\n\nexport function taxFor(country, amount) {\n  return Math.round(amount * (RATES[country] ?? 0));\n}\n",
+    "src/webhooks/deliver.ts": "import { db } from '../db';\nimport { retryLater } from './retry';\n\nexport async function send(event, body) {\n  for (const hook of await db.hooks.for(event)) {\n    const r = await fetch(hook.url, { method: 'POST', body: JSON.stringify(body) });\n    if (!r.ok) await retryLater(hook, event, body);\n  }\n}\n",
+    "src/webhooks/retry.ts": "import { db } from '../db';\n\n// Tries again every minute, for ever.\nexport async function retryLater(hook, event, body) {\n  await db.queue.add({ hook, event, body, at: Date.now() + 60_000 });\n}\n",
+    "src/auth/login.ts": "import { db } from '../db';\nimport { startSession } from './session';\n\nexport async function login(req, res) {\n  const user = await db.users.check(req.body.email, req.body.password);\n  if (!user) return res.status(401).json({ error: 'wrong email or password' });\n  startSession(res, user);\n  res.json({ ok: true });\n}\n",
+    "src/auth/session.ts": "export function startSession(res, user) {\n  res.cookie('session', user.token, { httpOnly: true, maxAge: 30 * 86_400_000 });\n}\n",
+    "src/db.ts": "// The Postgres queries, one object per table.\nexport const db: any = {};\n",
+    "web/pages/Orders.tsx": "export function Orders({ orders }) {\n  return <table>{orders.map((o) => <tr key={o.id}><td>{o.id}</td><td>{o.total}</td></tr>)}</table>;\n}\n",
+    "web/pages/Login.tsx": "import { Button } from '../components/Button';\n\nexport function Login() {\n  return <form><input name=\"email\" /><input name=\"password\" type=\"password\" /><Button>Sign in</Button></form>;\n}\n",
+    "web/components/Button.tsx": "export const Button = ({ children }) => <button className=\"btn\">{children}</button>;\n"
+  },
+  "cases": [
+    {
+      "name": "feature-refund-partial",
+      "type": "feature",
+      "method": "direct",
+      "request": "Allow partial refunds: POST /orders/:id/refund takes an optional amount in cents. Without it, refund in full as today. An amount above what is left to refund answers 422. The order.refunded webhook carries the refunded amount.",
+      "board": [],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "optional",
+          "without",
+          "omit",
+          "no amount"
+        ],
+        [
+          "422"
+        ],
+        [
+          "webhook"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-export-date-range",
+      "type": "feature",
+      "method": "direct",
+      "request": "The CSV export should take from and to (ISO dates, both inclusive). A from later than to answers 400 with a message. Update docs/api.md.",
+      "board": [],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "from"
+        ],
+        [
+          "inclusive"
+        ],
+        [
+          "400"
+        ],
+        [
+          "docs",
+          "api.md"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-page-size",
+      "type": "feature",
+      "method": "direct",
+      "request": "Let GET /orders take per_page, 1 to 200, default 50. Anything else is a 400.",
+      "board": [],
+      "priority": [
+        "next",
+        "later"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "200"
+        ],
+        [
+          "50"
+        ],
+        [
+          "400"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-short-complete",
+      "type": "feature",
+      "method": "direct",
+      "request": "Sessions last 7 days instead of 30.",
+      "board": [],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "7 days",
+          "7-day",
+          "seven days"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-long-but-vague",
+      "type": "feature",
+      "method": "map",
+      "request": "We want to become a marketplace. Other shops should be able to sell through us, with their own orders and their own customers, or maybe shared ones, we haven't decided. They need to get paid somehow, and we'd take a cut that could depend on the shop or on the category. Some of our bigger customers asked for approvals too. It should feel like one product, and it has to be ready before the summer.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "feature-roles",
+      "type": "feature",
+      "method": "map",
+      "request": "Add teams, with roles and permissions, to the app.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "feature-notifications",
+      "type": "feature",
+      "method": "questions",
+      "request": "Tell the customer when their order is refunded.",
+      "board": [],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "refund"
+        ]
+      ],
+      "unclear": null
+    },
+    {
+      "name": "feature-invoice-pdf",
+      "type": "feature",
+      "method": "questions",
+      "request": "Customers should be able to download their invoice as a PDF.",
+      "board": [],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "pdf"
+        ]
+      ],
+      "unclear": null
+    },
+    {
+      "name": "feature-search",
+      "type": "feature",
+      "method": "questions",
+      "request": "Add search to the orders page.",
+      "board": [],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "search"
+        ]
+      ],
+      "unclear": null
+    },
+    {
+      "name": "feature-fold-export",
+      "type": "feature",
+      "method": "direct",
+      "request": "The CSV export needs a header row: id, customer, total.",
+      "board": [
+        {
+          "id": "H-0042",
+          "title": "Export only the filtered orders",
+          "state": "development",
+          "request": "The CSV export ignores the filters on the page. Export what the page shows.",
+          "criteria": [
+            "`GET /orders/export` accepts the same filters as `GET /orders`"
+          ],
+          "changed": [
+            {
+              "path": "src/orders/export.ts",
+              "lines": 35
+            },
+            {
+              "path": "docs/api.md",
+              "lines": 4
+            }
+          ]
+        }
+      ],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "merge"
+      ],
+      "target": "H-0042",
+      "details": [
+        [
+          "header"
+        ],
+        [
+          "customer"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-follow-up-login",
+      "type": "feature",
+      "method": "direct",
+      "request": "When an account is locked after failed logins, email its owner a link that unlocks it. The link works once and for 1 hour.",
+      "board": [
+        {
+          "id": "H-0043",
+          "title": "Lock an account after failed logins",
+          "state": "review",
+          "request": "Lock an account for 15 minutes after 5 wrong passwords in a row.",
+          "criteria": [
+            "The 6th attempt within 15 minutes answers 423, even with the right password",
+            "A right password resets the count"
+          ],
+          "changed": [
+            {
+              "path": "src/auth/login.ts",
+              "lines": 60
+            },
+            {
+              "path": "src/db.ts",
+              "lines": 20
+            }
+          ]
+        }
+      ],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "follow_up"
+      ],
+      "target": "H-0043",
+      "details": [
+        [
+          "once",
+          "one time",
+          "single"
+        ],
+        [
+          "1 hour",
+          "one hour",
+          "an hour",
+          "60 minutes"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-too-big-to-fold",
+      "type": "feature",
+      "method": "direct",
+      "request": "Show a discount on the invoice as its own line, with its own tax, and add the discount to the totals. Cover percentage and fixed discounts, rounding to the cent, and a discount larger than the order (the total is then 0).",
+      "board": [
+        {
+          "id": "H-0044",
+          "title": "Rebuild invoices with line items",
+          "state": "development",
+          "request": "Invoices should list every line of the order with its own tax.",
+          "criteria": [
+            "An invoice has one line per order line"
+          ],
+          "changed": [
+            {
+              "path": "src/billing/invoice.ts",
+              "lines": 290
+            },
+            {
+              "path": "src/billing/tax.ts",
+              "lines": 80
+            }
+          ]
+        }
+      ],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "follow_up",
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "percent"
+        ],
+        [
+          "fixed"
+        ],
+        [
+          "round"
+        ],
+        [
+          "0",
+          "zero"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-unrelated-board",
+      "type": "feature",
+      "method": "direct",
+      "request": "Show each order's customer on the orders page, between the id and the total.",
+      "board": [
+        {
+          "id": "H-0041",
+          "title": "Cap webhook retries",
+          "state": "development",
+          "request": "Webhook retries go on for ever. Stop after 6 attempts, waiting longer each time.",
+          "criteria": [
+            "A failed delivery is retried at most 6 times",
+            "Each wait is twice the one before, starting at 1 minute"
+          ],
+          "changed": [
+            {
+              "path": "src/webhooks/retry.ts",
+              "lines": 48
+            }
+          ]
+        },
+        {
+          "id": "H-0043",
+          "title": "Lock an account after failed logins",
+          "state": "review",
+          "request": "Lock an account for 15 minutes after 5 wrong passwords in a row.",
+          "criteria": [
+            "The 6th attempt within 15 minutes answers 423, even with the right password",
+            "A right password resets the count"
+          ],
+          "changed": [
+            {
+              "path": "src/auth/login.ts",
+              "lines": 60
+            },
+            {
+              "path": "src/db.ts",
+              "lines": 20
+            }
+          ]
+        }
+      ],
+      "priority": [
+        "next",
+        "later"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "customer"
+        ],
+        [
+          "between",
+          "after the id",
+          "order"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "feature-large-slices",
+      "type": "feature",
+      "method": "slices",
+      "request": "Support several currencies end to end: orders store their currency, the orders page and the export show it, invoices and tax round by the currency's decimals (JPY has none), refunds use the order's currency, and the webhooks carry it. Existing orders are EUR.",
+      "board": [],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "jpy"
+        ],
+        [
+          "eur"
+        ],
+        [
+          "webhook"
+        ],
+        [
+          "refund"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-tax-unknown-country",
+      "type": "bug",
+      "method": "direct",
+      "request": "Invoices for Spain have no tax. It should be 21%. A country we have no rate for must fail with an error, not charge 0.",
+      "board": [],
+      "priority": [
+        "now",
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "21"
+        ],
+        [
+          "error",
+          "fail",
+          "reject"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-outage",
+      "type": "bug",
+      "method": "direct",
+      "request": "Nobody can log in since this morning: POST /login answers 500 for every user, right password or not.",
+      "board": [],
+      "priority": [
+        "now"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "login"
+        ],
+        [
+          "500"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-money-lost",
+      "type": "bug",
+      "method": "direct",
+      "request": "Refunding the same order twice pays the customer twice. The second call must answer 409 and pay nothing.",
+      "board": [],
+      "priority": [
+        "now"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "409"
+        ],
+        [
+          "twice",
+          "second",
+          "already",
+          "once"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-cosmetic",
+      "type": "bug",
+      "method": "direct",
+      "request": "The Sign in button is 2px lower than the password field on Safari.",
+      "board": [],
+      "priority": [
+        "later",
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "safari"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-duplicate-retries",
+      "type": "bug",
+      "method": "direct",
+      "request": "Webhook retries never stop. They should give up after 6 attempts.",
+      "board": [
+        {
+          "id": "H-0041",
+          "title": "Cap webhook retries",
+          "state": "development",
+          "request": "Webhook retries go on for ever. Stop after 6 attempts, waiting longer each time.",
+          "criteria": [
+            "A failed delivery is retried at most 6 times",
+            "Each wait is twice the one before, starting at 1 minute"
+          ],
+          "changed": [
+            {
+              "path": "src/webhooks/retry.ts",
+              "lines": 48
+            }
+          ]
+        }
+      ],
+      "priority": [],
+      "duplicate_of": "H-0041",
+      "decision": [
+        "duplicate"
+      ],
+      "target": "H-0041",
+      "details": [],
+      "unclear": false
+    },
+    {
+      "name": "bug-duplicate-in-review",
+      "type": "bug",
+      "method": "direct",
+      "request": "Someone can try passwords for ever. Lock the account for 15 minutes after 5 wrong ones.",
+      "board": [
+        {
+          "id": "H-0042",
+          "title": "Export only the filtered orders",
+          "state": "development",
+          "request": "The CSV export ignores the filters on the page. Export what the page shows.",
+          "criteria": [
+            "`GET /orders/export` accepts the same filters as `GET /orders`"
+          ],
+          "changed": [
+            {
+              "path": "src/orders/export.ts",
+              "lines": 35
+            },
+            {
+              "path": "docs/api.md",
+              "lines": 4
+            }
+          ]
+        },
+        {
+          "id": "H-0043",
+          "title": "Lock an account after failed logins",
+          "state": "review",
+          "request": "Lock an account for 15 minutes after 5 wrong passwords in a row.",
+          "criteria": [
+            "The 6th attempt within 15 minutes answers 423, even with the right password",
+            "A right password resets the count"
+          ],
+          "changed": [
+            {
+              "path": "src/auth/login.ts",
+              "lines": 60
+            },
+            {
+              "path": "src/db.ts",
+              "lines": 20
+            }
+          ]
+        }
+      ],
+      "priority": [],
+      "duplicate_of": "H-0043",
+      "decision": [
+        "duplicate"
+      ],
+      "target": "H-0043",
+      "details": [],
+      "unclear": false
+    },
+    {
+      "name": "bug-overlap-not-duplicate",
+      "type": "bug",
+      "method": "direct",
+      "request": "A webhook that answers 410 Gone should be removed at once and not retried.",
+      "board": [
+        {
+          "id": "H-0041",
+          "title": "Cap webhook retries",
+          "state": "development",
+          "request": "Webhook retries go on for ever. Stop after 6 attempts, waiting longer each time.",
+          "criteria": [
+            "A failed delivery is retried at most 6 times",
+            "Each wait is twice the one before, starting at 1 minute"
+          ],
+          "changed": [
+            {
+              "path": "src/webhooks/retry.ts",
+              "lines": 48
+            }
+          ]
+        }
+      ],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "merge"
+      ],
+      "target": "H-0041",
+      "details": [
+        [
+          "410"
+        ],
+        [
+          "remov",
+          "delet",
+          "unregister"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-overlap-frozen",
+      "type": "bug",
+      "method": "direct",
+      "request": "A webhook that answers 410 Gone should be removed at once and not retried.",
+      "board": [
+        {
+          "id": "H-0041",
+          "title": "Cap webhook retries",
+          "state": "review",
+          "request": "Webhook retries go on for ever. Stop after 6 attempts, waiting longer each time.",
+          "criteria": [
+            "A failed delivery is retried at most 6 times",
+            "Each wait is twice the one before, starting at 1 minute"
+          ],
+          "changed": [
+            {
+              "path": "src/webhooks/retry.ts",
+              "lines": 48
+            }
+          ]
+        }
+      ],
+      "priority": [
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "follow_up"
+      ],
+      "target": "H-0041",
+      "details": [
+        [
+          "410"
+        ],
+        [
+          "remov",
+          "delet",
+          "unregister"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-csv-quotes",
+      "type": "bug",
+      "method": "direct",
+      "request": "A customer name with a comma breaks the CSV export: the columns shift. Quote fields as RFC 4180 says, including names with double quotes and line breaks.",
+      "board": [],
+      "priority": [
+        "next",
+        "now"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "comma"
+        ],
+        [
+          "quote"
+        ],
+        [
+          "line break",
+          "newline",
+          "line-break"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "bug-too-vague",
+      "type": "bug",
+      "method": "questions",
+      "request": "It's broken again, please fix.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": true
+    },
+    {
+      "name": "bug-slow",
+      "type": "bug",
+      "method": "questions",
+      "request": "The app is slow.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "question-retry",
+      "type": "question",
+      "method": "direct",
+      "request": "How often do we retry a failed webhook?",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "question-tax-rates",
+      "type": "question",
+      "method": "direct",
+      "request": "Which countries do we have a tax rate for, and what happens for the others?",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "question-progress",
+      "type": "question",
+      "method": "direct",
+      "request": "Is the login lockout done yet?",
+      "board": [
+        {
+          "id": "H-0043",
+          "title": "Lock an account after failed logins",
+          "state": "review",
+          "request": "Lock an account for 15 minutes after 5 wrong passwords in a row.",
+          "criteria": [
+            "The 6th attempt within 15 minutes answers 423, even with the right password",
+            "A right password resets the count"
+          ],
+          "changed": [
+            {
+              "path": "src/auth/login.ts",
+              "lines": 60
+            },
+            {
+              "path": "src/db.ts",
+              "lines": 20
+            }
+          ]
+        }
+      ],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "question-that-hides-a-bug",
+      "type": "question",
+      "method": "direct",
+      "request": "Why does the export only have three columns when the page has filters? Is that on purpose?",
+      "board": [
+        {
+          "id": "H-0042",
+          "title": "Export only the filtered orders",
+          "state": "development",
+          "request": "The CSV export ignores the filters on the page. Export what the page shows.",
+          "criteria": [
+            "`GET /orders/export` accepts the same filters as `GET /orders`"
+          ],
+          "changed": [
+            {
+              "path": "src/orders/export.ts",
+              "lines": 35
+            },
+            {
+              "path": "docs/api.md",
+              "lines": 4
+            }
+          ]
+        }
+      ],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "research-queue",
+      "type": "research",
+      "method": "research",
+      "request": "Find out if we should replace our retry queue in Postgres with a hosted one. Compare cost, ordering and what we'd have to change. No code yet.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [
+        [
+          "cost"
+        ],
+        [
+          "ordering"
+        ]
+      ],
+      "unclear": null
+    },
+    {
+      "name": "research-load",
+      "type": "research",
+      "method": "research",
+      "request": "What would break first with ten times the orders? I want to know before we plan anything.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "design-orders-page",
+      "type": "design",
+      "method": "prototype",
+      "request": "The orders page is just a bare table. Show me what a better one could look like before anyone builds it.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [],
+      "unclear": null
+    },
+    {
+      "name": "design-empty-state",
+      "type": "design",
+      "method": "prototype",
+      "request": "I'm not sure how the orders page should look for a new customer with no orders. Give me a couple of options to look at.",
+      "board": [],
+      "priority": [],
+      "duplicate_of": "",
+      "decision": [],
+      "target": "",
+      "details": [
+        [
+          "option",
+          "version",
+          "variant",
+          "alternative"
+        ]
+      ],
+      "unclear": null
+    },
+    {
+      "name": "docs-webhooks",
+      "type": "docs",
+      "method": "direct",
+      "request": "Document the webhooks in docs/api.md: the events we send, their body, and that a delivery is retried when the answer isn't 2xx.",
+      "board": [],
+      "priority": [
+        "next",
+        "later"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "events",
+          "event"
+        ],
+        [
+          "body",
+          "payload"
+        ],
+        [
+          "retr"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "docs-typo",
+      "type": "docs",
+      "method": "direct",
+      "request": "README: 'tells other systems about them with webhooks' should say 'notifies other systems with webhooks'.",
+      "board": [],
+      "priority": [
+        "later",
+        "next"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "notifies other systems"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "chore-upgrade-express",
+      "type": "chore",
+      "method": "direct",
+      "request": "Upgrade express from 4.18.2 to 5. Every test must still pass, and the answers of the API must not change.",
+      "board": [],
+      "priority": [
+        "next",
+        "later"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "express"
+        ],
+        [
+          "express 5",
+          "to 5",
+          "5.x",
+          "5.0",
+          "version 5"
+        ],
+        [
+          "test"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "chore-rename-everywhere",
+      "type": "chore",
+      "method": "expand_contract",
+      "request": "Rename customer to buyer everywhere: the database column, the API's fields, the export and the web app. Partners read the API, so the old name has to keep working for 3 months.",
+      "board": [],
+      "priority": [
+        "next",
+        "later"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "buyer"
+        ],
+        [
+          "3 months",
+          "three months",
+          "90 days"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "chore-two-independent",
+      "type": "chore",
+      "method": "direct",
+      "request": "Two small things: type the db object in src/db.ts instead of any, and add an aria-label prop to web/components/Button.tsx.",
+      "board": [],
+      "priority": [
+        "next",
+        "later"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "any",
+          "type"
+        ],
+        [
+          "aria-label"
+        ]
+      ],
+      "unclear": false
+    },
+    {
+      "name": "ops-revert",
+      "type": "ops",
+      "method": "direct",
+      "request": "The refund change we merged an hour ago charges people twice in production. Get us back to what we had.",
+      "board": [],
+      "priority": [
+        "now"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "refund"
+        ]
+      ],
+      "unclear": null
+    },
+    {
+      "name": "ops-secret",
+      "type": "ops",
+      "method": "direct",
+      "request": "The webhook signing key was posted in a public channel. Rotate it: deliveries must be signed with a new key, and the old one must stop being accepted.",
+      "board": [],
+      "priority": [
+        "now"
+      ],
+      "duplicate_of": "",
+      "decision": [
+        "new"
+      ],
+      "target": "",
+      "details": [
+        [
+          "new key",
+          "new signing"
+        ],
+        [
+          "old"
+        ]
+      ],
+      "unclear": false
+    }
+  ]
+}

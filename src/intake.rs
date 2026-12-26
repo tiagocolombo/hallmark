@@ -185,6 +185,31 @@ pub struct Outcome {
     pub plan: Plan,
     /// (`pm` or `intake`, the run's text), in the order they ran.
     pub raw: Vec<(String, String)>,
+    /// Why a run gave no usable answer. The plan above still stands: it fell
+    /// back to one new item, or has no story.
+    pub failed: Option<String>,
+    /// No further planning run can start for now (a budget cap, Claude's
+    /// limit, no `claude`).
+    pub stopped: bool,
+    /// The model that answered, and what the runs cost at list prices.
+    pub model: Option<String>,
+    pub cost_usd: f64,
+}
+
+/// What a request is planned against. `hall new` plans against the
+/// repository and its open items; the planner's eval (ADR 0087) against a
+/// made-up project and board.
+pub struct Against<'a> {
+    /// The project the planners read: their working directory and the map.
+    pub root: &'a Path,
+    /// Its open items.
+    pub board: Vec<Card>,
+    pub max_lines: u64,
+    pub security: &'a [String],
+    /// Whether an item exists at all (a duplicate may name a closed one).
+    pub exists: &'a dyn Fn(ItemId) -> bool,
+    /// Books the runs to this role instead of `pm` and `intake`.
+    pub book_to: Option<&'a str>,
 }
 
 /// What the caller asks of the plan.
@@ -226,25 +251,27 @@ enum Ran {
 /// One planning run: agent `agent`, run role `role` (the fake runner's key
 /// and the usage row's role; both bill the `intake` budget), on `model`,
 /// answering through `schema`.
+#[allow(clippy::too_many_arguments)]
 fn run(
     repo: &Repo,
+    on: &Against,
     role: &str,
     agent: &str,
     schema: &str,
     model: &str,
     prompt: String,
-    raw: &mut Vec<(String, String)>,
+    out: &mut Outcome,
 ) -> Ran {
     let who = if role == "pm" {
         "the Product Manager"
     } else {
         "the Lead"
     };
-    let mut req = match runner::request(repo, Role::Intake, Some(agent), prompt, &repo.main_root) {
+    let mut req = match runner::request(repo, Role::Intake, Some(agent), prompt, on.root) {
         Ok(r) => r,
         Err(e) => return Ran::Skipped(format!("{who} could not start: {}", e.message)),
     };
-    req.role = role.to_string();
+    req.role = on.book_to.unwrap_or(role).to_string();
     req.model = Some(model.to_string());
     req.json_schema = Some(crate::plugin::file(schema).into());
     req.allowed_tools = ["Read", "Grep", "Glob", "StructuredOutput"]
@@ -253,7 +280,8 @@ fn run(
     let runner = runner::from_env();
     match runner::run_metered(repo, runner.as_ref(), None, &req) {
         Ok(Metered::Done(o)) => {
-            raw.push((role.to_string(), o.stream_text()));
+            out.raw.push((role.to_string(), o.stream_text()));
+            out.spent(&o);
             match o.structured() {
                 Some(v) => Ran::Answered(v.clone()),
                 None => Ran::Failed(format!("{who} returned no answer")),
@@ -262,7 +290,8 @@ fn run(
         Ok(Metered::Failed {
             outcome, failure, ..
         }) => {
-            raw.push((role.to_string(), outcome.stream_text()));
+            out.raw.push((role.to_string(), outcome.stream_text()));
+            out.spent(&outcome);
             let mut reason = format!("{who}'s run failed: {}", failure.describe());
             let limited = matches!(failure, Failure::RateLimited { .. });
             if let Failure::RateLimited { until } = &failure {
@@ -279,7 +308,7 @@ fn run(
                         now,
                     )
                 });
-                if matches!(began, Ok(Ok(_))) {
+                if matches!(began, Ok(Ok(_))) && on.book_to.is_none() {
                     reason.push_str(
                         "; the request stays one item: to plan it again, `hall drop` it and \
                          run `hall new` again after the reset",
@@ -301,16 +330,32 @@ fn run(
 /// Never fails: anything that goes wrong means one new item, and the reason
 /// says why.
 pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
-    let mut raw = Vec::new();
     if !runner_available() {
-        return Outcome {
-            plan: Plan::single(false, "the Front Desk did not run: claude was not found"),
-            raw,
-        };
+        return Outcome::new(Plan::single(false, NO_CLAUDE)).stop(NO_CLAUDE);
     }
-    let open = crate::board::open(repo);
-    let has_open = !open.is_empty();
-    let board = if opts.no_merge { Vec::new() } else { open };
+    let known = |id: ItemId| repo.hall.item_events(id).is_file();
+    let on = Against {
+        root: &repo.main_root,
+        board: crate::board::open(repo),
+        max_lines: repo.config.intake.max_item_lines as u64,
+        security: &repo.config.security_review,
+        exists: &known,
+        book_to: None,
+    };
+    plan_against(repo, request, opts, &on)
+}
+
+const NO_CLAUDE: &str = "the Front Desk did not run: claude was not found";
+
+/// [`plan`] against any project and board. `repo` gives the settings and
+/// takes the usage.
+pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Outcome {
+    let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
+    if !runner_available() {
+        return out.stop(NO_CLAUDE);
+    }
+    let has_open = !on.board.is_empty();
+    let board: &[Card] = if opts.no_merge { &[] } else { &on.board };
     // The fast path: nothing else is open, so there is nothing to plan
     // against. A `[budget.intake] model` the repo set still wins.
     let b = &repo.config.budget;
@@ -325,42 +370,50 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
     let board_text = if opts.no_merge && has_open {
         "The board is not shown: the person asked for a new item.\n".to_string()
     } else {
-        crate::board::render(&board)
+        crate::board::render(board)
     };
 
     let story = match run(
         repo,
+        on,
         "pm",
         "pm",
         "schemas/story.json",
         &model,
         pm_prompt(request, &board_text),
-        &mut raw,
+        &mut out,
     ) {
-        Ran::Answered(v) => serde_json::from_value::<RawStory>(v)
-            .ok()
-            .map(Story::from_raw),
+        Ran::Answered(v) => match serde_json::from_value::<RawStory>(v) {
+            Ok(r) => Some(Story::from_raw(r)),
+            Err(e) => {
+                out.failed = Some(format!("the story was unreadable ({e})"));
+                None
+            }
+        },
         // Without a story the item has no criteria; the Lead still plans.
-        Ran::Failed(_) => None,
+        Ran::Failed(reason) => {
+            out.failed = Some(reason);
+            None
+        }
         // The Lead would stop the same way.
         Ran::Limited(reason) => {
-            return Outcome {
-                plan: Plan::single(true, reason),
-                raw,
-            };
+            out.plan = Plan::single(true, reason.clone());
+            return out.stop(&reason);
         }
         Ran::Skipped(reason) => {
-            return Outcome {
-                plan: Plan::single(false, reason),
-                raw,
-            };
+            out.plan = Plan::single(false, reason.clone());
+            return out.stop(&reason);
         }
     };
 
     let max = max_parts(repo);
-    let max_lines = repo.config.intake.max_item_lines as u64;
-    let mut prompt = prompt(request, &repo_map(repo), max);
-    prompt.push_str(&lead_context(story.as_ref(), &board_text, max_lines, opts));
+    let mut prompt = prompt(request, &repo_map(on.root, &repo.config.base), max);
+    prompt.push_str(&lead_context(
+        story.as_ref(),
+        &board_text,
+        on.max_lines,
+        opts,
+    ));
     // Extensions turned on for the planner (ADR 0038).
     if let Some(x) =
         crate::extensions::prompt(&repo.config.extensions, crate::extensions::Role::Planner)
@@ -369,32 +422,74 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
     }
     let mut plan = match run(
         repo,
+        on,
         "intake",
         "intake",
         "schemas/plan.json",
         &model,
         prompt,
-        &mut raw,
+        &mut out,
     ) {
         Ran::Answered(v) => match serde_json::from_value::<RawPlan>(v) {
             Ok(r) => {
-                let known = |id: ItemId| repo.hall.item_events(id).is_file();
                 let checks = Checks {
-                    board: &board,
-                    max_lines,
-                    security: &repo.config.security_review,
+                    board,
+                    max_lines: on.max_lines,
+                    security: on.security,
                     no_merge: opts.no_merge,
-                    exists: &known,
+                    exists: on.exists,
                 };
                 decide(r, max, &checks)
             }
-            Err(e) => Plan::single(true, format!("the plan was unreadable ({e})")),
+            Err(e) => {
+                let reason = format!("the plan was unreadable ({e})");
+                out.failed = Some(reason.clone());
+                Plan::single(true, reason)
+            }
         },
-        Ran::Failed(reason) | Ran::Limited(reason) => Plan::single(true, reason),
-        Ran::Skipped(reason) => Plan::single(false, reason),
+        Ran::Failed(reason) => {
+            out.failed = Some(reason.clone());
+            Plan::single(true, reason)
+        }
+        Ran::Limited(reason) => {
+            out = out.stop(&reason);
+            Plan::single(true, reason)
+        }
+        Ran::Skipped(reason) => {
+            out = out.stop(&reason);
+            Plan::single(false, reason)
+        }
     };
     plan.story = story;
-    Outcome { plan, raw }
+    out.plan = plan;
+    out
+}
+
+impl Outcome {
+    fn new(plan: Plan) -> Outcome {
+        Outcome {
+            plan,
+            raw: Vec::new(),
+            failed: None,
+            stopped: false,
+            model: None,
+            cost_usd: 0.0,
+        }
+    }
+
+    /// Nothing more can run for now, because of `reason`.
+    fn stop(mut self, reason: &str) -> Outcome {
+        self.failed = Some(reason.to_string());
+        self.stopped = true;
+        self
+    }
+
+    /// Adds one run's cost, and the model that did most of it.
+    fn spent(&mut self, o: &runner::RunOutcome) {
+        let Some(r) = &o.result else { return };
+        self.cost_usd += r.total_cost_usd.unwrap_or(0.0);
+        self.model = r.main_model().or(self.model.take());
+    }
 }
 
 fn max_parts(repo: &Repo) -> usize {
@@ -584,8 +679,7 @@ fn mergeable(card: &Card, raw: &RawPlan, c: &Checks) -> Result<(), String> {
 
 /// Top-level entries with file counts, the first tracked files, and the
 /// headings of the base branch's CLAUDE.md / AGENTS.md.
-pub fn repo_map(repo: &Repo) -> String {
-    let root = &repo.main_root;
+pub fn repo_map(root: &Path, base: &str) -> String {
     let files: Vec<String> = crate::git::run(root, &["ls-files"])
         .map(|s| s.lines().map(String::from).collect())
         .unwrap_or_default();
@@ -623,7 +717,7 @@ pub fn repo_map(repo: &Repo) -> String {
         s.push_str(&format!("  {}\n", clip(f, 120)));
     }
     for doc in ["CLAUDE.md", "AGENTS.md"] {
-        let text = crate::git::run(root, &["show", &format!("{}:{doc}", repo.config.base)])
+        let text = crate::git::run(root, &["show", &format!("{base}:{doc}")])
             .ok()
             .or_else(|| std::fs::read_to_string(root.join(doc)).ok());
         let Some(text) = text else { continue };
