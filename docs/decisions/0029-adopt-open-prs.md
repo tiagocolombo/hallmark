@@ -1,7 +1,7 @@
 # 0029. Adopt open PRs: reopen shipped items, take over the rest
 
 Status: Accepted, 2026-10-10. The update's comment is amended by 0039; its
-lease by 0042.
+lease by 0042. Amended by 0076.
 
 ## Context
 

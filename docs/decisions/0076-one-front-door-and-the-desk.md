@@ -1,6 +1,7 @@
 # 0076. One front door and the desk
 
-Status: Accepted, 2026-11-28. Amends 0024, 0029, 0044, 0068, 0070. Part of
+Status: Accepted, 2026-11-28. Amends 0024, 0029, 0044, 0068, 0070. Amended
+by 0092. Part of
 the 0.4 plan ([docs/plans/v0.4.md](../plans/v0.4.md), sections 1 and 1a).
 
 ## Context
@@ -117,7 +118,7 @@ by them, never passed straight to the agent at work.
 - A person never has to know which agent is at work, or in what state, to
   change their mind. The desk weighs the cost of changing course and says
   it.
-- `--no-split` and `hall consult` become aliases. Scripts that used
+- `--no-split` becomes an alias. Scripts that used
   `--title` without planning now get a story written for them.
 - Changes to how decisions apply on a frozen commit need care in
   `state::next`. The `pull_back` transition is new (plan, *Contract

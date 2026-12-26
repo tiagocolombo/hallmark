@@ -1,7 +1,7 @@
 # 0086. The floor: orchestrators, workers and the Exchange
 
 Status: Accepted, 2026-11-28. Supersedes the proposed 0069; amends 0020,
-0070. Part of the 0.4 plan ([docs/plans/v0.4.md](../plans/v0.4.md), section
+0070. Amended by 0092. Part of the 0.4 plan ([docs/plans/v0.4.md](../plans/v0.4.md), section
 1b).
 
 ## Context
@@ -96,8 +96,8 @@ and memory.
 
 - **Asking:** `hall ask --to lead|pm|architect|librarian|person
   "<question>" [--item] [--paths] [--tags]`. Each role has an inbox (`hall
-  inbox --role <role>`), and the person's inbox is today's. `hall consult`
-  becomes an alias for `hall ask --to lead`.
+  inbox --role <role>`), and the person's inbox is today's. `hall ask
+  --to lead` is what 0069 proposed as `hall consult`, which was never built.
 - **Answered in the call.** Memory is searched first, and a good match is
   returned with no model run. Otherwise the addressed role answers in a
   short read-only run, with evidence. A headless run never waits on another
