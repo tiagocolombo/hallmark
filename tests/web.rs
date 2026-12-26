@@ -295,6 +295,42 @@ fn a_setting_saved_from_the_page_is_just_its_value() {
 }
 
 #[test]
+fn the_page_gets_the_models_and_saves_one_off_the_list() {
+    let env = Env::initialized();
+    let web = start(&env);
+    let (_, r) = web.run(&path(&env), &["config", "list", "budget.review_model"]);
+    let e = &r["reply"]["entries"][0];
+    assert_eq!(e["kind"], "string");
+    assert_eq!(e["values"], json!(hallmark::models::CLAUDE_CODE));
+    let set = [
+        "config",
+        "set",
+        "budget.review_model",
+        "--",
+        "claude-next-9",
+    ];
+    let (_, r) = web.run(&path(&env), &set);
+    assert_eq!(r["exit"], 0, "{r}");
+    assert_eq!(r["reply"]["entries"][0]["value"], "claude-next-9");
+}
+
+/// Settings with suggested values are a dropdown, with a way to type another.
+#[test]
+fn suggested_values_are_a_dropdown_with_other() {
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        "e.kind === 'string' && (e.values || []).length",
+        "<option value=\"${OTHER}\">Other…</option>",
+        "data-other=\"${id}-other\"",
+        "if (el.dataset.other)",
+        "if (input.value === OTHER)",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+    assert!(!js.contains("<datalist"), "a text box with hints is back");
+}
+
+#[test]
 fn a_runs_steps_come_back_as_lines_before_the_reply() {
     let env = Env::initialized();
     let (id, _) = env.new_item("Traced");

@@ -17,7 +17,7 @@ explicitly.
 ## Look first
 
 ```sh
-hall config list --json          # every key: value, source, kind, help, allowed values
+hall config list --json          # every key: value, source, kind, help, allowed or suggested values
 hall config list gates --json    # one key, or every key under a prefix (budget, notify)
 ```
 
@@ -82,7 +82,8 @@ are happy with.
 6. **Models and budget**:
    - `budget.review_model`, `budget.fix_model`, `budget.intake_model`,
      `budget.intake_fast_model` (default haiku, used when nothing else is
-     open) and `budget.librarian_model`;
+     open) and `budget.librarian_model`; their `values` are the models
+     Hallmark knows, as suggestions: any ID Claude Code accepts works;
    - `budget.daily` and `budget.per_item`: tokens such as `4M` or `800k`, or
      dollars such as `$15`. They default to `4M` and `800k`; `none` turns a
      cap off (unsetting the key brings the default back);

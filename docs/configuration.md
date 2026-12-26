@@ -738,6 +738,15 @@ Each role has a table with the same keys: `[budget.review]`, `[budget.fix]`,
 unavailable (a run that fails fast without tokens is retried once with it) or
 overloaded.
 
+A model is whatever the coding agent accepts. Hallmark runs Claude Code, so
+that is an alias (`fable`, `opus`, `sonnet`, `haiku`), which follows the newest
+version, or a full ID (`claude-opus-5-6`), which pins one
+([Claude Code's model configuration](https://code.claude.com/docs/en/model-config)).
+`hall config list budget` gives the models Hallmark knows in each key's
+`values`, and `hall web`'s Settings page shows them as a dropdown. They are
+suggestions, and your account may not have all of them: `hall config set` and
+the dropdown's **Other…** take any ID.
+
 Every run has a per-run cap, `max_usd`, passed to Claude as
 `--max-budget-usd`. When a role's table doesn't set it, the default applies:
 

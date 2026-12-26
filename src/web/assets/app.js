@@ -937,6 +937,19 @@ async function usage() {
     ${errorOf(u) ? failure(u, 'hall usage') : usageTable(u.reply, cap(S.usage.by))}</section>`;
 }
 
+// The choice that shows a text box, for a value the suggestions don't have.
+const OTHER = '(other)';
+
+// A string with suggested values (the models): a dropdown that keeps a value
+// it doesn't know, and takes any other.
+function suggest(id, e, v) {
+  const known = v === '' || e.values.includes(v) ? e.values : [v, ...e.values];
+  return `<div class="pick"><select id="${id}" data-other="${id}-other"><option value="">${v === '' ? 'unset' : 'Default'}</option>
+    ${known.map((o) => `<option value="${esc(o)}" ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+    <option value="${OTHER}">Other…</option></select>
+    <input id="${id}-other" class="mono" placeholder="Any other value" aria-label="Other value for ${esc(e.key)}" hidden></div>`;
+}
+
 async function settings(group) {
   if (group) S.cfg.group = group;
   const [cfg, daemon, doctor, ext] = await Promise.all([
@@ -955,8 +968,9 @@ async function settings(group) {
       ? `<select id="${id}"><option ${v === 'true' ? 'selected' : ''}>true</option><option ${v === 'false' ? 'selected' : ''}>false</option></select>`
       : e.kind === 'choice' && (e.values || []).length
         ? `<select id="${id}"><option value=""></option>${e.values.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
-        : `<input id="${id}" value="${esc(v)}" placeholder="${e.value == null ? 'unset' : ''}" class="mono"${(e.values || []).length ? ` list="${id}-l"` : ''}>
-          ${(e.values || []).length ? `<datalist id="${id}-l">${e.values.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>` : ''}`;
+        : e.kind === 'string' && (e.values || []).length
+          ? suggest(id, e, v)
+          : `<input id="${id}" value="${esc(v)}" placeholder="${e.value == null ? 'unset' : ''}" class="mono">`;
     return `<div class="cfg"><label for="${id}"><div class="mono">${esc(e.key)}</div>${e.help ? `<div class="help">${esc(e.help)}</div>` : ''}</label>
       ${input}<div class="row"><span class="src ${esc(e.source)}">${esc(e.source)}</span>
       <button type="button" class="btn sm" data-cfg="${esc(e.key)}" data-input="${id}">Save</button>
@@ -1426,7 +1440,14 @@ document.addEventListener('click', async (ev) => {
   if (t.closest('[data-more]')) { S.feedShown += 30; feed(); return; }
   const cfgBtn = t.closest('[data-cfg]');
   if (cfgBtn) {
-    const val = document.getElementById(cfgBtn.dataset.input).value;
+    const input = document.getElementById(cfgBtn.dataset.input);
+    let val = input.value;
+    if (input.value === OTHER) {
+      const other = document.getElementById(input.dataset.other);
+      val = other.value.trim();
+      // Nothing typed yet: saving would unset the key.
+      if (!val) { other.focus(); return; }
+    }
     const user = S.cfg.user ? ['--user'] : [];
     const args = val === '' ? ['config', 'unset', ...user, cfgBtn.dataset.cfg]
       : ['config', 'set', ...user, cfgBtn.dataset.cfg, '--', val];
@@ -1460,6 +1481,12 @@ document.addEventListener('change', async (ev) => {
   if (el.dataset.bind) {
     setPath(el.dataset.bind, el.type === 'checkbox' ? el.checked : el.value);
     if ('local' in el.dataset) redrawFloor(); else draw();
+    return;
+  }
+  if (el.dataset.other) {
+    const other = document.getElementById(el.dataset.other);
+    other.hidden = el.value !== OTHER;
+    if (!other.hidden) other.focus();
     return;
   }
   if (el.dataset.toggle) await run(el.dataset.toggle);

@@ -822,7 +822,10 @@ impl<R: BufRead, W: Write> Wizard<'_, R, W> {
             .map(String::from)
             .or_else(|| k.help.as_deref().map(first_sentence))
             .unwrap_or_else(|| key.to_string());
-        let help = k.help.clone().unwrap_or_else(|| "No description.".into());
+        let mut help = k.help.clone().unwrap_or_else(|| "No description.".into());
+        if k.kind == Kind::String && !k.values.is_empty() {
+            help.push_str(&format!(" Known: {}; or any other.", k.values.join(", ")));
+        }
         loop {
             // None: keep. Some(None): back to the default. Some(Some(v)): set.
             let answer: Option<Option<Vec<String>>> = match k.kind {
@@ -1208,6 +1211,21 @@ mod tests {
         // '-' goes back to the default without an error.
         let (_, out) = ask_one(&ctx, Scope::Repo, "merge.require_ci", "-\n");
         assert!(!out.contains("Answer y or n."), "{out}");
+    }
+
+    #[test]
+    fn a_models_help_names_the_known_ones_and_any_other_is_taken() {
+        let ctx = ctx();
+        let key = "budget.review_model";
+        let (changes, out) = ask_one(&ctx, Scope::Repo, key, "?\nclaude-next-9\n");
+        for m in crate::models::CLAUDE_CODE {
+            assert!(out.contains(m), "{m}: {out}");
+        }
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert!(changes[0].shown().contains("claude-next-9"));
+        // A string without suggestions says nothing about known values.
+        let (_, out) = ask_one(&ctx, Scope::Repo, "base", "?\n\n");
+        assert!(!out.contains("Known:"), "{out}");
     }
 
     fn run_with(ctx: &Context, ask: Ask, answers: &[&str]) -> (Result<Plan>, String) {

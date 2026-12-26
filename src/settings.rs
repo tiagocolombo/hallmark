@@ -54,8 +54,9 @@ pub struct Key {
     pub kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
-    /// The allowed values of a choice, or the words a number also takes
-    /// (`max_usd` takes "none").
+    /// The allowed values of a choice, the words a number also takes
+    /// (`max_usd` takes "none"), or suggestions for a string that takes any
+    /// value (the known models, for a model).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
 }
@@ -165,7 +166,10 @@ fn walk(node: &Value, defs: &Value, prefix: &str, help: Option<&str>, out: &mut 
         key: prefix.to_string(),
         kind,
         help,
-        values: words.unwrap_or(choices),
+        values: match kind {
+            Kind::String => crate::models::suggested(prefix),
+            _ => words.unwrap_or(choices),
+        },
     });
 }
 
@@ -434,6 +438,46 @@ mod tests {
         assert!(user.contains(&"tools.gh".to_string()));
         assert!(user.contains(&"notify.phone".to_string()));
         assert!(!user.contains(&"base".to_string()));
+    }
+
+    #[test]
+    fn model_keys_list_the_agents_models_and_take_any_other() {
+        let models = crate::models::CLAUDE_CODE;
+        for k in [
+            "budget.review_model",
+            "budget.fix_model",
+            "budget.intake_model",
+            "budget.intake_fast_model",
+            "budget.librarian_model",
+            "budget.review.model",
+            "budget.review.fallback",
+            "budget.fix.model",
+            "budget.fix.fallback",
+            "budget.intake.model",
+            "budget.intake.fallback",
+            "budget.librarian.model",
+            "budget.librarian.fallback",
+        ] {
+            let k = key(Scope::Repo, k);
+            assert_eq!(k.kind, Kind::String, "{}", k.key);
+            assert_eq!(k.values, models, "{}", k.key);
+            // The list suggests; it never refuses a model it doesn't know.
+            let v = parse(&k, &["claude-next-9".into()]).unwrap();
+            assert_eq!(v.as_str(), Some("claude-next-9"));
+        }
+        // The verifier can also be off, which is its default.
+        let verify = key(Scope::Repo, "verify").values;
+        assert_eq!(verify[0], "off");
+        assert_eq!(&verify[1..], models);
+        // Nothing else gains suggestions.
+        for k in ["base", "fixer", "budget.review.effort", "budget.daily"] {
+            assert!(key(Scope::Repo, k).values.is_empty(), "{k}");
+        }
+        assert!(
+            keys(Scope::User)
+                .iter()
+                .all(|k| k.kind != Kind::String || k.values.is_empty())
+        );
     }
 
     #[test]
