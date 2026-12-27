@@ -412,7 +412,7 @@ $ echo $?
 | `hall plan apply P-<n>` | you, your session | Makes the plan's items in the backlog, adds a merge's scope to its item. Once, however often it runs; no model. |
 | `hall threads [<id>\|<thread>] [--kind] [--status] [--limit]` | you | The agents' conversations as Q&A threads folded from the journal: findings with their checks, answers and rulings, refuted findings, planning, questions (ADR 0070). |
 | `hall eval [<id>…] [--since] [--limit] [--dry-run]` | you | The reviewer eval: today's reviewer replayed on the reverted changes, scored against the revert then and now; spends usage, never run by the daemon (ADR 0065). |
-| `hall eval --role pm [<case>…] [--limit] [--jobs] [--dry-run]` | you | The planner eval: today's Product Manager and Lead on an embedded set of labelled requests, scored by code; creates nothing, spends the review budget ([ADR 0087](decisions/0087-measured-quality.md)). |
+| `hall eval --role pm [<case>…] [--list] [--limit] [--jobs] [--dry-run]` | you | The planner eval: today's Product Manager and Lead on an embedded set of labelled requests, scored by code; creates nothing, spends the review budget ([ADR 0087](decisions/0087-measured-quality.md)). |
 | `hall export [<id>]` | you, shipper | The whole record as Markdown, with what each model run did, step by step. |
 | `hall budget [--set k=v] [--grant [<tokens>]]` | you | The caps and today's spend. `--grant` lets the loop go past the daily cap for today (default: another `daily`) and lifts the budget pause; the cap is unchanged. |
 | `hall notify test` | you | A test notification on every channel. |

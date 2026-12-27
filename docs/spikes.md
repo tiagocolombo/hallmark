@@ -652,3 +652,28 @@ under `tests/fixtures/antigravity/`, with paths sanitized.
   since). No answer speaks of Hallmark any more. Criteria went from 144 to
   153 over the 40 cases: a search or an export got one that bounds its work,
   and a typo got none. The run cost $0.64, against $0.48.
+
+## S5. The planners after grooming
+
+- Date: 2026-12-26. S4's 40 cases again, with questions and slices built
+  (H-0131, H-0133): once as `hall new` plans, once as `hall plan` does
+  (`--list`, H-0135). Same models. $0.72 and $0.70.
+
+| Check | S4 | `hall new` | `--list` |
+| --- | --- | --- | --- |
+| Duplicate | 39 of 39 | 39 of 39 | 39 of 39 |
+| Priority | 26 of 26 | 26 of 26 | 26 of 26 |
+| Details kept | 59 of 59 | 59 of 59 | 58 of 59 |
+| Unclear | 25 of 25 | 25 of 25 | 24 of 24 |
+| Decision, after hall's checks | 28 of 28 | 28 of 28 | 28 of 28 |
+| Method | — | — | 28 of 33 |
+
+- **Planning is no worse than before.** The one lost detail is that a
+  discount never takes a total below 0.
+- **The Product Manager asks too little rather than too much.** Of the five
+  wrong methods, three are requests it should have asked about (search by
+  what, notify how, what the PDF holds) and wrote a sensible guess for. One
+  is a question asked about a request that needed none. The last is a story
+  labelled `slices` that the Lead estimated under the limit.
+- The prompts weren't changed to fix these: one run each, and tuning to the
+  set would make its score mean less.

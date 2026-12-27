@@ -570,6 +570,8 @@ impl Outcome {
 /// Why a list wasn't planned.
 pub struct ListStop {
     pub error: crate::error::HallError,
+    /// The reason alone, without what to do about it.
+    pub why: String,
     /// A cap or Claude's limit stopped it: it can go on later as it is.
     pub limited: bool,
     /// What the runs before the stop cost, at list prices.
@@ -595,9 +597,20 @@ pub struct ListOutcome {
     pub stories: Vec<Planned>,
     pub decisions: Vec<Step>,
     pub changed: Vec<String>,
+    /// Set when the slicing run gave no answer: the plan stands, whole.
+    pub unsliced: Option<Unsliced>,
     pub raw: Vec<(String, String)>,
     /// What the runs cost, at list prices.
     pub cost_usd: f64,
+    /// The model that answered.
+    pub model: Option<String>,
+}
+
+/// Why a slicing run gave no answer.
+pub struct Unsliced {
+    pub why: String,
+    /// A cap or Claude's limit stopped it.
+    pub limited: bool,
 }
 
 /// Plans a list (ADR 0068): the Product Manager once over every request,
@@ -612,9 +625,40 @@ pub fn plan_list(
     requests: &[String],
     ask_person: bool,
 ) -> std::result::Result<ListOutcome, ListStop> {
+    let known = |id: ItemId| repo.hall.item_events(id).is_file();
+    let on = Against {
+        root: &repo.main_root,
+        project: &repo.name,
+        board: crate::board::open(repo),
+        max_lines: repo.config.intake.max_item_lines as u64,
+        security: &repo.config.security_review,
+        exists: &known,
+        book_to: None,
+    };
+    list_against(repo, requests, ask_person, &on)
+}
+
+/// [`plan_list`] against `on`.
+pub fn list_against(
+    repo: &Repo,
+    requests: &[String],
+    ask_person: bool,
+    on: &Against,
+) -> std::result::Result<ListOutcome, ListStop> {
     let mut limited = false;
     let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
-    list(repo, requests, ask_person, &mut limited, &mut out).map_err(|error| ListStop {
+    let mut why = None;
+    list(
+        repo,
+        requests,
+        ask_person,
+        on,
+        &mut limited,
+        &mut why,
+        &mut out,
+    )
+    .map_err(|error| ListStop {
+        why: why.unwrap_or_else(|| error.message.clone()),
         error,
         limited,
         cost_usd: out.cost_usd,
@@ -625,7 +669,9 @@ fn list(
     repo: &Repo,
     requests: &[String],
     ask_person: bool,
+    on: &Against,
     limited: &mut bool,
+    why: &mut Option<String>,
     out: &mut Outcome,
 ) -> crate::error::Result<ListOutcome> {
     use crate::commands::plan::failed;
@@ -642,25 +688,14 @@ fn list(
     if !runner_available() {
         return Err(failed(ErrorCode::CommandFailed, "claude was not found"));
     }
-    let board = crate::board::open(repo);
-    let board_text = crate::board::render(&board);
+    let board_text = crate::board::render(&on.board);
     // The fast path is for one request with nothing open, as in `plan`.
-    let model = if board.is_empty() && requests.len() == 1 {
+    let model = if on.board.is_empty() && requests.len() == 1 {
         fast_model(repo)
     } else {
         repo.config.budget.model(Role::Intake)
     };
-    let max_lines = repo.config.intake.max_item_lines as u64;
-    let known = |id: ItemId| repo.hall.item_events(id).is_file();
-    let on = Against {
-        root: &repo.main_root,
-        project: &repo.name,
-        board,
-        max_lines,
-        security: &repo.config.security_review,
-        exists: &known,
-        book_to: None,
-    };
+    let max_lines = on.max_lines;
     // Why a run gave no answer, bare: what it means depends on the run.
     let mut ask = |role: &str, schema: &str, prompt: String| {
         let no = |code, why, setting, limit| Unanswered {
@@ -669,9 +704,9 @@ fn list(
             setting,
             limit,
         };
-        crate::budget::check(repo, None, role)
+        crate::budget::check(repo, None, on.book_to.unwrap_or(role))
             .map_err(|stop| no(ErrorCode::BudgetExceeded, stop.reason, None, false))?;
-        match run(repo, &on, role, role, schema, &model, prompt, out) {
+        match run(repo, on, role, role, schema, &model, prompt, out) {
             Ran::Answered(v) => Ok(v),
             Ran::Limited(why, _) => Err(no(ErrorCode::RunFailed, why, None, true)),
             Ran::Failed(why, setting) => Err(no(ErrorCode::RunFailed, why, setting, false)),
@@ -681,6 +716,7 @@ fn list(
     // The list has no plan without this run.
     let mut stop = |u: Unanswered| {
         *limited |= u.limit || u.code == ErrorCode::BudgetExceeded;
+        *why = Some(u.why.clone());
         if u.limit {
             let (then, next) = match ask_person {
                 true => (
@@ -715,7 +751,7 @@ fn list(
     let v = ask(
         "pm",
         "schemas/stories.json",
-        pm_list_prompt(&repo.name, requests, &board_text, ask_person),
+        pm_list_prompt(on.project, requests, &board_text, ask_person),
     )
     .map_err(&mut stop)?;
     let got: Stories = serde_json::from_value(v).map_err(|e| {
@@ -773,9 +809,9 @@ fn list(
     let checks = Checks {
         board: &on.board,
         max_lines,
-        security: &repo.config.security_review,
+        security: on.security,
         no_merge: false,
-        exists: &known,
+        exists: on.exists,
     };
     let titles: Vec<&str> = stories.iter().map(|s| s.story.title.as_str()).collect();
     // Nothing to plan until the answers are in: no Lead.
@@ -787,13 +823,15 @@ fn list(
             stories,
             decisions,
             changed,
+            unsliced: None,
             raw: std::mem::take(&mut out.raw),
             cost_usd: out.cost_usd,
+            model: out.model.take(),
         });
     }
 
-    let map = repo_map(&repo.main_root, &repo.config.base);
-    let mut prompt = list_prompt(&repo.name, &stories, &map, &board_text, max_lines);
+    let map = repo_map(on.root, &repo.config.base);
+    let mut prompt = list_prompt(on.project, &stories, &map, &board_text, max_lines);
     if let Some(x) =
         crate::extensions::prompt(&repo.config.extensions, crate::extensions::Role::Planner)
     {
@@ -808,10 +846,11 @@ fn list(
     })?;
     let raw = crate::plans::set_aside(got.decisions, &held);
     let (mut decisions, mut changed) = crate::plans::check(raw, &titles, &checks);
+    let mut unsliced = None;
     let large = crate::slices::too_large(&decisions, &stories, max_lines);
     if !large.is_empty() {
         let mut prompt = crate::slices::prompt(
-            &whose(&repo.name),
+            &whose(on.project),
             &large,
             &decisions,
             &stories,
@@ -823,12 +862,25 @@ fn list(
         }
         // The plan stands without it: a run that fails leaves them whole.
         let answer = ask("intake", "schemas/slices.json", prompt)
-            .map_err(|u| match u.setting {
-                Some(s) => format!("{}; `hall budget --set {s}` raises the cap", u.why),
-                None => u.why,
+            .map_err(|u| {
+                unsliced = Some(Unsliced {
+                    why: u.why.clone(),
+                    limited: u.limit || u.code == ErrorCode::BudgetExceeded,
+                });
+                match u.setting {
+                    Some(s) => format!("{}; `hall budget --set {s}` raises the cap", u.why),
+                    None => u.why,
+                }
             })
             .and_then(|v| {
-                serde_json::from_value(v).map_err(|e| format!("the slices were unreadable ({e})"))
+                serde_json::from_value(v).map_err(|e| {
+                    let why = format!("the slices were unreadable ({e})");
+                    unsliced = Some(Unsliced {
+                        why: why.clone(),
+                        limited: false,
+                    });
+                    why
+                })
             });
         let whole;
         (decisions, whole) = crate::slices::cut(decisions, &stories, &large, answer, &checks);
@@ -839,8 +891,10 @@ fn list(
         stories,
         decisions,
         changed,
+        unsliced,
         raw: std::mem::take(&mut out.raw),
         cost_usd: out.cost_usd,
+        model: out.model.take(),
     })
 }
 

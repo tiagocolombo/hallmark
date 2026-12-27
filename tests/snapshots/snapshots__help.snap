@@ -1565,6 +1565,14 @@ expression: v
           "takes_value": true
         },
         {
+          "default": "false",
+          "help": "With `--role pm`: plan each case as `hall plan` does, where the planners may ask or slice, and score the method they used too",
+          "name": "list",
+          "required": false,
+          "syntax": "--list",
+          "takes_value": false
+        },
+        {
           "help": "With `--role pm`: how many cases run at once (default 4)",
           "name": "jobs",
           "required": false,

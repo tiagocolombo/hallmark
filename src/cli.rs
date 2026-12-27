@@ -807,6 +807,10 @@ pub struct EvalArgs {
     /// How many cases at most (default 10; every case with `--role pm`).
     #[arg(long)]
     pub limit: Option<usize>,
+    /// With `--role pm`: plan each case as `hall plan` does, where the
+    /// planners may ask or slice, and score the method they used too.
+    #[arg(long)]
+    pub list: bool,
     /// With `--role pm`: how many cases run at once (default 4).
     #[arg(long)]
     pub jobs: Option<usize>,
