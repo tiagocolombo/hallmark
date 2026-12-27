@@ -1328,7 +1328,7 @@ impl App {
             .unwrap_or_else(|| item.tip().to_string());
         let wt = PathBuf::from(&item.worktree);
         let dir = if wt.is_dir() { wt } else { repo.path.clone() };
-        let base = git::diff_base(&dir, &item.base, &rev);
+        let base = git::diff_base(&dir, &item.base, &item.branch, &rev);
         let range = format!("{base}...{rev}");
         match git::run(&dir, &["diff", "--no-color", "--no-ext-diff", &range]) {
             Ok(out) => {

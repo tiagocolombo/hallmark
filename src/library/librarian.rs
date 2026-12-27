@@ -153,7 +153,7 @@ fn earlier(e: &Event, store: &Store) -> Applied {
 /// the sweeper moved it to, still exists.
 fn changed_paths(repo: &Repo, item: &Item) -> Vec<String> {
     let dir = &repo.main_root;
-    let base = crate::git::diff_base(dir, &item.base, item.tip());
+    let base = crate::git::diff_base(dir, &item.base, &item.branch, item.tip());
     let range = format!("{base}...{}", item.tip());
     crate::git::run(dir, &["diff", "--name-only", &range])
         .map(|s| s.lines().map(String::from).collect())

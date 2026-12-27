@@ -196,18 +196,73 @@ pub fn merge_base(dir: &Path, a: &str, b: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The base to show an item's `rev` against, as `git diff <this>...<rev>`:
-/// `base`, or `origin/<base>` when `rev` left that one later. Items start
-/// from, and are rebased onto, `origin/<base>`: against a local `base` that
-/// is behind it, other people's merged work would show as the item's.
-pub fn diff_base(dir: &Path, base: &str, rev: &str) -> String {
-    let Some(theirs) = merge_base(dir, &format!("refs/remotes/origin/{base}"), rev) else {
+/// The base to show the changes of an item's `tip` against, as
+/// `git diff <this>...<tip>`: `base`, or `origin/<base>` when `tip` left that
+/// one later. Items start from, and are rebased onto, `origin/<base>`:
+/// against a local `base` that is behind it, other people's merged work would
+/// show as the item's. Once `origin/<base>` contains `tip` (merged or
+/// fast-forwarded), it is the commit the item's `branch` landed on.
+pub fn diff_base(dir: &Path, base: &str, branch: &str, tip: &str) -> String {
+    let origin = format!("refs/remotes/origin/{base}");
+    let Some(theirs) = merge_base(dir, &origin, tip) else {
         return base.to_string();
     };
-    match merge_base(dir, base, rev) {
+    if rev(dir, tip).as_ref() == Some(&theirs)
+        && let Some(from) =
+            merged_onto(dir, &origin, &theirs).or_else(|| forked_at(dir, branch, &theirs))
+    {
+        return run(dir, &["rev-parse", "--short", &from]).unwrap_or(from);
+    }
+    match merge_base(dir, base, tip) {
         Some(ours) if ours == theirs || !is_ancestor(dir, &ours, &theirs) => base.to_string(),
         _ => format!("origin/{base}"),
     }
+}
+
+/// The first parent of the merge commit on `onto`'s first-parent chain that
+/// brought `sha` in, if a merge did.
+fn merged_onto(dir: &Path, onto: &str, sha: &str) -> Option<String> {
+    let range = format!("{sha}..{onto}");
+    let merges = run(
+        dir,
+        &[
+            "rev-list",
+            "--first-parent",
+            "--merges",
+            "--reverse",
+            &range,
+        ],
+    )
+    .ok()?;
+    let merge = merges.lines().find(|m| is_ancestor(dir, sha, m))?;
+    rev(dir, &format!("{merge}^1")).filter(|first| !is_ancestor(dir, sha, first))
+}
+
+/// Where `branch` started the work that ends at `sha`, by its reflog: what it
+/// was last rebased onto, else where it was created. None for a branch with
+/// no commits of its own, or no reflog.
+fn forked_at(dir: &Path, branch: &str, sha: &str) -> Option<String> {
+    let log = run(
+        dir,
+        &[
+            "reflog",
+            "show",
+            "--format=%H%x09%gs",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .ok()?;
+    // Newest first.
+    let entries: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once('\t')).collect();
+    if !entries.iter().any(|(_, what)| what.starts_with("commit")) {
+        return None;
+    }
+    let onto = entries
+        .iter()
+        .filter(|(_, what)| what.starts_with("rebase"))
+        .find_map(|(_, what)| what.split_once(" onto ").map(|(_, o)| o.trim()));
+    let from = onto.or_else(|| entries.last().map(|(h, _)| *h))?;
+    (from != sha && is_ancestor(dir, from, sha)).then(|| from.to_string())
 }
 
 /// The stable patch ID of the diff `from..to`: equal for the same change

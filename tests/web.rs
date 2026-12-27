@@ -384,9 +384,8 @@ fn the_diff_is_the_items_branch_against_its_base() {
     assert!(lines.contains(&"+retry 6 times"), "{lines:?}");
 }
 
-#[test]
-fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
-    let env = Env::initialized();
+/// An origin whose `main` is one commit (`theirs.txt`) ahead of the local one.
+fn origin_ahead(env: &Env) {
     let behind = common::git(&env.repo, &["rev-parse", "HEAD"]);
     let origin = common::p(&env.root.join("origin.git"));
     common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
@@ -394,20 +393,89 @@ fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
     commit_file(&env.repo, "theirs.txt", "someone else's work\n");
     common::git(&env.repo, &["push", "-q", "origin", "main"]);
     common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
-    // The item starts from origin/main, one commit ahead of the local main.
-    let (id, wt) = env.new_item("Diffed");
-    commit_file(&wt, "webhook.txt", "retry 6 times\n");
-    let web = start(&env);
-    let repo = path(&env)
+}
+
+/// The `/api/diff` reply for an item.
+fn diff_of(env: &Env, id: &str) -> Value {
+    let web = start(env);
+    let repo = path(env)
         .replace('/', "%2F")
         .replace(':', "%3A")
         .replace('\\', "%5C");
     let (code, d) = web.get(&format!("/api/diff?repo={repo}&id={id}"));
     assert_eq!(code, 200, "{d}");
+    d
+}
+
+#[test]
+fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    // The item starts from origin/main, one commit ahead of the local main.
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let d = diff_of(&env, &id);
     assert_eq!(d["range"], format!("origin/main...hm/{id}-diffed").as_str());
     let text = d["lines"].to_string();
     assert!(text.contains("+retry 6 times"), "{text}");
     assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+/// Lands the item on origin's `main` with `how`, leaving the local one behind,
+/// and returns its diff.
+fn landed_diff(how: &str) -> String {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    let branch = format!("hm/{id}-landed");
+    common::git(&env.repo, &["merge", "-q", "--no-edit", how, &branch]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    diff_of(&env, &id)["lines"].to_string()
+}
+
+#[test]
+fn an_item_merged_into_origin_still_shows_its_changes() {
+    let text = landed_diff("--no-ff");
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+#[test]
+fn an_item_fast_forwarded_into_origin_still_shows_its_changes() {
+    let text = landed_diff("--ff-only");
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+#[test]
+fn a_new_item_with_no_commits_shows_no_changes() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, _) = env.new_item("Empty");
+    assert_eq!(diff_of(&env, &id)["lines"], serde_json::json!([]));
+}
+
+#[test]
+fn unpushed_commits_on_the_local_base_are_not_the_items() {
+    let env = Env::initialized();
+    let origin = common::p(&env.root.join("origin.git"));
+    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    commit_file(&env.repo, "unpushed.txt", "not on origin yet\n");
+    let (id, wt) = env.new_item("Local");
+    // Start the item from the local main, as adopting such a branch would.
+    common::git(&wt, &["reset", "-q", "--hard", "main"]);
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let d = diff_of(&env, &id);
+    assert_eq!(d["range"], format!("main...hm/{id}-local").as_str());
+    let text = d["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("unpushed.txt"), "{text}");
 }
 
 /// No JS harness: pin that the timer leaves an open diff alone, since a
