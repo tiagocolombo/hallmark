@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::intake::Decision;
-use crate::plans::{After, Planned, Step};
+use crate::intake::{Checks, Decision, mixes_security};
+use crate::plans::{After, Planned, Step, named};
 
 /// Which part of its stories a decision builds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -85,8 +85,18 @@ pub fn prompt(
     steps: &[Step],
     stories: &[Planned],
     map: &str,
-    max_lines: u64,
+    c: &Checks,
 ) -> String {
+    let max_lines = c.max_lines;
+    let security = if c.security.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "- Every slice names its paths, and none mixes security_review paths ({}) with \
+             paths outside them: each gets its own slice.\n",
+            c.security.join(", ")
+        )
+    };
     let mut s = format!(
         "These decisions of your plan are too large for one review, which holds at most \
          {max_lines} changed lines. Cut each one into slices.\n\n{whose}"
@@ -121,7 +131,8 @@ pub fn prompt(
          - Each is at most {max_lines} lines with its tests. Use the fewest that are: every \
          slice costs a review.\n\
          - Put first what the rest needs, and what could prove the approach wrong.\n\
-         - Every criterion above is covered by a slice; add nothing the stories don't ask for.\n\n\
+         - Every criterion above is covered by a slice; add nothing the stories don't ask for.\n\
+         {security}\n\
          Paths are relative to the repository root, which is your working directory.\n\n\
          <repository>\n{map}\n</repository>\n"
     ));
@@ -136,7 +147,7 @@ pub fn cut(
     stories: &[Planned],
     large: &[u32],
     answer: Result<Sliced, String>,
-    max_lines: u64,
+    c: &Checks,
 ) -> (Vec<Step>, Vec<String>) {
     let mut whole = Vec::new();
     let mut out: Vec<Step> = Vec::new();
@@ -146,13 +157,17 @@ pub fn cut(
         let was = step.n;
         let next = out.len() as u32 + 1;
         let slices: &[RawSlice] = if large.contains(&was) {
-            match find(&answer, &step, stories, max_lines) {
+            match find(&answer, &step, stories, c) {
                 Ok(slices) => slices,
                 Err(why) => {
+                    // By its title: the plan's numbers aren't this run's.
+                    let titles = stories.iter().filter(|s| step.stories.contains(&s.n));
                     whole.push(format!(
-                        "D{next} stays one item of about {} lines, over \
-                         intake.max_item_lines ({max_lines}): {why}",
-                        step.estimate_lines.unwrap_or(0)
+                        "{} stays one item of about {} lines, over \
+                         intake.max_item_lines ({}): {why}",
+                        named(titles.map(|s| s.story.title.as_str())),
+                        step.estimate_lines.unwrap_or(0),
+                        c.max_lines
                     ));
                     &[]
                 }
@@ -210,7 +225,7 @@ fn find<'a>(
     answer: &'a Result<Sliced, String>,
     step: &Step,
     stories: &[Planned],
-    max_lines: u64,
+    c: &Checks,
 ) -> Result<&'a [RawSlice], String> {
     let cut = answer
         .as_ref()
@@ -219,7 +234,7 @@ fn find<'a>(
         .iter()
         .find(|c| c.decision == step.n)
         .ok_or("the Lead left it out")?;
-    valid(&cut.slices, criteria(step, stories).len(), max_lines)?;
+    valid(&cut.slices, criteria(step, stories).len(), c)?;
     Ok(&cut.slices)
 }
 
@@ -233,7 +248,7 @@ fn clean(criteria: &[String]) -> Vec<String> {
 
 /// Whether these slices do what they are for, given how many criteria the
 /// decision has.
-fn valid(slices: &[RawSlice], criteria: usize, max_lines: u64) -> Result<(), String> {
+fn valid(slices: &[RawSlice], criteria: usize, c: &Checks) -> Result<(), String> {
     if slices.len() < 2 {
         return Err("the Lead found no way to slice it".into());
     }
@@ -242,10 +257,15 @@ fn valid(slices: &[RawSlice], criteria: usize, max_lines: u64) -> Result<(), Str
         if s.title.trim().is_empty() || clean(&s.criteria).is_empty() {
             return Err(format!("slice {n} has no title or no criteria"));
         }
-        if s.estimate_lines == 0 || s.estimate_lines > max_lines {
+        if s.estimate_lines == 0 || s.estimate_lines > c.max_lines {
             return Err(format!(
                 "slice {n} is an estimated {} lines",
                 s.estimate_lines
+            ));
+        }
+        if mixes_security(c.security, &s.paths) {
+            return Err(format!(
+                "slice {n} would mix a security_review path with paths outside them"
             ));
         }
         covered.extend(s.covers.iter().filter_map(|c| usize::try_from(*c).ok()));
@@ -301,6 +321,16 @@ mod tests {
         }
     }
 
+    fn checks(security: &[String]) -> Checks<'_> {
+        Checks {
+            board: &[],
+            max_lines: 400,
+            security,
+            no_merge: false,
+            exists: &|_| false,
+        }
+    }
+
     fn answer(slices: Vec<RawSlice>) -> Result<Sliced, String> {
         Ok(Sliced {
             decisions: vec![Cut {
@@ -319,7 +349,7 @@ mod tests {
         let large = too_large(&steps, &stories, 400);
         assert_eq!(large, [2]);
         let a = answer(vec![raw(300, &[1]), raw(300, &[1, 2]), raw(300, &[2])]);
-        let (got, whole) = cut(steps, &stories, &large, a, 400);
+        let (got, whole) = cut(steps, &stories, &large, a, &checks(&[]));
         assert!(whole.is_empty(), "{whole:?}");
         let after: Vec<Vec<After>> = got.iter().map(|s| s.after.clone()).collect();
         let d = After::Decision;
@@ -349,17 +379,72 @@ mod tests {
             (answer(vec![raw(300, &[1]), raw(0, &[2])]), "0 lines"),
             (Ok(Sliced::default()), "left it out"),
             (Err("the run failed".into()), "the run failed"),
+            (
+                answer(vec![
+                    raw(300, &[1]),
+                    RawSlice {
+                        title: " ".into(),
+                        ..raw(300, &[2])
+                    },
+                ]),
+                "slice 2 has no title",
+            ),
+            (
+                answer(vec![
+                    raw(300, &[1]),
+                    RawSlice {
+                        criteria: vec![],
+                        ..raw(300, &[2])
+                    },
+                ]),
+                "slice 2 has no title or no criteria",
+            ),
         ] {
-            let (got, whole) = cut(steps.to_vec(), &stories, &[2], answer, 400);
+            let (got, whole) = cut(steps.to_vec(), &stories, &[2], answer, &checks(&[]));
             assert_eq!(got, steps);
+            assert!(whole[0].starts_with("\"S2\" stays"), "{whole:?}");
             assert!(whole[0].contains(why), "{whole:?}");
         }
+    }
+
+    #[test]
+    fn a_slice_keeps_security_review_paths_apart() {
+        let stories = [story(1), story(2)];
+        let steps = [step(1, 50, &[]), step(2, 900, &[1])];
+        let security = ["src/auth/**".to_string()];
+        let c = checks(&security);
+        let on = |covers: &[i64], paths: &[&str]| RawSlice {
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            ..raw(300, covers)
+        };
+        let apart = answer(vec![
+            on(&[1], &["src/auth/login.rs"]),
+            on(&[2], &["web/form.js"]),
+        ]);
+        let (got, whole) = cut(steps.to_vec(), &stories, &[2], apart, &c);
+        assert_eq!((got.len(), whole.len()), (3, 0), "{whole:?}");
+        let mixed = answer(vec![
+            on(&[1], &["src/auth/login.rs"]),
+            on(&[2], &["src/auth/form.rs", "web/form.js"]),
+        ]);
+        let (got, whole) = cut(steps.to_vec(), &stories, &[2], mixed, &c);
+        assert_eq!(got, steps);
+        assert!(whole[0].contains("slice 2 would mix"), "{whole:?}");
+        let said = prompt("", &[2], &steps, &stories, "", &c);
+        assert!(said.contains("src/auth/**"), "{said}");
+        let said = prompt("", &[2], &steps, &stories, "", &checks(&[]));
+        assert!(!said.contains("security_review"), "{said}");
     }
 
     #[test]
     fn what_fits_or_waits_for_an_answer_is_not_sliced() {
         let mut s = story(1);
         assert!(too_large(&[step(1, 400, &[])], std::slice::from_ref(&s), 400).is_empty());
+        let duplicate = Step {
+            decision: Decision::Duplicate,
+            ..step(1, 600, &[])
+        };
+        assert!(too_large(&[duplicate], std::slice::from_ref(&s), 400).is_empty());
         s.question = Some(crate::plans::Asked {
             qid: "Q-1".into(),
             text: "?".into(),

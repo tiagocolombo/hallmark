@@ -662,9 +662,12 @@ fn event(actor: &str, id: PlanId, body: PlanBody) -> PlanEvent {
 fn save_runs(hall: &Hall, id: PlanId, runs: &[(String, String)]) {
     let dir = dir(hall, id).join("runs");
     if std::fs::create_dir_all(&dir).is_ok() {
-        let stamp = Utc::now().format("%Y%m%dT%H%M%S");
+        // A plan can run a role twice (ADR 0068's slices): each run claims
+        // a name of its own.
         for (role, text) in runs {
-            let _ = std::fs::write(dir.join(format!("{stamp}-{role}.jsonl")), text);
+            if let Some(file) = crate::runner::claim_stream(&dir, role) {
+                let _ = std::fs::write(file, text);
+            }
         }
     }
 }
@@ -880,11 +883,21 @@ pub struct RawStep {
     pub reason: String,
 }
 
-/// Checks the Lead's plan for `count` stories (ADR 0068): Hallmark checks
-/// the plan, not the model. A decision that breaks a rule becomes one new
-/// item per story, and so does a story no decision covers. Returns the
-/// decisions, renumbered, and what was changed.
-pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<String>) {
+/// Stories by their titles, for what `changed` says: a decision's number in
+/// one run isn't its number in the plan.
+pub fn named<'a>(titles: impl Iterator<Item = &'a str>) -> String {
+    let quoted: Vec<String> = titles
+        .map(|t| format!("\"{}\"", crate::output::clip(t.trim(), 72)))
+        .collect();
+    quoted.join(" and ")
+}
+
+/// Checks the Lead's plan for the stories with these `titles`, in order
+/// (ADR 0068): Hallmark checks the plan, not the model. A decision that
+/// breaks a rule becomes one new item per story, and so does a story no
+/// decision covers. Returns the decisions, renumbered, and what was changed.
+pub fn check(raw: Vec<RawStep>, titles: &[&str], c: &Checks) -> (Vec<Step>, Vec<String>) {
+    let count = titles.len() as u32;
     let mut changed = Vec::new();
     // Why each of the Lead's decisions fails, if it does.
     let mut bad: Vec<Option<String>> = vec![None; raw.len()];
@@ -1134,8 +1147,8 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
         });
         if steps[i].after.len() < before {
             changed.push(format!(
-                "D{} no longer waits for some of what it came after: it would wait for itself",
-                i + 1
+                "{} no longer waits for some of what it came after: it would wait for itself",
+                named(steps[i].stories.iter().map(|s| titles[*s as usize - 1]))
             ));
         }
     }
@@ -1433,7 +1446,7 @@ mod tests {
         ];
         check(
             raws,
-            count,
+            &vec!["S"; count as usize],
             &Checks {
                 board: &board,
                 max_lines: 400,

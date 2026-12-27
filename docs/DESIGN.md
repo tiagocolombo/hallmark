@@ -849,7 +849,8 @@ item per story, and `changed` says why. A `new` or `follow_up` still estimated
 over the line limit is sliced (`src/slices.rs`): one more run of the Lead, on
 `schemas/slices.json`, with only those decisions in its prompt.
 `slices::cut` checks the answer (two or more, each under the limit with
-criteria of its own, every criterion covered) and puts the slices in place,
+criteria of its own, every criterion covered, none mixing a `security_review`
+path with paths outside them) and puts the slices in place,
 each `after` the one before. Hallmark picks this method from the estimate, so
 a plan in which everything fits pays nothing for it. The plan is a journal of its own,
 `plans/P-0001/events.jsonl` (`stories`, `planned`, then one `applied`

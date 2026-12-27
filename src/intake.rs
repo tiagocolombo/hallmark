@@ -577,6 +577,16 @@ pub struct ListStop {
 /// At most this many questions per plan: the PM can't ask about everything.
 pub const MAX_QUESTIONS: usize = 5;
 
+/// A list's run that gave no answer.
+struct Unanswered {
+    code: crate::error::ErrorCode,
+    why: String,
+    /// The `[budget.intake]` setting that stopped it, when one did.
+    setting: Option<&'static str>,
+    /// Claude's usage limit stopped it.
+    limit: bool,
+}
+
 /// A list of requests, planned: the stories, the checked decisions, what the
 /// checks changed, and the runs.
 pub struct ListOutcome {
@@ -642,36 +652,47 @@ fn list(
         book_to: None,
     };
     let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
+    // Why a run gave no answer, bare: what it means depends on the run.
     let mut ask = |role: &str, schema: &str, prompt: String| {
-        crate::budget::check(repo, None, role).map_err(|stop| {
-            *limited = true;
-            failed(ErrorCode::BudgetExceeded, &stop.reason)
-        })?;
+        let no = |code, why, setting, limit| Unanswered {
+            code,
+            why,
+            setting,
+            limit,
+        };
+        crate::budget::check(repo, None, role)
+            .map_err(|stop| no(ErrorCode::BudgetExceeded, stop.reason, None, false))?;
         match run(repo, &on, role, role, schema, &model, prompt, &mut out) {
             Ran::Answered(v) => Ok(v),
-            Ran::Limited(why, _) => {
-                *limited = true;
-                let (then, next) = match ask_person {
-                    true => (
-                        "run `hall plan` again after the reset",
-                        vec![AGAIN, "hall inbox"],
-                    ),
-                    false => (
-                        "your answers stay; run `hall plan again` for it after the reset",
-                        vec!["hall inbox"],
-                    ),
-                };
-                Err(failed(ErrorCode::RunFailed, &format!("{why}; {then}")).next(next))
-            }
-            Ran::Failed(why, Some(setting)) => {
-                let mut next = vec![format!("hall budget --set {setting}")];
-                if ask_person {
-                    next.push(AGAIN.into());
-                }
-                Err(failed(ErrorCode::RunFailed, &why).next(next))
-            }
-            Ran::Failed(why, None) | Ran::Skipped(why) => Err(failed(ErrorCode::RunFailed, &why)),
+            Ran::Limited(why, _) => Err(no(ErrorCode::RunFailed, why, None, true)),
+            Ran::Failed(why, setting) => Err(no(ErrorCode::RunFailed, why, setting, false)),
+            Ran::Skipped(why) => Err(no(ErrorCode::RunFailed, why, None, false)),
         }
+    };
+    // The list has no plan without this run.
+    let mut stop = |u: Unanswered| {
+        *limited |= u.limit || u.code == ErrorCode::BudgetExceeded;
+        if u.limit {
+            let (then, next) = match ask_person {
+                true => (
+                    "run `hall plan` again after the reset",
+                    vec![AGAIN, "hall inbox"],
+                ),
+                false => (
+                    "your answers stay; run `hall plan again` for it after the reset",
+                    vec!["hall inbox"],
+                ),
+            };
+            return failed(u.code, &format!("{}; {then}", u.why)).next(next);
+        }
+        let Some(setting) = u.setting else {
+            return failed(u.code, &u.why);
+        };
+        let mut next = vec![format!("hall budget --set {setting}")];
+        if ask_person {
+            next.push(AGAIN.into());
+        }
+        failed(u.code, &u.why).next(next)
     };
 
     #[derive(Deserialize)]
@@ -686,7 +707,8 @@ fn list(
         "pm",
         "schemas/stories.json",
         pm_list_prompt(&repo.name, requests, &board_text, ask_person),
-    )?;
+    )
+    .map_err(&mut stop)?;
     let got: Stories = serde_json::from_value(v).map_err(|e| {
         failed(
             ErrorCode::RunFailed,
@@ -746,11 +768,11 @@ fn list(
         no_merge: false,
         exists: &known,
     };
-    let count = stories.len() as u32;
+    let titles: Vec<&str> = stories.iter().map(|s| s.story.title.as_str()).collect();
     // Nothing to plan until the answers are in: no Lead.
     if held.len() == stories.len() {
         let raw = crate::plans::set_aside(Vec::new(), &held);
-        let (decisions, mut changed) = crate::plans::check(raw, count, &checks);
+        let (decisions, mut changed) = crate::plans::check(raw, &titles, &checks);
         changed.extend(dropped);
         return Ok(ListOutcome {
             stories,
@@ -767,7 +789,7 @@ fn list(
     {
         prompt.push_str(&format!("\n{x}"));
     }
-    let v = ask("intake", "schemas/decisions.json", prompt)?;
+    let v = ask("intake", "schemas/decisions.json", prompt).map_err(&mut stop)?;
     let got: Decisions = serde_json::from_value(v).map_err(|e| {
         failed(
             ErrorCode::RunFailed,
@@ -775,25 +797,31 @@ fn list(
         )
     })?;
     let raw = crate::plans::set_aside(got.decisions, &held);
-    let (mut decisions, mut changed) = crate::plans::check(raw, count, &checks);
+    let (mut decisions, mut changed) = crate::plans::check(raw, &titles, &checks);
     let large = crate::slices::too_large(&decisions, &stories, max_lines);
     if !large.is_empty() {
-        let prompt = crate::slices::prompt(
+        let mut prompt = crate::slices::prompt(
             &whose(&repo.name),
             &large,
             &decisions,
             &stories,
             &map,
-            max_lines,
+            &checks,
         );
+        if let Some(x) = crate::extensions::slicing(&repo.config.extensions) {
+            prompt.push_str(&format!("\n{x}"));
+        }
         // The plan stands without it: a run that fails leaves them whole.
         let answer = ask("intake", "schemas/slices.json", prompt)
-            .map_err(|e| e.message)
+            .map_err(|u| match u.setting {
+                Some(s) => format!("{}; `hall budget --set {s}` raises the cap", u.why),
+                None => u.why,
+            })
             .and_then(|v| {
                 serde_json::from_value(v).map_err(|e| format!("the slices were unreadable ({e})"))
             });
         let whole;
-        (decisions, whole) = crate::slices::cut(decisions, &stories, &large, answer, max_lines);
+        (decisions, whole) = crate::slices::cut(decisions, &stories, &large, answer, &checks);
         changed.extend(whole);
     }
     changed.extend(dropped);
@@ -1880,6 +1908,23 @@ mod tests {
         // Claude Code's --json-schema validator rejects a draft 2020-12
         // `$schema` key ("no schema with key or ref"), and the run fails.
         assert!(v.get("$schema").is_none());
+        let v: serde_json::Value =
+            serde_json::from_str(crate::plugin::file("schemas/slices.json")).unwrap();
+        assert!(v.get("$schema").is_none());
+        assert_eq!(v["required"], serde_json::json!(["decisions"]));
+        let cut = &v["properties"]["decisions"]["items"];
+        assert_eq!(cut["required"], serde_json::json!(["decision", "slices"]));
+        assert_eq!(
+            cut["properties"]["slices"]["items"]["required"],
+            serde_json::json!([
+                "title",
+                "criteria",
+                "covers",
+                "paths",
+                "estimate_lines",
+                "approach"
+            ])
+        );
         // A list's schemas: the fake runner reads none, so a renamed field
         // would only show in a real run.
         for (file, list, required) in [

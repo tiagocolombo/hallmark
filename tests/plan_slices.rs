@@ -64,6 +64,10 @@ fn a_story_over_the_limit_becomes_ordered_items_under_it() {
     assert_eq!(json!(after), json!([[], ["D1"], ["D2"]]));
     assert_eq!(p["decisions"][1]["slice"]["of"], 2);
 
+    // Each run keeps its transcript, though the Lead ran twice.
+    let runs = env.repo.join(".git/hallmark/plans/P-0001/runs");
+    assert_eq!(std::fs::read_dir(runs).unwrap().count(), 3);
+
     // Only what is too large is in the prompt, with its criteria numbered.
     let calls = env.fake_calls();
     assert_eq!(calls.len(), 3);
@@ -95,6 +99,26 @@ fn a_story_over_the_limit_becomes_ordered_items_under_it() {
 }
 
 #[test]
+fn a_planner_extension_reaches_the_slicing_run() {
+    let env = Env::initialized();
+    let r = env.hall(
+        &env.repo,
+        &["extensions", "enable", "mattpocock", "--role", "planner"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let mut steps = planned(700);
+    steps.push(sliced(&[
+        slice("Export CSV", &[1], 380),
+        slice("Export PDF", &[2], 320),
+    ]));
+    plan(&env, &steps);
+    let prompt = env.fake_calls()[2]["prompt"].as_str().unwrap().to_string();
+    assert!(prompt.contains("name=\"to-tickets\""), "{prompt}");
+    assert!(prompt.contains("Use its vertical slices"), "{prompt}");
+    assert!(!prompt.contains("means one item"), "{prompt}");
+}
+
+#[test]
 fn a_story_that_fits_costs_no_slicing_run() {
     let env = Env::initialized();
     plan(&env, &planned(400));
@@ -110,6 +134,18 @@ fn a_story_that_cannot_be_sliced_stays_whole_and_says_why() {
             "no slice covers its criterion 2",
         ),
         (json!({"role": "intake", "fail": "error"}), "run failed"),
+        (
+            json!({"role": "intake", "fail": "timeout"}),
+            "hall budget --set intake.timeout=",
+        ),
+        (
+            json!({"role": "intake", "fail": "budget"}),
+            "hall budget --set intake.max_usd=",
+        ),
+        (
+            json!({"role": "intake", "fail": "rate_limit"}),
+            "run failed",
+        ),
     ] {
         let env = Env::initialized();
         let mut steps = planned(700);
@@ -118,7 +154,76 @@ fn a_story_that_cannot_be_sliced_stays_whole_and_says_why() {
         let p = &r.json["plan"];
         assert_eq!(p["decisions"].as_array().unwrap().len(), 2, "{}", r.stdout);
         let changed = p["changed"][0].as_str().unwrap();
-        assert!(changed.starts_with("D1 stays one item"), "{changed}");
+        assert!(
+            changed.starts_with("\"Export orders\" stays one item"),
+            "{changed}"
+        );
         assert!(changed.contains(why), "{changed}");
+        // The plan was made: nothing tells the person to make it again.
+        for wrong in ["no plan was made", "run `hall plan"] {
+            assert!(!r.stdout.contains(wrong), "{}", r.stdout);
+        }
     }
+}
+
+#[test]
+fn a_refused_merge_keeps_its_estimate_and_is_sliced() {
+    let env = Env::initialized();
+    let mut steps = planned(700);
+    let merge = &mut steps[1]["structured"]["decisions"][0];
+    merge["decision"] = json!("merge");
+    merge["target"] = json!("H-0042");
+    steps.push(sliced(&[
+        slice("Export CSV", &[1], 380),
+        slice("Export PDF", &[2], 320),
+    ]));
+    let r = plan(&env, &steps);
+    let p = &r.json["plan"];
+    assert!(p["changed"][0].as_str().unwrap().contains("H-0042"));
+    assert_eq!(p["decisions"][1]["slice"]["of"], 2, "{}", r.stdout);
+}
+
+#[test]
+fn an_answered_story_over_the_limit_is_sliced_when_planned_again() {
+    let env = Env::initialized();
+    let mut steps = planned(700);
+    let held = &mut steps[0]["structured"]["stories"][0];
+    held["question"] = json!("Which formats?");
+    held["options"] = json!(["CSV", "Both"]);
+    held["default"] = json!("Both");
+    // Not sliced while it waits.
+    let r = plan(&env, &steps);
+    assert_eq!(env.fake_calls().len(), 2, "{}", r.stdout);
+    let r = env.hall(&env.repo, &["answer", "Q-1", "Both"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    let mut again = planned(900);
+    let stories = again[0]["structured"]["stories"].as_array_mut().unwrap();
+    stories.truncate(1);
+    let decisions = again[1]["structured"]["decisions"].as_array_mut().unwrap();
+    decisions.truncate(1);
+    again.push(sliced(&[
+        slice("Export CSV", &[1], 380),
+        slice("Export PDF", &[2], 320),
+    ]));
+    let script = env.script(json!(again));
+    let r = env.hall_fake(&env.repo, &script, &["plan", "again", "P-1"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let got: Vec<Value> = r.json["plan"]["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| json!([d["n"], d["slice"]["title"], d["after"]]))
+        .collect();
+    // The email, kept from before, waits for both slices.
+    assert_eq!(
+        json!(got),
+        json!([
+            [2, null, ["D3", "D4"]],
+            [3, "Export CSV", []],
+            [4, "Export PDF", ["D3"]],
+        ]),
+        "{}",
+        r.stdout
+    );
 }
