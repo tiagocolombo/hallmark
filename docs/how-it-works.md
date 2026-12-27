@@ -327,31 +327,6 @@ nothing goes stale while it waits.
 `hall status` and the Kanban view in `hall web` show the backlog. The daemon
 never starts an item from it.
 
-## The backlog
-
-Work you want but won't start now goes to the backlog: `hall new "<request>"
---backlog`. The item is planned like any other and keeps its criteria,
-priority, estimate and what it waits for, but it has no branch yet, so
-nothing goes stale while it waits.
-
-- `hall start H-0042` starts one, and `hall next --start` the next one that
-  can start: `now` before `next` before `later`, then the oldest.
-  `hall plan prioritize H-0042 now` moves it, and no plan moves it back.
-- Hallmark decides by itself whether the new branch stacks. If the item waits
-  for another whose PR is still open, it starts on that PR's branch, and its
-  own PR targets it. If that work merged meanwhile, or there was none, it
-  starts from the latest base. The reply says which, and why. This is a rule
-  in code: it uses no model.
-- When one thing it waits for has merged and another's PR is still open, it
-  stacks only on a branch that already has the merged work. A stacked PR merged
-  into the branch below it counts once that one has merged too.
-- An item that waits for one not finished can't start.
-- At most three items are in progress at once (`[plan] wip`), so work gets
-  finished before more is opened. `--force` passes the limit once.
-
-`hall status` and the Kanban view in `hall web` show the backlog. The daemon
-never starts an item from it.
-
 ## Parallel parts
 
 When a request splits into independent parts, the Front Desk makes a parent
