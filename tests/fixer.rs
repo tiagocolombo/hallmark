@@ -248,6 +248,13 @@ fn the_fixer_commits_and_records_the_fix_itself() {
         assert!(tools.contains(&t), "{t} in {tools:?}");
     }
     assert!(!tools.iter().any(|t| t.contains("push")));
+    // The checks run the whole suite; the fixer runs the related tests
+    // (ADR 0095).
+    let prompt = c["prompt"].as_str().unwrap();
+    let end = &prompt[prompt.find("## When you are done").unwrap()..];
+    assert!(end.contains("Hallmark runs every one in full"), "{end}");
+    assert!(end.contains("narrowed by adding arguments"), "{end}");
+    assert!(end.contains("run the quick gates"), "{end}");
     // Confined: edits only in the worktree (acceptEdits, no bare rule), its
     // commands sandboxed with the repo's additions.
     crate::common::assert_confined(c);

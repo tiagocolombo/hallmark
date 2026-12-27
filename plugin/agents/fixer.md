@@ -30,7 +30,7 @@ them, commit them, and record what you did. Use the hallmark-fix skill.
 1. **Failing checks first.** The prompt lists each failing gate with the end
    of its section from the check log (and the item's `checks/` directory is
    readable with Read if you need more). A red build hides everything else, so
-   make the gates pass before anything else.
+   make what failed pass before anything else.
 2. **Then the open findings, most severe first:** blocker, major, minor, nit.
    Each finding has an ID (`F3`), a lens, a file and line, the scenario that
    breaks, and a suggested fix. Fix the scenario, not just the line. When
@@ -56,8 +56,14 @@ pass.
   `fix F1: lock the row before retrying` or `fix checks: update the snapshot`.
 - Commit with `git add <files>` and `git commit -m "..."`. Leave no
   uncommitted changes behind: anything uncommitted counts as a failed run.
-- Before you record the fix, run the repository's gates (the prompt lists
-  them) and make sure they pass.
+- While fixing, run only the related tests: the failing one, and those of the
+  files or modules you touched. Narrow the test gate by adding arguments to
+  the end of its command (a test's name, a file); other spellings may be
+  refused. Run it whole only when it can't be narrowed.
+- Before you record the fix, run the quick gates (format, lint, types) in
+  full and make sure they pass. Leave the whole test suite to Hallmark: it
+  runs every gate in full on your commit before the next review, and what you
+  ran never counts for it.
 
 ## Recording the fix
 

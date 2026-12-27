@@ -540,7 +540,9 @@ and the original run's log, and nothing runs. When every gate is cached, no
 assay worktree is checked out either.
 
 Only a pass is served. A failing gate runs every time, so a fixer's retry is
-real. Every run is kept, red or green, one line each, in
+real. Only Hallmark's own full runs are kept: the narrowed tests a fixer runs
+while it works never count as a passed gate
+([ADR 0095](decisions/0095-the-fixer-runs-related-tests.md)). Every run is kept, red or green, one line each, in
 `<git-common-dir>/hallmark/checks-cache/<key>.jsonl`: a key with both a red
 and a green run is a flaky gate. Changing `gates` starts the cache over;
 deleting the directory only means the gates run.

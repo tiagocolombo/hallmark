@@ -26,7 +26,8 @@ only the next review settles findings.
 2. **Fix the failing checks first.** Your prompt holds the end of each failing
    gate's section from its check log, and the item's `checks/` directory is
    readable with Read if you need more of the log. Reproduce the failure by
-   running the gate if you can, fix it, and run the gate again.
+   running the gate if you can, narrowed to what failed (see step 4), fix it,
+   and run that again until it passes.
 
 3. **Fix the findings, most severe first** (blocker, major, minor, nit). A
    finding marked pre-existing (`pre_existing: true`; the prompt lists them
@@ -39,8 +40,16 @@ only the next review settles findings.
      pass;
    - commit it, naming the IDs: `git commit -m "fix F2: check the tenant before reading"`.
 
-4. **Run the gates** listed in your prompt (or in `.hallmark.toml`) and make
-   sure they pass. Leave nothing uncommitted.
+4. **Run the related tests, not the whole suite.** The gates are listed in
+   your prompt (or in `.hallmark.toml`).
+   - Tests: the failing one and those of the files or modules you touched.
+     Narrow the test gate by adding arguments to the end of its command (a
+     test's name, a file). Run it whole only when it can't be narrowed.
+   - Quick gates (format, lint, types): in full, once, before you record the
+     fix.
+
+   Hallmark then runs every gate in full on your commit, before the next
+   review. Your own runs never count for it. Leave nothing uncommitted.
 
 5. **Record the fix.**
 

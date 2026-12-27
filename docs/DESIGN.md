@@ -633,6 +633,8 @@ non-`claude` fixer engine are not confined.
 
 - runs in the item's worktree;
 - commits, and records which findings each commit fixes;
+- runs the tests related to its fix and the quick gates; the checks after it
+  run every gate in full, once per round (ADR 0095);
 - can dispute a finding with a reason;
 - can never approve.
 

@@ -807,7 +807,13 @@ fn prompt_end(
         s.push_str("2. This repo has no configured gates; run its tests if you can.\n");
     } else {
         s.push_str(&format!(
-            "2. Run the gates and make them pass: {}.\n",
+            "2. The gates: {}. Hallmark runs every one in full on your commit, so don't run a \
+             whole test suite yourself. While fixing, run the failing test and the tests of \
+             what you touched: a test gate narrowed by adding arguments to the end of its \
+             command (a test's name, a file). Run it whole only when it can't be narrowed. A \
+             gate that failed: rerun it, narrowed to what failed when you can, until that \
+             passes. Before you record the fix, run the quick gates (format, lint, types) \
+             in full.\n",
             gates.join(", ")
         ));
     }
