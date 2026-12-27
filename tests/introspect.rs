@@ -2,11 +2,9 @@
 //! entry explained (`hall inbox <n>`), `hall watch`, and the hooks telling
 //! Claude what waits for the human.
 
-mod common;
-
 use std::path::Path;
 
-use common::{Env, commit_file, fixture, p};
+use crate::common::{Env, commit_file, fixture, p};
 use serde_json::{Value, json};
 
 fn ready(env: &Env, title: &str) -> String {
@@ -215,7 +213,7 @@ fn hook_input(name: &str, cwd: &Path, session: &str) -> Value {
     v
 }
 
-fn context(r: &common::Reply) -> String {
+fn context(r: &crate::common::Reply) -> String {
     r.json["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap_or("")
@@ -386,7 +384,7 @@ fn run_file(
 ) -> std::path::PathBuf {
     // The fixture's run began here; a resume command cds only into a
     // directory that exists.
-    common::make_spike_dir(env);
+    crate::common::make_spike_dir(env);
     let stream = fixture("claude/stream.jsonl");
     let mut text: String = stream
         .lines()

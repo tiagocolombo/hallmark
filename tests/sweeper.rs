@@ -6,13 +6,10 @@
 // The no-PR cases need only git and a local bare remote, so they run on every
 // OS; the cases with a fake `gh` are unix-only.
 
-mod c_support;
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use c_support::*;
-use common::{Env, commit_file, git, p};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, git, p};
 use hallmark::event::Body;
 use serde_json::Value;
 #[cfg(unix)]
@@ -83,7 +80,7 @@ fn shipped_no_pr(env: &Env) -> (String, PathBuf, PathBuf) {
     let (id, wt, _sha) = hallmarked_item(env, "Retry webhooks");
     let gh = env.root.join("no-gh");
     pass(env, &gh, "shipper");
-    assert_eq!(c_support::state(env, &id), "closed");
+    assert_eq!(crate::c_support::state(env, &id), "closed");
     (id, wt, gh)
 }
 
@@ -94,7 +91,7 @@ fn shipped(env: &Env, prints: &str, state: &str) -> (String, PathBuf, PathBuf) {
     let (id, wt, sha) = hallmarked_item(env, "Retry webhooks");
     let gh = fake_gh(env, "OPEN", &sha);
     pass(env, &gh, "shipper");
-    assert_eq!(c_support::state(env, &id), "closed");
+    assert_eq!(crate::c_support::state(env, &id), "closed");
     pr(&gh, state, &sha);
     (id, wt, gh)
 }

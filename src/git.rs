@@ -52,17 +52,37 @@ pub fn ok(dir: &Path, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-/// The worktree root containing `dir`.
-pub fn toplevel(dir: &Path) -> Result<PathBuf> {
-    run(dir, &["rev-parse", "--show-toplevel"]).map(|s| crate::paths::normalize(Path::new(&s)))
+/// Where `dir` is: the root of its worktree, the git directory every
+/// worktree shares, and the main worktree's root. One process, because every
+/// `hall` command and hook starts with it.
+pub struct Place {
+    pub toplevel: PathBuf,
+    pub common_dir: PathBuf,
+    pub main_root: PathBuf,
 }
 
-/// The repository's shared git directory, the same from every worktree.
-pub fn common_dir(dir: &Path) -> Result<PathBuf> {
-    let s = run(dir, &["rev-parse", "--git-common-dir"])?;
-    let p = PathBuf::from(&s);
-    let p = if p.is_absolute() { p } else { dir.join(p) };
-    Ok(crate::paths::normalize(&p))
+pub fn place(dir: &Path) -> Result<Place> {
+    let s = run(dir, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+    let (top, common) = s.split_once('\n').ok_or_else(|| {
+        HallError::new(
+            ErrorCode::CommandFailed,
+            format!("git rev-parse gave no git directory: {s}"),
+        )
+    })?;
+    // Relative to `dir`, or absolute.
+    let common = dir.join(common.trim_end());
+    let common_dir = crate::paths::normalize(&common);
+    // As git finds it (`git worktree list`'s first line): the shared
+    // directory without its `/.git`, before a link is followed.
+    let main_root = match common.parent() {
+        Some(root) if common.ends_with(".git") => crate::paths::normalize(root),
+        _ => common_dir.clone(),
+    };
+    Ok(Place {
+        toplevel: crate::paths::normalize(Path::new(top.trim_end())),
+        common_dir,
+        main_root,
+    })
 }
 
 pub fn head(dir: &Path) -> Result<String> {

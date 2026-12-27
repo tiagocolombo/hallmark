@@ -2,12 +2,10 @@
 //! back as steps. The runs are written here by hand, as the runner writes
 //! them: stream-json lines, then one `hall_run_end` line once it exits.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{Env, fixture, p};
+use crate::common::{Env, fixture, p};
 use hallmark::trace::RunEnd;
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
@@ -21,7 +19,7 @@ fn runs_dir(env: &Env, id: &str) -> PathBuf {
 fn write_run(env: &Env, id: &str, name: &str, body: &str) -> PathBuf {
     // The fixture's run began here; a resume command cds only into a
     // directory that exists.
-    common::make_spike_dir(env);
+    crate::common::make_spike_dir(env);
     let dir = runs_dir(env, id);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);

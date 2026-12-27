@@ -3,12 +3,10 @@
 //! spends model usage: the fake runner is set everywhere, and no worker
 //! here has model work to do.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{Env, Reply, commit_file, git, p};
+use crate::common::{Env, Reply, commit_file, git, p};
 use insta::assert_json_snapshot;
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -768,6 +766,7 @@ fn a_running_daemon_survives_an_unreadable_state_file() {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
         return;
     }
+    // Three checks a second apart: a missing file would stop it by then.
     hallmark::daemon::nap(Duration::from_secs(3));
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     let restored = Timestamp::now();

@@ -1,13 +1,11 @@
 //! `hall config` and `hall setup --interactive`'s terminal check
 //! (docs/decisions/0033).
 
-mod common;
-
-use common::Env;
+use crate::common::Env;
 use insta::assert_json_snapshot;
 use serde_json::Value;
 
-fn entry(r: &common::Reply) -> &Value {
+fn entry(r: &crate::common::Reply) -> &Value {
     &r.json["entries"][0]
 }
 
@@ -263,7 +261,7 @@ fn headless_runs_cant_change_settings() {
         .args(["config", "set", "capture.mode", "off"])
         .output()
         .unwrap();
-    let r = common::reply(out);
+    let r = crate::common::reply(out);
     assert_eq!(r.code, 5, "{}", r.stdout);
     assert_eq!(r.json["error"]["code"], "GATE_DENIED");
     // Reading is fine.
@@ -273,7 +271,10 @@ fn headless_runs_cant_change_settings() {
         .args(["config", "get", "capture.mode"])
         .output()
         .unwrap();
-    assert_eq!(common::reply(out).json["entries"][0]["value"], "gate");
+    assert_eq!(
+        crate::common::reply(out).json["entries"][0]["value"],
+        "gate"
+    );
 }
 
 #[test]
@@ -386,7 +387,7 @@ fn tools_in_the_user_config_reach_doctor_and_env_overrides() {
         if let Some(v) = gh_env {
             c.env("HALL_GH", v);
         }
-        common::reply(c.arg("doctor").output().unwrap()).stdout
+        crate::common::reply(c.arg("doctor").output().unwrap()).stdout
     };
     // No variable: the file's path is used.
     let out = doctor(None);

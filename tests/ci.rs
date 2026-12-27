@@ -3,15 +3,10 @@
 //! these run on Unix only; `src/ci.rs` and `src/gh.rs` unit-test the logic
 //! everywhere.
 
-#![cfg(unix)]
-
-mod c_support;
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use c_support::*;
-use common::{Env, git, p};
+use crate::c_support::*;
+use crate::common::{Env, git, p};
 use hallmark::event::Body;
 use serde_json::{Value, json};
 

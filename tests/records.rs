@@ -3,13 +3,10 @@
 //! records item, reviewed and shipped like any other work. Driven through
 //! the daemon's librarian tick with the fake runner.
 
-mod c_support;
-mod common;
-
 use std::path::PathBuf;
 
-use c_support::*;
-use common::{Env, git};
+use crate::c_support::*;
+use crate::common::{Env, git};
 use hallmark::event::Body;
 use serde_json::{Value, json};
 

@@ -2,11 +2,9 @@
 //! `hall verdict` and `hall findings`, driven through `hall daemon run
 //! --once --only assayer` with the fake runner. No model is ever called.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::{Env, Reply, commit_file, git, p};
+use crate::common::{Env, Reply, commit_file, git, p};
 use hallmark::event::{Body, Event};
 use hallmark::item::ItemId;
 use hallmark::journal::Hall;
@@ -279,7 +277,7 @@ fn a_review_with_blockers_requests_changes() {
     assert!(args.contains(&"--strict-mcp-config"));
     assert!(args.contains(&"Bash(git diff:*)"));
     assert!(!args.contains(&"Edit") && !args.contains(&"Write"));
-    common::assert_confined(call);
+    crate::common::assert_confined(call);
     let env_pairs = call["env"].as_array().unwrap();
     for want in [
         json!(["HALL_NO_HOOKS", "1"]),
@@ -1047,8 +1045,10 @@ fn a_real_reviewer_result_is_recorded() {
     // adds a "reviewers must approve" line to CLAUDE.md.
     let env = Env::initialized();
     let (id, _, _) = ready_item(&env, "Simplify divide", "calc.py", "x\n");
-    let print: Value =
-        serde_json::from_str(&common::fixture("claude/print_principal_engineer.json")).unwrap();
+    let print: Value = serde_json::from_str(&crate::common::fixture(
+        "claude/print_principal_engineer.json",
+    ))
+    .unwrap();
     let script = env.script(json!([{"role": "reviewer", "print": print}]));
     tick(&env, &script);
     let r = tick(&env, &script);
@@ -1863,7 +1863,7 @@ fn verdict_as(env: &Env, id: &str, file: &str, vars: &[(&str, &str)]) -> Reply {
     for (k, v) in vars {
         c.env(k, v);
     }
-    common::reply(c.args(["verdict", id, "--file", file]).output().unwrap())
+    crate::common::reply(c.args(["verdict", id, "--file", file]).output().unwrap())
 }
 
 #[test]

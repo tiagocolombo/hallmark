@@ -21,8 +21,27 @@ pub struct Reply {
     pub stdout: String,
 }
 
+/// `hall`'s own code run in this process is yours, not a fixer's or an
+/// agent's, and asks about a daemon under a private `HALL_HOME`, never the
+/// real one.
+fn as_you() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let home = std::env::temp_dir().join(format!("hall-tests-{}", std::process::id()));
+        // SAFETY: set once, by the first `Env`; every test that reads them
+        // makes its `Env` first, and so waits here.
+        unsafe {
+            std::env::set_var("HALL_HOME", home);
+            for k in ["HALL_HEADLESS", "HALL_ACTOR", "CLAUDECODE"] {
+                std::env::remove_var(k);
+            }
+        }
+    });
+}
+
 impl Env {
     pub fn new() -> Env {
+        as_you();
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         let repo = root.join("app");
@@ -41,13 +60,37 @@ impl Env {
         }
     }
 
-    /// A repo that has run `hall init`, with its init files committed.
+    /// A repo that has run `hall init`, with its init files committed: a copy
+    /// of one made once per test program, which starts no process.
     pub fn initialized() -> Env {
-        let env = Env::new();
-        let r = env.hall(&env.repo, &["init"]);
-        assert_eq!(r.code, 0, "{}", r.stdout);
-        git(&env.repo, &["add", "."]);
-        git(&env.repo, &["commit", "-q", "-m", "Adopt Hallmark"]);
+        static MADE: std::sync::OnceLock<Env> = std::sync::OnceLock::new();
+        let made = MADE.get_or_init(|| {
+            let env = Env::new();
+            let r = env.hall(&env.repo, &["init"]);
+            assert_eq!(r.code, 0, "{}", r.stdout);
+            git(&env.repo, &["add", "."]);
+            git(&env.repo, &["commit", "-q", "-m", "Adopt Hallmark"]);
+            // Git's sample hooks: a dozen files no test reads.
+            let hooks = env.repo.join(".git/hooks");
+            let _ = std::fs::remove_dir_all(&hooks);
+            std::fs::create_dir(&hooks).unwrap();
+            env
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        copy_dir(&made.root, &root);
+        let env = Env {
+            repo: root.join("app"),
+            home: root.join("home"),
+            root,
+            _dir: dir,
+        };
+        // The registry is the only file that names the directory.
+        let registry = env.home.join("repos.json");
+        let text = std::fs::read_to_string(&registry).unwrap();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["repos"][0]["path"] = p(&env.repo).into();
+        std::fs::write(&registry, serde_json::to_string_pretty(&v).unwrap()).unwrap();
         env
     }
 
@@ -86,9 +129,7 @@ impl Env {
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_SESSION_ID")
             .env_remove("CLAUDE_CODE_SESSION_ID");
-        for (k, v) in git_identity() {
-            c.env(k, v);
-        }
+        c.envs(git_env());
         c
     }
 
@@ -203,8 +244,33 @@ pub fn reply(out: std::process::Output) -> Reply {
     }
 }
 
-fn git_identity() -> [(&'static str, &'static str); 4] {
+/// Copies what is in `from` into `to`, which exists.
+fn copy_dir(from: &Path, to: &Path) {
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            std::fs::create_dir(&dest).unwrap();
+            copy_dir(&e.path(), &dest);
+        } else {
+            std::fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
+
+/// Who commits, and no housekeeping: a repository that lives for a second
+/// needs no garbage collection and no flush to the disk.
+fn git_env() -> [(&'static str, &'static str); 13] {
     [
+        ("GIT_CONFIG_COUNT", "4"),
+        ("GIT_CONFIG_KEY_0", "gc.auto"),
+        ("GIT_CONFIG_VALUE_0", "0"),
+        ("GIT_CONFIG_KEY_1", "maintenance.auto"),
+        ("GIT_CONFIG_VALUE_1", "false"),
+        ("GIT_CONFIG_KEY_2", "receive.autogc"),
+        ("GIT_CONFIG_VALUE_2", "false"),
+        ("GIT_CONFIG_KEY_3", "core.fsync"),
+        ("GIT_CONFIG_VALUE_3", "none"),
         ("GIT_AUTHOR_NAME", "Hallmark Test"),
         ("GIT_AUTHOR_EMAIL", "test@hallmark.invalid"),
         ("GIT_COMMITTER_NAME", "Hallmark Test"),
@@ -216,7 +282,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     let out = Std::new("git")
         .current_dir(dir)
         .args(args)
-        .envs(git_identity())
+        .envs(git_env())
         .output()
         .unwrap();
     assert!(

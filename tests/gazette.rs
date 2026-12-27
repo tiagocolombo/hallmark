@@ -2,11 +2,9 @@
 //! finished item, `hall gazette` reads or reprints it, and `hall attach`
 //! adds plates. Driven through the CLI with the fake runner.
 
-mod common;
-
 use std::path::PathBuf;
 
-use common::Env;
+use crate::common::Env;
 use serde_json::{Value, json};
 
 /// Appends a journal event to an item.

@@ -1,8 +1,6 @@
 //! `hall project`: the project registry (ADR 0080).
 
-mod common;
-
-use common::{Env, git, p};
+use crate::common::{Env, git, p};
 use serde_json::{Value, json};
 
 /// An Env whose projects root is inside its temp dir.
@@ -151,7 +149,7 @@ fn new_commits_with_a_fallback_identity_when_git_has_none() {
         .env_remove("EMAIL")
         .output()
         .unwrap();
-    let r = common::reply(out);
+    let r = crate::common::reply(out);
     assert_eq!(r.code, 0, "{}", r.stdout);
     let dir = env.root.join("projects").join("fresh");
     assert_eq!(
@@ -365,7 +363,7 @@ fn new_run_again_finishes_after_a_failed_commit() {
         .env("GIT_CONFIG_VALUE_1", "hall-no-such-gpg")
         .output()
         .unwrap();
-    assert_ne!(common::reply(out).code, 0);
+    assert_ne!(crate::common::reply(out).code, 0);
     assert!(
         !env.home.join("repos.json").exists() || entry(&env, "late") == Value::Null,
         "nothing half-made is registered"

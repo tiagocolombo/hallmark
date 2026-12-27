@@ -2,14 +2,10 @@
 //! limit on work in progress, priorities, and where a started item begins.
 
 #[cfg(unix)]
-mod c_support;
-mod common;
-
-#[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
 
-use common::{Env, Reply, commit_file, git, p};
+use crate::common::{Env, Reply, commit_file, git, p};
 use serde_json::{Value, json};
 
 fn add(env: &Env, title: &str, extra: &[&str]) -> String {
@@ -32,24 +28,6 @@ fn refused(env: &Env, args: &[&str], code: &str) -> Reply {
     assert_eq!(r.json["error"]["code"], code, "{args:?}: {}", r.stdout);
     assert!(!r.json["error"]["next"].as_array().unwrap().is_empty());
     r
-}
-
-/// The replies read in-process are yours: a fixer's or an agent's run sets
-/// these, and `deny_fixer` would refuse `start`.
-fn as_you() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: set once, before any in-process command reads them; the
-        // other tests run `hall` with their own environment.
-        unsafe {
-            // The inbox count asks about the daemon under `HALL_HOME`.
-            let home = std::env::temp_dir().join(format!("hall-backlog-{}", std::process::id()));
-            std::env::set_var("HALL_HOME", home);
-            for k in ["HALL_HEADLESS", "HALL_ACTOR", "CLAUDECODE"] {
-                std::env::remove_var(k);
-            }
-        }
-    });
 }
 
 /// The reply as a terminal shows it.
@@ -304,7 +282,6 @@ fn an_item_waits_for_the_ones_before_it() {
 
 #[test]
 fn next_start_takes_the_first_that_can_start_by_priority() {
-    as_you();
     let env = Env::initialized();
     wip(&env, 10);
     let a = add(&env, "A", &[]);
@@ -366,7 +343,6 @@ fn your_priority_is_recorded_once() {
 
 #[test]
 fn the_text_replies_read_well() {
-    as_you();
     let env = Env::initialized();
     let a = add(&env, "First", &[]);
     let b = add(&env, "Second", &["--after", &a]);
@@ -536,7 +512,6 @@ fn a_start_that_fails_can_be_run_again() {
 
 #[test]
 fn the_start_reply_says_what_to_build() {
-    as_you();
     let env = Env::initialized();
     let made = scripted(&env, "new", "");
     let id = made["id"].as_str().unwrap();

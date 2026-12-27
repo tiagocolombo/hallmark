@@ -1,14 +1,12 @@
 //! `hall ps`, `hall kill`, `hall -l` and `hall web -d|-l|--kill` (ADR 0074):
 //! the halls that keep running register themselves, are listed, and stop.
 
-mod common;
-
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-use common::Env;
+use crate::common::Env;
 use serde_json::{Value, json};
 
 /// A `hall web` in the foreground, killed when dropped.
@@ -292,7 +290,7 @@ fn a_running_watch_is_listed_while_it_runs() {
     let env = Env::initialized();
     // An item in review keeps `watch` running: it is in motion.
     let (id, wt) = env.new_item("Watched");
-    common::commit_file(&wt, "a.txt", "a");
+    crate::common::commit_file(&wt, "a.txt", "a");
     let r = env.hall(&wt, &["ready"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
     let mut child = env
@@ -325,11 +323,11 @@ fn a_running_watch_is_listed_while_it_runs() {
 fn a_running_trace_follow_is_listed_and_stopped() {
     let env = Env::initialized();
     let (id, _) = env.new_item("Followed");
-    common::make_spike_dir(&env);
+    crate::common::make_spike_dir(&env);
     // A stream with no end line, held by a lease: the run is going.
     let runs = env.repo.join(".git/hallmark/items").join(&id).join("runs");
     std::fs::create_dir_all(&runs).unwrap();
-    let text = common::fixture("claude/stream.jsonl");
+    let text = crate::common::fixture("claude/stream.jsonl");
     let cut = text.find("{\"type\":\"user\"").unwrap();
     std::fs::write(runs.join("20261012T215146-fixer.jsonl"), &text[..cut]).unwrap();
     let leases = env.repo.join(".git/hallmark/leases");

@@ -2,11 +2,8 @@
 //! owns. Here the newer one is simulated: the index is marked with an item
 //! field this build doesn't know, so this build's `hall` is the older one.
 
-mod c_support;
-mod common;
-
-use c_support::hall;
-use common::Env;
+use crate::c_support::hall;
+use crate::common::Env;
 use hallmark::index::{Index, item_fields};
 
 fn conn(env: &Env) -> rusqlite::Connection {

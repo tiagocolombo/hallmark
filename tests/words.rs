@@ -3,11 +3,8 @@
 //! session after `hall pull-back`. Each run that finishes is given them once;
 //! a run that fails is retried with them.
 
-mod c_support;
-mod common;
-
-use c_support::*;
-use common::{Env, commit_file, fixture, p};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, fixture, p};
 use serde_json::{Value, json};
 
 const SAID: &str = "## What the person said";
@@ -340,7 +337,7 @@ fn reviewer_prompt(env: &Env) -> String {
 }
 
 fn git_head(wt: &std::path::Path) -> String {
-    common::git(wt, &["rev-parse", "HEAD"])
+    crate::common::git(wt, &["rev-parse", "HEAD"])
 }
 
 #[test]

@@ -9,11 +9,20 @@ repository = "https://github.com/tiagocolombo/hallmark"
 readme = "README.md"
 keywords = ["claude", "agents", "code-review", "git", "cli"]
 categories = ["command-line-utilities", "development-tools"]
+autotests = false # tests/suite.rs names every test file
 include = ["src/**", "plugin/**", "extensions/**", "assets/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
 
 [[bin]]
 name = "hall"
 path = "src/main.rs"
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "tui"
+path = "tests/tui.rs"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive", "env", "string"] }

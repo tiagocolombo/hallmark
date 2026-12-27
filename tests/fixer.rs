@@ -1,11 +1,8 @@
 //! Workstream C: `hall fixed` and the fixer worker (the Repair Shop), with
 //! the fake runner. No test spends model usage.
 
-mod c_support;
-mod common;
-
-use c_support::*;
-use common::{Env, commit_file, git, p};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, git, p};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
@@ -253,9 +250,9 @@ fn the_fixer_commits_and_records_the_fix_itself() {
     assert!(!tools.iter().any(|t| t.contains("push")));
     // Confined: edits only in the worktree (acceptEdits, no bare rule), its
     // commands sandboxed with the repo's additions.
-    common::assert_confined(c);
+    crate::common::assert_confined(c);
     if !cfg!(windows) {
-        let s = common::run_settings(c);
+        let s = crate::common::run_settings(c);
         assert_eq!(
             s["sandbox"]["filesystem"]["allowWrite"],
             json!(["~/.cargo"])
@@ -898,7 +895,7 @@ fn fixer_gets_failing_gate_section_read_only_checks_dir_and_surfaces_failure_det
     assert!(!p1.contains("the reviewer still sees it open"), "{p1}");
     // 3. The item's checks/ directory is granted via --add-dir, with Edit and
     //    Write denied inside it so acceptEdits stays confined to the worktree.
-    common::assert_confined(&calls[0]);
+    crate::common::assert_confined(&calls[0]);
     let args: Vec<&str> = calls[0]["args"]
         .as_array()
         .unwrap()
@@ -914,7 +911,7 @@ fn fixer_gets_failing_gate_section_read_only_checks_dir_and_surfaces_failure_det
         "expected item checks dir: {}",
         args[add_idx + 1]
     );
-    let s = common::run_settings(&calls[0]);
+    let s = crate::common::run_settings(&calls[0]);
     let deny = s["permissions"]["deny"].to_string();
     assert!(
         deny.contains("Edit(") && deny.contains("checks/**"),

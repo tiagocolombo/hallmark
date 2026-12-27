@@ -1,10 +1,8 @@
 //! `hall hook <event>` with the stdin shapes captured in Step 0.
 
-mod common;
-
 use std::path::Path;
 
-use common::{Env, commit_file, fixture, git, p};
+use crate::common::{Env, commit_file, fixture, git, p};
 use serde_json::{Value, json};
 
 /// A captured hook input, pointed at our temp repo and session.
@@ -228,7 +226,7 @@ fn forge(wt: &Path, body: &str) {
 }
 
 /// The push's denial message, after checking it is a `GATE_DENIED` denial.
-fn push_denied(r: &common::Reply) -> String {
+fn push_denied(r: &crate::common::Reply) -> String {
     let (d, reason) = decision(&r.json);
     assert_eq!(d, "deny", "{}", r.stdout);
     assert_eq!(reason["error"]["code"], "GATE_DENIED");
@@ -339,7 +337,7 @@ fn the_push_gate_verifies_the_hallmark_note() {
             .write_stdin(bash("pre-tool-use", &wt, "git push", "s4").to_string())
             .output()
             .unwrap();
-        common::reply(out)
+        crate::common::reply(out)
     };
     forge(&wt, &note(1, &id, &later));
     for actor in ["shipper", "assayer", "fixer"] {
@@ -771,7 +769,7 @@ fn headless_runs_are_never_allowed_into_another_items_worktree() {
         .write_stdin(v.to_string())
         .output()
         .unwrap();
-    let r = common::reply(out);
+    let r = crate::common::reply(out);
     assert_ne!(
         r.json["hookSpecificOutput"]["permissionDecision"], "allow",
         "{}",
@@ -936,7 +934,7 @@ fn session_start_lists_the_extensions_for_developers() {
 }
 
 /// `hall hook pre-tool-use` for a Bash command, run as `actor`.
-fn bash_as(env: &Env, actor: Option<&str>, cwd: &Path, cmd: &str) -> common::Reply {
+fn bash_as(env: &Env, actor: Option<&str>, cwd: &Path, cmd: &str) -> crate::common::Reply {
     let mut c = env.cmd(&env.repo);
     if let Some(a) = actor {
         c.env("HALL_ACTOR", a);
@@ -946,7 +944,7 @@ fn bash_as(env: &Env, actor: Option<&str>, cwd: &Path, cmd: &str) -> common::Rep
         .write_stdin(bash("pre-tool-use", cwd, cmd, "s7").to_string())
         .output()
         .unwrap();
-    common::reply(out)
+    crate::common::reply(out)
 }
 
 #[test]

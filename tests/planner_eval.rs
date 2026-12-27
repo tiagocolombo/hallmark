@@ -1,9 +1,7 @@
 //! `hall eval --role pm` (ADR 0087): the planners scored on the labelled
 //! requests, with the fake runner.
 
-mod common;
-
-use common::{Env, git};
+use crate::common::{Env, git};
 use hallmark::output::Render;
 use hallmark::planner_eval::{CaseOut, PlannerOut, PlannerTotals, Score, Tally};
 use insta::assert_json_snapshot;
@@ -31,7 +29,7 @@ fn lead(decision: &str, target: &str) -> Value {
 
 /// Runs the named cases one at a time, so the script's steps are taken in
 /// order.
-fn eval(env: &Env, steps: Value, names: &[&str]) -> common::Reply {
+fn eval(env: &Env, steps: Value, names: &[&str]) -> crate::common::Reply {
     let script = env.script(steps);
     let mut args = vec!["eval", "--role", "pm", "--jobs", "1"];
     args.extend_from_slice(names);
@@ -193,7 +191,7 @@ fn dear(mut step: Value) -> Value {
 const THREE: [&str; 3] = ["feature-page-size", "feature-short-complete", "bug-outage"];
 const NOT_RUN: &str = "not run: an earlier case was stopped";
 
-fn skipped(r: &common::Reply, i: usize) -> &str {
+fn skipped(r: &crate::common::Reply, i: usize) -> &str {
     r.json["cases"][i]["skipped"].as_str().unwrap_or_default()
 }
 
@@ -428,7 +426,7 @@ fn decisions(lines: u32) -> Value {
 }
 
 /// `hall eval --role pm --list` on the named cases, one at a time.
-fn list_eval(env: &Env, steps: Value, names: &[&str]) -> common::Reply {
+fn list_eval(env: &Env, steps: Value, names: &[&str]) -> crate::common::Reply {
     let mut args = vec!["--list"];
     args.extend_from_slice(names);
     let r = eval(env, steps, &args);
