@@ -20,6 +20,7 @@ use crate::board::Card;
 use crate::config::Role;
 use crate::item::{ItemId, State};
 use crate::output::clip;
+use crate::plans::{Planned, RawStep, Step};
 use crate::repo::Repo;
 use crate::runner::{self, Failure, Metered};
 
@@ -69,18 +70,18 @@ pub struct RawStory {
 }
 
 /// The Product Manager's story, after Hallmark cleaned it up.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Story {
     pub title: String,
     /// The acceptance criteria: what done means.
     pub criteria: Vec<String>,
     /// `now`, `next` or `later`.
     pub priority: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
     /// An open item the Product Manager thinks covers it already (a hint
     /// for the Lead).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<ItemId>,
 }
 
@@ -110,7 +111,7 @@ impl Story {
 }
 
 /// How the request is built.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     /// A new item, split into parallel parts or not.
@@ -124,6 +125,17 @@ pub enum Decision {
 }
 
 impl Decision {
+    /// The Lead's word for it; an empty one is `new`.
+    pub fn parse(s: &str) -> Option<Decision> {
+        match s.trim() {
+            "" | "new" => Some(Decision::New),
+            "merge" => Some(Decision::Merge),
+            "follow_up" => Some(Decision::FollowUp),
+            "duplicate" => Some(Decision::Duplicate),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Decision::New => "new",
@@ -202,6 +214,8 @@ pub struct Outcome {
 pub struct Against<'a> {
     /// The project the planners read: their working directory and the map.
     pub root: &'a Path,
+    /// Its name, as the prompts give it.
+    pub project: &'a str,
     /// Its open items.
     pub board: Vec<Card>,
     pub max_lines: u64,
@@ -340,6 +354,7 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
     let on = Against {
         root: &repo.main_root,
+        project: &repo.name,
         board: crate::board::open(repo),
         max_lines: repo.config.intake.max_item_lines as u64,
         security: &repo.config.security_review,
@@ -361,15 +376,11 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
     let has_open = !on.board.is_empty();
     let board: &[Card] = if opts.no_merge { &[] } else { &on.board };
     // The fast path: nothing else is open, so there is nothing to plan
-    // against. A `[budget.intake] model` the repo set still wins.
-    let b = &repo.config.budget;
+    // against.
     let model = if has_open {
-        b.model(Role::Intake)
+        repo.config.budget.model(Role::Intake)
     } else {
-        b.intake
-            .as_ref()
-            .and_then(|t| t.model.clone())
-            .unwrap_or_else(|| b.intake_fast_model.clone())
+        fast_model(repo)
     };
     let board_text = if opts.no_merge && has_open {
         "The board is not shown: the person asked for a new item.\n".to_string()
@@ -384,7 +395,7 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
         "pm",
         "schemas/story.json",
         &model,
-        pm_prompt(request, &board_text),
+        pm_prompt(on.project, request, &board_text),
         &mut out,
     ) {
         Ran::Answered(v) => match serde_json::from_value::<RawStory>(v) {
@@ -411,7 +422,8 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
     };
 
     let max = max_parts(repo);
-    let mut prompt = prompt(request, &repo_map(on.root, &repo.config.base), max);
+    let map = repo_map(on.root, &repo.config.base);
+    let mut prompt = prompt(on.project, request, &map, max);
     prompt.push_str(&lead_context(
         story.as_ref(),
         &board_text,
@@ -496,32 +508,237 @@ impl Outcome {
     }
 }
 
+/// A list of requests, planned: the stories, the checked decisions, what the
+/// checks changed, and the runs.
+pub struct ListOutcome {
+    pub stories: Vec<Planned>,
+    pub decisions: Vec<Step>,
+    pub changed: Vec<String>,
+    pub raw: Vec<(String, String)>,
+}
+
+/// Plans a list (ADR 0068): the Product Manager once over every request,
+/// then the Lead once over the stories. Unlike [`plan`] it doesn't fail
+/// open: a list with no plan has nothing to fall back to, so a run that
+/// fails or can't start is an error.
+pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListOutcome> {
+    use crate::commands::plan::failed;
+    use crate::error::ErrorCode;
+    if !runner_available() {
+        return Err(failed(ErrorCode::CommandFailed, "claude was not found"));
+    }
+    let board = crate::board::open(repo);
+    let board_text = crate::board::render(&board);
+    // The fast path is for one request with nothing open, as in `plan`.
+    let model = if board.is_empty() && requests.len() == 1 {
+        fast_model(repo)
+    } else {
+        repo.config.budget.model(Role::Intake)
+    };
+    let max_lines = repo.config.intake.max_item_lines as u64;
+    let known = |id: ItemId| repo.hall.item_events(id).is_file();
+    let on = Against {
+        root: &repo.main_root,
+        project: &repo.name,
+        board,
+        max_lines,
+        security: &repo.config.security_review,
+        exists: &known,
+        book_to: None,
+    };
+    let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
+    let mut ask = |role: &str, schema: &str, prompt: String| {
+        crate::budget::check(repo, None, role)
+            .map_err(|stop| failed(ErrorCode::BudgetExceeded, &stop.reason))?;
+        match run(repo, &on, role, role, schema, &model, prompt, &mut out) {
+            Ran::Answered(v) => Ok(v),
+            Ran::Failed(why) | Ran::Limited(why) | Ran::Skipped(why) => {
+                Err(failed(ErrorCode::RunFailed, &why))
+            }
+        }
+    };
+
+    #[derive(Deserialize)]
+    struct Stories {
+        stories: Vec<RawStory>,
+    }
+    #[derive(Deserialize)]
+    struct Decisions {
+        decisions: Vec<RawStep>,
+    }
+    let v = ask(
+        "pm",
+        "schemas/stories.json",
+        pm_list_prompt(&repo.name, requests, &board_text),
+    )?;
+    let got: Stories = serde_json::from_value(v).map_err(|e| {
+        failed(
+            ErrorCode::RunFailed,
+            &format!("the stories were unreadable ({e})"),
+        )
+    })?;
+    if got.stories.len() != requests.len() {
+        return Err(failed(
+            ErrorCode::RunFailed,
+            &format!(
+                "the Product Manager wrote {} stories for {} requests",
+                got.stories.len(),
+                requests.len()
+            ),
+        ));
+    }
+    let stories: Vec<Planned> = (1..)
+        .zip(requests)
+        .zip(got.stories)
+        .map(|((n, request), s)| Planned {
+            n,
+            request: request.clone(),
+            story: Story::from_raw(s),
+        })
+        .collect();
+
+    let mut prompt = list_prompt(
+        &repo.name,
+        &stories,
+        &repo_map(&repo.main_root, &repo.config.base),
+        &board_text,
+        max_lines,
+    );
+    if let Some(x) =
+        crate::extensions::prompt(&repo.config.extensions, crate::extensions::Role::Planner)
+    {
+        prompt.push_str(&format!("\n{x}"));
+    }
+    let v = ask("intake", "schemas/decisions.json", prompt)?;
+    let got: Decisions = serde_json::from_value(v).map_err(|e| {
+        failed(
+            ErrorCode::RunFailed,
+            &format!("the decisions were unreadable ({e})"),
+        )
+    })?;
+    let checks = Checks {
+        board: &on.board,
+        max_lines,
+        security: &repo.config.security_review,
+        no_merge: false,
+        exists: &known,
+    };
+    let (decisions, changed) = crate::plans::check(got.decisions, stories.len() as u32, &checks);
+    Ok(ListOutcome {
+        stories,
+        decisions,
+        changed,
+        raw: out.raw,
+    })
+}
+
+/// The Product Manager's prompt for a list.
+pub fn pm_list_prompt(project: &str, requests: &[String], board: &str) -> String {
+    let mut s = format!(
+        "Write one story for each of these {} requests, in their order.\n\n{}",
+        requests.len(),
+        whose(project)
+    );
+    for (n, r) in (1..).zip(requests) {
+        s.push_str(&format!(
+            "<request n=\"{n}\">\n{}\n</request>\n\n",
+            r.trim()
+        ));
+    }
+    s.push_str(&format!(
+        "The items already open, for duplicates and context:\n\n<board>\n{board}</board>\n"
+    ));
+    s
+}
+
+/// The Lead's prompt for a list: the stories, the open items, the limits and
+/// the map.
+pub fn list_prompt(
+    project: &str,
+    stories: &[Planned],
+    map: &str,
+    board: &str,
+    max_lines: u64,
+) -> String {
+    let mut s = format!(
+        "Plan these {} stories together for the Front Desk.\n\n{}",
+        stories.len(),
+        whose(project)
+    );
+    for p in stories {
+        s.push_str(&format!(
+            "<story n=\"{}\">\nrequest: {}\ntitle: {}\npriority: {}\n",
+            p.n,
+            p.request.trim(),
+            p.story.title,
+            p.story.priority
+        ));
+        for c in &p.story.criteria {
+            s.push_str(&format!("criterion: {c}\n"));
+        }
+        if let Some(d) = p.story.duplicate_of {
+            s.push_str(&format!("duplicate of: {d} (a hint)\n"));
+        }
+        s.push_str("</story>\n\n");
+    }
+    s.push_str(&format!(
+        "The open items:\n\n<board>\n{board}</board>\n\n\
+         Put every story in exactly one decision. A merge needs the target in development \
+         or awaiting_you. Its changed lines plus everything this plan adds to it, and any \
+         group of stories, stay under {max_lines} lines. Paths are relative to the \
+         repository root, which is your working directory.\n\n\
+         <repository>\n{map}\n</repository>\n"
+    ));
+    s
+}
+
+/// The model for the fast path. A `[budget.intake] model` the repo set wins.
+fn fast_model(repo: &Repo) -> String {
+    let b = &repo.config.budget;
+    b.intake
+        .as_ref()
+        .and_then(|t| t.model.clone())
+        .unwrap_or_else(|| b.intake_fast_model.clone())
+}
+
 fn max_parts(repo: &Repo) -> usize {
     repo.config.intake.max_parts.max(2) as usize
 }
 
 /// The Product Manager's prompt: the request and the board.
-pub fn pm_prompt(request: &str, board: &str) -> String {
+pub fn pm_prompt(project: &str, request: &str, board: &str) -> String {
     format!(
-        "Write the story for this request, for Hallmark's Product Manager.\n\n\
+        "Write the story for this request.\n\n{}\
          <request>\n{}\n</request>\n\n\
          The items already open, for duplicates and context:\n\n\
          <board>\n{board}</board>\n",
+        whose(project),
         request.trim()
+    )
+}
+
+/// Which project the request is about: the planners work for Hallmark, but
+/// "we" in a request is never Hallmark (unless that is the project).
+fn whose(project: &str) -> String {
+    format!(
+        "You plan for the project \"{project}\", the repository in your working directory. \
+         \"We\", \"our\" and \"the app\" in a request mean that project, not Hallmark, the tool \
+         you work in.\n\n"
     )
 }
 
 /// The Lead's prompt: the request, the limits, and a compact map of the
 /// repo; [`lead_context`] adds the story and the board.
-pub fn prompt(request: &str, map: &str, max_parts: usize) -> String {
+pub fn prompt(project: &str, request: &str, map: &str, max_parts: usize) -> String {
     format!(
-        "Plan this request for Hallmark's Front Desk.\n\n\
+        "Plan this request for the Front Desk.\n\n{}\
          <request>\n{}\n</request>\n\n\
          Split it into 2 to {max_parts} parts only if the parts are truly independent: \
          disjoint files, no ordering between them, each buildable and testable alone. \
          Otherwise answer parallel: false with the reason. Paths are relative to the \
          repository root, which is your working directory.\n\n\
          <repository>\n{map}\n</repository>\n",
+        whose(project),
         request.trim()
     )
 }
@@ -555,6 +772,7 @@ pub fn lead_context(story: Option<&Story>, board: &str, max_lines: u64, opts: Op
 }
 
 /// What [`decide`] checks a decision against.
+#[derive(Clone, Copy)]
 pub struct Checks<'a> {
     pub board: &'a [Card],
     pub max_lines: u64,
@@ -571,51 +789,12 @@ pub struct Checks<'a> {
 pub fn decide(raw: RawPlan, max_parts: usize, c: &Checks) -> Plan {
     let fallback = |why: String| Plan::single(true, format!("{why}; planned as one new item"));
     let reason = raw.reason.trim().to_string();
-    let decision = match raw.decision.trim() {
-        "" | "new" => Decision::New,
-        "merge" => Decision::Merge,
-        "follow_up" => Decision::FollowUp,
-        "duplicate" => Decision::Duplicate,
-        other => return fallback(format!("the Lead's decision \"{other}\" is unknown")),
+    let (decision, target) = match check(&raw, c) {
+        Ok((Decision::New, _)) => return validate(raw, max_parts),
+        Ok((decision, Some(target))) => (decision, target),
+        Ok((_, None)) => return fallback("the Lead named no target".into()),
+        Err(why) => return fallback(why),
     };
-    if decision == Decision::New {
-        return validate(raw, max_parts);
-    }
-    if c.no_merge {
-        return fallback(format!(
-            "the Lead chose {} but a new item was asked for",
-            decision.as_str()
-        ));
-    }
-    let Ok(target) = raw.target.trim().parse::<ItemId>() else {
-        return fallback(format!(
-            "the Lead chose {} without a usable target (\"{}\")",
-            decision.as_str(),
-            raw.target.trim()
-        ));
-    };
-    let card = c.board.iter().find(|k| k.id == target);
-    match decision {
-        Decision::Duplicate => {
-            if card.is_none() && !(c.exists)(target) {
-                return fallback(format!("the duplicate's target {target} doesn't exist"));
-            }
-        }
-        Decision::FollowUp => {
-            if card.is_none() {
-                return fallback(format!("the follow-up's target {target} is not open"));
-            }
-        }
-        Decision::Merge => {
-            let Some(card) = card else {
-                return fallback(format!("the merge's target {target} is not open"));
-            };
-            if let Err(why) = mergeable(card, &raw, c) {
-                return fallback(format!("{target} can't take the request: {why}"));
-            }
-        }
-        Decision::New => unreachable!(),
-    }
     Plan {
         ran: true,
         decision,
@@ -629,6 +808,64 @@ pub fn decide(raw: RawPlan, max_parts: usize, c: &Checks) -> Plan {
         parts: Vec::new(),
         story: None,
     }
+}
+
+/// One decision of the Lead's against the board: what it is and the item it
+/// names (always one, except for `new`), or why it doesn't stand.
+pub fn check(raw: &RawPlan, c: &Checks) -> Result<(Decision, Option<ItemId>), String> {
+    let decision = Decision::parse(&raw.decision)
+        .ok_or_else(|| format!("the Lead's decision \"{}\" is unknown", raw.decision.trim()))?;
+    if decision == Decision::New {
+        return Ok((decision, None));
+    }
+    if c.no_merge {
+        return Err(format!(
+            "the Lead chose {} but a new item was asked for",
+            decision.as_str()
+        ));
+    }
+    let Ok(target) = raw.target.trim().parse::<ItemId>() else {
+        return Err(format!(
+            "the Lead chose {} without a usable target (\"{}\")",
+            decision.as_str(),
+            raw.target.trim()
+        ));
+    };
+    let card = c.board.iter().find(|k| k.id == target);
+    match decision {
+        Decision::Duplicate => {
+            if card.is_none() && !(c.exists)(target) {
+                return Err(format!("the duplicate's target {target} doesn't exist"));
+            }
+        }
+        Decision::FollowUp => {
+            if card.is_none() {
+                return Err(format!("the follow-up's target {target} is not open"));
+            }
+        }
+        Decision::Merge => {
+            let Some(card) = card else {
+                return Err(format!("the merge's target {target} is not open"));
+            };
+            mergeable(card, raw, c)
+                .map_err(|why| format!("{target} can't take the request: {why}"))?;
+        }
+        Decision::New => {}
+    }
+    Ok((decision, Some(target)))
+}
+
+/// Whether one new item on these paths would hold both `security_review`
+/// paths and others. Unknown paths can't be shown not to.
+pub fn mixes_security(globs: &[String], paths: &[String]) -> bool {
+    if globs.is_empty() {
+        return false;
+    }
+    let set = crate::assayer::base::globset(globs);
+    let paths: Vec<String> = paths.iter().filter_map(|p| clean_path(p)).collect();
+    let reaches = |p: &String| set.is_match(p) || globs.iter().any(|g| overlap(g, p));
+    let inside = |p: &String| set.is_match(p) || under_security_dir(globs, p);
+    paths.is_empty() || (paths.iter().any(reaches) && !paths.iter().all(inside))
 }
 
 /// Whether `card` may take the request as added scope.
@@ -1278,7 +1515,7 @@ mod tests {
         let s = lead_context(None, "- H-0042\n", 400, Opts { no_merge: true });
         assert!(s.contains("answer decision \"new\""), "{s}");
         assert!(!s.contains("<board>"), "{s}");
-        let pm = pm_prompt(" retry webhooks ", "No open items.\n");
+        let pm = pm_prompt("shop", " retry webhooks ", "No open items.\n");
         assert!(pm.contains("<request>\nretry webhooks\n</request>"), "{pm}");
         assert!(pm.contains("<board>\nNo open items.\n</board>"), "{pm}");
     }
@@ -1363,7 +1600,12 @@ mod tests {
 
     #[test]
     fn the_prompt_carries_the_request_and_limits() {
-        let p = prompt("  fix api and web  ", "Top level:\n  api/ (3 files)\n", 3);
+        let p = prompt(
+            "shop",
+            "  fix api and web  ",
+            "Top level:\n  api/ (3 files)\n",
+            3,
+        );
         assert!(p.contains("<request>\nfix api and web\n</request>"));
         assert!(p.contains("2 to 3 parts"));
         assert!(p.contains("api/ (3 files)"));

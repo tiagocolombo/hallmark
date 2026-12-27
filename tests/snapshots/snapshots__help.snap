@@ -138,6 +138,36 @@ expression: v
       "usage": "hall new [OPTIONS] [REQUEST]"
     },
     {
+      "about": "Plan a list of requests together, or show a plan. Creates no items (spends usage)",
+      "args": [
+        {
+          "help": "The requests, one per argument; or one plan's ID (P-3) to show it",
+          "name": "requests",
+          "required": false,
+          "syntax": "<requests>",
+          "takes_value": true
+        },
+        {
+          "help": "Read the requests from this file, one per paragraph (`-` for stdin)",
+          "name": "file",
+          "required": false,
+          "syntax": "--file <file>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "List the plans that aren't applied",
+          "name": "open",
+          "required": false,
+          "syntax": "--open",
+          "takes_value": false
+        }
+      ],
+      "name": "plan",
+      "schema": "hall schema plan",
+      "usage": "hall plan [OPTIONS] [REQUESTS]..."
+    },
+    {
       "about": "Turn the current branch, or an open PR, into an item; reopens a shipped one",
       "args": [
         {
@@ -2042,6 +2072,10 @@ expression: v
       "exit": 3
     },
     {
+      "code": "PLAN_NOT_FOUND",
+      "exit": 3
+    },
+    {
       "code": "WRONG_STATE",
       "exit": 4
     },
@@ -2117,7 +2151,7 @@ expression: v
     },
     {
       "code": 3,
-      "meaning": "not found (repo, project, item, question)"
+      "meaning": "not found (repo, project, item, plan, question)"
     },
     {
       "code": 4,

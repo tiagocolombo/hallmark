@@ -34,6 +34,10 @@ impl Hall {
     pub fn items_dir(&self) -> PathBuf {
         self.root.join("items")
     }
+    /// Plans (ADR 0068), one directory each.
+    pub fn plans_dir(&self) -> PathBuf {
+        self.root.join("plans")
+    }
     pub fn item_dir(&self, id: ItemId) -> PathBuf {
         self.items_dir().join(id.to_string())
     }
@@ -204,7 +208,8 @@ impl Hall {
         })
     }
 
-    pub fn append(&self, path: &Path, event: &Event) -> Result<()> {
+    /// Appends one line, under the journal's lock.
+    pub fn append<E: Serialize>(&self, path: &Path, event: &E) -> Result<()> {
         let f = open_journal(path)?;
         FileExt::lock(&f)?;
         let r = write_line(&f, event);
@@ -441,7 +446,7 @@ pub fn read_locked(path: &Path, offset: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn write_line(mut f: &File, e: &Event) -> Result<()> {
+fn write_line<E: Serialize>(mut f: &File, e: &E) -> Result<()> {
     let mut line = serde_json::to_string(e)?;
     line.push('\n');
     f.write_all(line.as_bytes())?;

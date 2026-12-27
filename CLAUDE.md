@@ -112,6 +112,8 @@ src/
   intake.rs      the Front Desk's plan: parallel parts (ADR 0024)
   planner_eval/  the planners' labelled requests and their scores, for
                  `hall eval --role pm` (ADR 0087)
+  plans.rs       plans for a list of requests, P-0001: journal, checks
+                 (ADR 0068)
   budget.rs      budget checks at four levels (ADR 0016)
   stamp.rs       the hallmark note
   skills.rs      repo skills from .hallmark/skills on the base (ADR 0037)

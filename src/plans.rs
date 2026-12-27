@@ -1,0 +1,848 @@
+//! Plans for a list of requests (ADR 0068): the Product Manager writes a
+//! story for each one, the Lead decides how they get built against the open
+//! items, and Hallmark checks the result before it is recorded.
+//!
+//! A plan (`P-0001`) is a journal of its own, `plans/P-0001/events.jsonl`,
+//! append-only and folded like an item. Making one creates nothing else: no
+//! item, branch or worktree.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::error::{ErrorCode, HallError, Result};
+use crate::intake::{self, Checks, Decision, RawPlan, Story};
+use crate::item::ItemId;
+use crate::journal::Hall;
+
+/// `P-0003`. Numbered per repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PlanId(pub u32);
+
+impl fmt::Display for PlanId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "P-{:04}", self.0)
+    }
+}
+
+impl FromStr for PlanId {
+    type Err = HallError;
+
+    /// Accepts `P-0003`, `P-3` and `p3`. A bare number isn't one: it could be
+    /// a request.
+    fn from_str(s: &str) -> Result<Self> {
+        let digits = s
+            .trim()
+            .strip_prefix(['P', 'p'])
+            .map(|t| t.strip_prefix('-').unwrap_or(t));
+        match digits
+            .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|d| d.parse::<u32>().ok())
+        {
+            Some(n) if n > 0 => Ok(PlanId(n)),
+            _ => Err(
+                HallError::usage(format!("\"{s}\" is not a plan ID; IDs look like P-0003"))
+                    .next(["hall plan --open"]),
+            ),
+        }
+    }
+}
+
+impl Serialize for PlanId {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for PlanId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse()
+            .map_err(|e: HallError| serde::de::Error::custom(e.message))
+    }
+}
+
+impl JsonSchema for PlanId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PlanId".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^P-[0-9]{4,}$",
+            "description": "A plan ID, such as P-0003"
+        })
+    }
+}
+
+/// Something a decision waits for: another decision of the same plan (`D2`)
+/// or an open item (`H-0042`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum After {
+    Decision(u32),
+    Item(ItemId),
+}
+
+impl fmt::Display for After {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            After::Decision(n) => write!(f, "D{n}"),
+            After::Item(id) => write!(f, "{id}"),
+        }
+    }
+}
+
+impl FromStr for After {
+    type Err = HallError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let t = s.trim();
+        if let Some(n) = t
+            .strip_prefix(['D', 'd'])
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            return Ok(After::Decision(n));
+        }
+        // A bare number would read as an item: it must be named as one.
+        if !t.starts_with(['H', 'h']) {
+            return Err(HallError::usage(format!(
+                "\"{s}\" is neither a decision nor an item"
+            )));
+        }
+        t.parse().map(After::Item)
+    }
+}
+
+impl Serialize for After {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for After {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse()
+            .map_err(|e: HallError| serde::de::Error::custom(e.message))
+    }
+}
+
+impl JsonSchema for After {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "After".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^(D[0-9]+|H-[0-9]{4,})$",
+            "description": "A decision of the same plan (D2) or an open item (H-0042)"
+        })
+    }
+}
+
+/// One request and the story the Product Manager wrote for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Planned {
+    /// Its number in the plan, from 1.
+    pub n: u32,
+    pub request: String,
+    #[serde(flatten)]
+    pub story: Story,
+}
+
+/// How one or more stories get built.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Step {
+    /// Its number in the plan, from 1: `D1` in `after`.
+    pub n: u32,
+    pub decision: Decision,
+    /// The open item a merge, follow-up or duplicate names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ItemId>,
+    /// The stories it covers, by number.
+    pub stories: Vec<u32>,
+    /// What must be done first.
+    pub after: Vec<After>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Lines added plus removed. Absent when Hallmark replaced the Lead's
+    /// decision, which leaves no estimate for this story alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_lines: Option<u64>,
+    /// The Lead's reason, or why Hallmark made it one new item.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    /// Made and checked; nothing was created from it.
+    Proposed,
+}
+
+/// A plan, folded from its journal.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Plan {
+    pub id: PlanId,
+    pub state: PlanState,
+    pub created_at: DateTime<Utc>,
+    pub stories: Vec<Planned>,
+    /// In the order to build them.
+    pub decisions: Vec<Step>,
+    /// What Hallmark's checks changed in the Lead's plan, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+}
+
+/// One line of a plan's journal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanEvent {
+    /// Schema version of the line.
+    pub v: u32,
+    pub t: DateTime<Utc>,
+    pub actor: String,
+    pub plan: PlanId,
+    #[serde(flatten)]
+    pub body: PlanBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum PlanBody {
+    /// The requests, with the Product Manager's story for each.
+    Stories { stories: Vec<Planned> },
+    /// The Lead's decisions, after Hallmark's checks.
+    Planned {
+        decisions: Vec<Step>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<String>,
+    },
+}
+
+/// Folds a plan's journal. None until it holds both the stories and the
+/// decisions.
+pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
+    let mut stories = None;
+    let mut planned = None;
+    for e in events {
+        match &e.body {
+            PlanBody::Stories { stories: s } => stories = Some((e.t, s.clone())),
+            PlanBody::Planned { decisions, changed } => {
+                planned = Some((decisions.clone(), changed.clone()))
+            }
+        }
+    }
+    let ((created_at, stories), (decisions, changed)) = (stories?, planned?);
+    Some(Plan {
+        id,
+        state: PlanState::Proposed,
+        created_at,
+        stories,
+        decisions,
+        changed,
+    })
+}
+
+fn dir(hall: &Hall, id: PlanId) -> PathBuf {
+    hall.plans_dir().join(id.to_string())
+}
+
+fn journal(hall: &Hall, id: PlanId) -> PathBuf {
+    dir(hall, id).join("events.jsonl")
+}
+
+fn ids(hall: &Hall) -> Vec<PlanId> {
+    let mut v: Vec<PlanId> = hall
+        .plans_dir()
+        .read_dir()
+        .map(|rd| {
+            rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Records a new plan under the next free ID. `runs` are the model runs it
+/// came from (role, text), kept beside its journal.
+pub fn record(
+    hall: &Hall,
+    actor: &str,
+    stories: Vec<Planned>,
+    decisions: Vec<Step>,
+    changed: Vec<String>,
+    runs: &[(String, String)],
+) -> Result<Plan> {
+    hall.with_repo_lock(|| {
+        let id = PlanId(ids(hall).last().map_or(0, |p| p.0) + 1);
+        let t = Utc::now();
+        let ev = |body| PlanEvent {
+            v: crate::event::EVENT_VERSION,
+            t,
+            actor: actor.to_string(),
+            plan: id,
+            body,
+        };
+        let events = [
+            ev(PlanBody::Stories { stories }),
+            ev(PlanBody::Planned { decisions, changed }),
+        ];
+        for e in &events {
+            hall.append(&journal(hall, id), e)?;
+        }
+        let dir = dir(hall, id).join("runs");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let stamp = t.format("%Y%m%dT%H%M%S");
+            for (role, text) in runs {
+                let _ = std::fs::write(dir.join(format!("{stamp}-{role}.jsonl")), text);
+            }
+        }
+        fold(id, &events).ok_or_else(|| HallError::internal("a new plan doesn't fold"))
+    })
+}
+
+pub fn load(hall: &Hall, id: PlanId) -> Result<Plan> {
+    let text = crate::journal::read_locked(&journal(hall, id), 0)?;
+    // A line a newer hall wrote is skipped, as in an item's journal.
+    let events: Vec<PlanEvent> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    fold(id, &events).ok_or_else(|| {
+        HallError::new(
+            ErrorCode::PlanNotFound,
+            format!("no plan {id} in this repository"),
+        )
+        .next(["hall plan --open"])
+    })
+}
+
+/// Every plan that can be read, oldest first.
+pub fn all(hall: &Hall) -> Vec<Plan> {
+    ids(hall)
+        .into_iter()
+        .filter_map(|id| load(hall, id).ok())
+        .collect()
+}
+
+/// One of the Lead's decisions, as returned (`plugin/schemas/decisions.json`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawStep {
+    #[serde(default)]
+    pub stories: Vec<i64>,
+    #[serde(default)]
+    pub decision: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub after: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub estimate_lines: u64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Checks the Lead's plan for `count` stories (ADR 0068): Hallmark checks
+/// the plan, not the model. A decision that breaks a rule becomes one new
+/// item per story, and so does a story no decision covers. Returns the
+/// decisions, renumbered, and what was changed.
+pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<String>) {
+    let mut changed = Vec::new();
+    // Why each of the Lead's decisions fails, if it does.
+    let mut bad: Vec<Option<String>> = vec![None; raw.len()];
+
+    // Every story in exactly one decision.
+    let mut holders: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    let mut stories: Vec<Vec<u32>> = Vec::new();
+    for (i, r) in raw.iter().enumerate() {
+        let mut mine = BTreeSet::new();
+        for s in &r.stories {
+            match u32::try_from(*s) {
+                Ok(n) if (1..=count).contains(&n) => {
+                    mine.insert(n);
+                }
+                _ => bad[i] = Some(format!("it names story {s}, which doesn't exist")),
+            }
+        }
+        for n in &mine {
+            holders.entry(*n).or_default().push(i);
+        }
+        if mine.is_empty() {
+            bad[i] = Some("it covers no story".into());
+        }
+        stories.push(mine.into_iter().collect());
+    }
+    for (n, by) in &holders {
+        if by.len() > 1 {
+            for i in by {
+                bad[*i] = Some(format!("story {n} is in more than one decision"));
+            }
+        }
+    }
+
+    // Each decision by the rules one request goes by. What merges into the
+    // same item adds up.
+    let mut board = c.board.to_vec();
+    for (i, r) in raw.iter().enumerate() {
+        if bad[i].is_some() {
+            continue;
+        }
+        let checks = Checks {
+            board: &board,
+            ..*c
+        };
+        let one = RawPlan {
+            decision: r.decision.clone(),
+            target: r.target.clone(),
+            reason: r.reason.clone(),
+            paths: r.paths.clone(),
+            estimate_lines: r.estimate_lines,
+            ..Default::default()
+        };
+        match intake::check(&one, &checks) {
+            Err(why) => bad[i] = Some(why),
+            Ok((Decision::Merge, target)) => {
+                if let Some(card) = board.iter_mut().find(|k| Some(k.id) == target) {
+                    card.lines += r.estimate_lines;
+                }
+            }
+            Ok((Decision::New | Decision::FollowUp, _)) if stories[i].len() > 1 => {
+                if r.estimate_lines > c.max_lines {
+                    bad[i] = Some(format!(
+                        "its stories together are an estimated {} lines, over \
+                         intake.max_item_lines ({})",
+                        r.estimate_lines, c.max_lines
+                    ));
+                } else if intake::mixes_security(c.security, &r.paths) {
+                    bad[i] = Some(
+                        "its stories would mix a security_review path with paths outside them"
+                            .into(),
+                    );
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+
+    // What each one waits for: decisions of this plan, or open items.
+    let mut after: Vec<Vec<After>> = Vec::new();
+    for (i, r) in raw.iter().enumerate() {
+        let mut mine = BTreeSet::new();
+        for a in &r.after {
+            let known = match a.parse::<After>() {
+                Ok(After::Decision(n)) if (1..=raw.len() as u32).contains(&n) => {
+                    Some(After::Decision(n))
+                }
+                Ok(After::Item(id)) if c.board.iter().any(|k| k.id == id) => Some(After::Item(id)),
+                _ => None,
+            };
+            match known {
+                Some(k) => {
+                    mine.insert(k);
+                }
+                None => {
+                    bad[i].get_or_insert(format!(
+                        "it waits for \"{}\", which is neither a decision of this plan nor an \
+                         open item",
+                        a.trim()
+                    ));
+                }
+            }
+        }
+        after.push(mine.into_iter().collect());
+    }
+    let mut circular = Vec::new();
+    for i in 0..raw.len() {
+        if waits_for_itself(i, &after) {
+            circular.push(i);
+        }
+    }
+    for i in circular {
+        bad[i].get_or_insert("it waits for itself, through what it comes after".into());
+        // Kept, the circle would come back between the new items.
+        after[i].retain(|a| matches!(a, After::Item(_)));
+    }
+
+    // Number what is left.
+    let mut steps: Vec<Step> = Vec::new();
+    let mut placed = BTreeSet::new();
+    for (i, r) in raw.iter().enumerate() {
+        let Some(why) = &bad[i] else {
+            let n = steps.len() as u32 + 1;
+            placed.extend(stories[i].iter().copied());
+            let decision = Decision::parse(&r.decision).unwrap_or(Decision::New);
+            steps.push(Step {
+                n,
+                decision,
+                target: match decision {
+                    Decision::New => None,
+                    _ => r.target.parse().ok(),
+                },
+                stories: stories[i].clone(),
+                after: after[i].clone(),
+                paths: r.paths.clone(),
+                estimate_lines: Some(r.estimate_lines),
+                reason: r.reason.trim().to_string(),
+            });
+            continue;
+        };
+        let own: Vec<u32> = stories[i]
+            .iter()
+            .copied()
+            .filter(|s| !placed.contains(s))
+            .collect();
+        changed.push(format!(
+            "the Lead's decision {} ({}) was replaced: {why}",
+            i + 1,
+            if stories[i].is_empty() {
+                "no story".to_string()
+            } else {
+                format!("stories {}", list(&stories[i]))
+            },
+        ));
+        for s in own {
+            let n = steps.len() as u32 + 1;
+            placed.insert(s);
+            steps.push(alone(n, s, after[i].clone(), why));
+        }
+    }
+    for s in 1..=count {
+        if placed.insert(s) {
+            let why = "the Lead left it out";
+            changed.push(format!("story {s} is one new item: {why}"));
+            steps.push(alone(steps.len() as u32 + 1, s, Vec::new(), why));
+        }
+    }
+    // Waiting for one of the Lead's decisions is waiting for every step that
+    // holds one of its stories now.
+    let holds: Vec<(u32, Vec<u32>)> = steps.iter().map(|s| (s.n, s.stories.clone())).collect();
+    for step in &mut steps {
+        let mut mine = BTreeSet::new();
+        for a in &step.after {
+            match a {
+                After::Decision(d) => {
+                    let theirs = &stories[*d as usize - 1];
+                    mine.extend(
+                        holds
+                            .iter()
+                            .filter(|(n, s)| *n != step.n && s.iter().any(|x| theirs.contains(x)))
+                            .map(|(n, _)| After::Decision(*n)),
+                    );
+                }
+                item => {
+                    mine.insert(*item);
+                }
+            }
+        }
+        step.after = mine.into_iter().collect();
+    }
+    // A story that moved between decisions can close a new circle.
+    for i in 0..steps.len() {
+        let after: Vec<Vec<After>> = steps.iter().map(|s| s.after.clone()).collect();
+        if waits_for_itself(i, &after) {
+            steps[i].after.retain(|a| matches!(a, After::Item(_)));
+            changed.push(format!(
+                "D{} no longer waits for other decisions: it would wait for itself",
+                i + 1
+            ));
+        }
+    }
+    (steps, changed)
+}
+
+/// Story `s` as one new item of its own.
+fn alone(n: u32, s: u32, after: Vec<After>, why: &str) -> Step {
+    Step {
+        n,
+        decision: Decision::New,
+        target: None,
+        stories: vec![s],
+        after,
+        paths: Vec::new(),
+        estimate_lines: None,
+        reason: format!("{why}; planned as one new item"),
+    }
+}
+
+/// Whether decision `start` (from 0) is among what it waits for.
+fn waits_for_itself(start: usize, after: &[Vec<After>]) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![start];
+    while let Some(i) = todo.pop() {
+        for a in &after[i] {
+            if let After::Decision(d) = a {
+                let d = *d as usize - 1;
+                if d == start {
+                    return true;
+                }
+                if seen.insert(d) {
+                    todo.push(d);
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn list(ns: &[u32]) -> String {
+    ns.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::{Card, Changed};
+    use crate::item::State;
+
+    fn card(id: &str, state: State, lines: u64) -> Card {
+        Card {
+            id: id.parse().unwrap(),
+            title: "Open".into(),
+            state,
+            parent: None,
+            request: None,
+            criteria: vec![],
+            summary: None,
+            pr_url: None,
+            changed: vec![Changed {
+                path: "src/a.rs".into(),
+                lines,
+            }],
+            lines,
+        }
+    }
+
+    fn raw(stories: &[i64], decision: &str, target: &str, after: &[&str], est: u64) -> RawStep {
+        RawStep {
+            stories: stories.to_vec(),
+            decision: decision.into(),
+            target: target.into(),
+            after: after.iter().map(|s| s.to_string()).collect(),
+            paths: vec!["src/a.rs".into()],
+            estimate_lines: est,
+            reason: "because".into(),
+        }
+    }
+
+    fn run(raws: Vec<RawStep>, count: u32) -> (Vec<Step>, Vec<String>) {
+        run_with(raws, count, &[])
+    }
+
+    fn run_with(raws: Vec<RawStep>, count: u32, security: &[String]) -> (Vec<Step>, Vec<String>) {
+        let board = [
+            card("H-0001", State::Development, 200),
+            card("H-0002", State::Review, 10),
+        ];
+        check(
+            raws,
+            count,
+            &Checks {
+                board: &board,
+                max_lines: 400,
+                security,
+                no_merge: false,
+                exists: &|_| false,
+            },
+        )
+    }
+
+    /// `D1 new [1, 2] after D2` for each step.
+    fn shape(steps: &[Step]) -> Vec<String> {
+        steps
+            .iter()
+            .map(|s| {
+                let mut t = format!("D{} {} {:?}", s.n, s.decision.as_str(), s.stories);
+                if let Some(id) = s.target {
+                    t.push_str(&format!(" {id}"));
+                }
+                for a in &s.after {
+                    t.push_str(&format!(" after {a}"));
+                }
+                t
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_good_plan_stands_as_it_is() {
+        let (steps, changed) = run(
+            vec![
+                raw(&[1, 3], "new", "", &[], 120),
+                raw(&[2], "merge", "H-0001", &[], 100),
+                raw(&[4], "follow_up", "H-2", &["D1", "H-0002"], 500),
+            ],
+            4,
+        );
+        assert_eq!(
+            shape(&steps),
+            [
+                "D1 new [1, 3]",
+                "D2 merge [2] H-0001",
+                "D3 follow_up [4] H-0002 after D1 after H-0002",
+            ]
+        );
+        assert!(changed.is_empty(), "{changed:?}");
+        assert_eq!(steps[0].estimate_lines, Some(120));
+    }
+
+    #[test]
+    fn every_story_ends_in_exactly_one_decision() {
+        let (steps, changed) = run(
+            vec![
+                raw(&[1, 2], "new", "", &[], 50),
+                raw(&[2, 3], "new", "", &["D1"], 50),
+                raw(&[9], "new", "", &[], 50),
+                raw(&[], "new", "", &[], 50),
+            ],
+            4,
+        );
+        assert_eq!(
+            shape(&steps),
+            [
+                "D1 new [1]",
+                "D2 new [2]",
+                "D3 new [3] after D1 after D2",
+                "D4 new [4]",
+            ]
+        );
+        assert_eq!(changed.len(), 5, "{changed:?}");
+        assert!(changed[0].contains("story 2 is in more than one decision"));
+        assert!(changed[2].contains("no story"), "{changed:?}");
+        assert!(changed[4].contains("story 4 is one new item: the Lead left it out"));
+        assert_eq!(steps[0].estimate_lines, None);
+    }
+
+    #[test]
+    fn a_decision_that_breaks_a_rule_is_one_new_item_per_story() {
+        // Past development; over the limit together; a group too big; a
+        // target that isn't open; a word that isn't a decision.
+        for (r, why) in [
+            (raw(&[1, 2], "merge", "H-0002", &[], 10), "past development"),
+            (raw(&[1, 2], "merge", "H-0001", &[], 201), "max_item_lines"),
+            (raw(&[1, 2], "new", "", &[], 401), "max_item_lines"),
+            (raw(&[1, 2], "duplicate", "H-0009", &[], 0), "doesn't exist"),
+            (raw(&[1, 2], "slices", "", &[], 10), "unknown"),
+        ] {
+            let (steps, changed) = run(vec![r], 2);
+            assert_eq!(shape(&steps), ["D1 new [1]", "D2 new [2]"], "{why}");
+            assert!(changed[0].contains(why), "{changed:?}");
+            assert!(steps[0].reason.contains(why), "{}", steps[0].reason);
+        }
+        // Exactly at the limit stands, and one big story can't be cut here.
+        assert!(run(vec![raw(&[1, 2], "new", "", &[], 400)], 2).1.is_empty());
+        assert!(run(vec![raw(&[1], "new", "", &[], 900)], 1).1.is_empty());
+    }
+
+    #[test]
+    fn merges_into_one_item_add_up() {
+        let (steps, changed) = run(
+            vec![
+                raw(&[1], "merge", "H-0001", &[], 150),
+                raw(&[2], "merge", "H-0001", &[], 100),
+            ],
+            2,
+        );
+        assert_eq!(shape(&steps), ["D1 merge [1] H-0001", "D2 new [2]"]);
+        assert!(changed[0].contains("350 changed lines"), "{changed:?}");
+    }
+
+    #[test]
+    fn a_group_never_mixes_security_paths_with_others() {
+        let sec = ["src/auth/**".to_string()];
+        let on = |paths: &[&str]| RawStep {
+            paths: paths.iter().map(|s| s.to_string()).collect(),
+            ..raw(&[1, 2], "new", "", &[], 10)
+        };
+        for (paths, ok) in [
+            (&["src/auth/a.rs", "src/auth/b.rs"][..], true),
+            (&["src/a.rs", "docs"], true),
+            (&["src/auth/a.rs", "src/a.rs"], false),
+            (&["src"], false),
+            (&[], false),
+        ] {
+            let (_, changed) = run_with(vec![on(paths)], 2, &sec);
+            assert_eq!(changed.is_empty(), ok, "{paths:?}: {changed:?}");
+        }
+    }
+
+    #[test]
+    fn a_circle_is_broken_and_what_is_outside_it_still_waits() {
+        let (steps, changed) = run(
+            vec![
+                raw(&[1], "new", "", &["D2", "H-0001"], 10),
+                raw(&[2], "new", "", &["D1"], 10),
+                raw(&[3], "new", "", &["D2"], 10),
+                raw(&[4], "new", "", &["D4"], 10),
+            ],
+            4,
+        );
+        assert_eq!(
+            shape(&steps),
+            [
+                "D1 new [1] after H-0001",
+                "D2 new [2]",
+                "D3 new [3] after D2",
+                "D4 new [4]"
+            ]
+        );
+        assert_eq!(changed.len(), 3, "{changed:?}");
+        assert!(changed[0].contains("waits for itself"));
+    }
+
+    #[test]
+    fn a_circle_closed_by_a_moved_story_is_broken_too() {
+        // Story 1 is in D1 and D2, so D2's other story holds both apart; D3
+        // waits for D2, and D1 for D3.
+        let (steps, _) = run(
+            vec![
+                raw(&[1], "new", "", &["D3"], 10),
+                raw(&[1, 2], "new", "", &[], 10),
+                raw(&[3], "new", "", &["D2"], 10),
+            ],
+            3,
+        );
+        let after: Vec<Vec<After>> = steps.iter().map(|s| s.after.clone()).collect();
+        for i in 0..steps.len() {
+            assert!(!waits_for_itself(i, &after), "{:?}", shape(&steps));
+        }
+    }
+
+    #[test]
+    fn waiting_for_something_unknown_fails_the_decision() {
+        for a in ["D7", "D0", "H-0099", "1", "the login"] {
+            let (steps, changed) = run(vec![raw(&[1], "merge", "H-0001", &[a], 10)], 1);
+            assert_eq!(shape(&steps), ["D1 new [1]"], "{a}");
+            assert!(changed[0].contains(a), "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn plan_ids() {
+        for s in ["P-0003", "P-3", "p3", " p-3 "] {
+            assert_eq!(s.parse::<PlanId>().unwrap(), PlanId(3), "{s}");
+        }
+        assert_eq!(PlanId(3).to_string(), "P-0003");
+        for s in [
+            "3",
+            "P-0",
+            "P",
+            "P-",
+            "P-+3",
+            "P3 retries",
+            "Plan",
+            "H-0003",
+        ] {
+            assert!(s.parse::<PlanId>().is_err(), "{s}");
+        }
+    }
+}

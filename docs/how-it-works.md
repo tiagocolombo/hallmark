@@ -284,6 +284,13 @@ context, and `hall propose-ready` refuses an item with criteria until
 `--tested` says how each is met; the PR description lists them as a checklist
 under `## Why`.
 
+`hall plan` plans several requests at once. The Product Manager writes a
+story for each, and the Lead sees them all together: it can group stories
+that belong in one item, order what waits for something else, and use the
+same four decisions against the open items. The result is a plan, `P-0001`,
+that you can read with `hall plan P-1`. It creates nothing: start its work
+with `hall new` until plans can be applied.
+
 ## Parallel parts
 
 When a request splits into independent parts, the Front Desk makes a parent

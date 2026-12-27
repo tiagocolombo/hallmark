@@ -25,6 +25,8 @@ pub enum ErrorCode {
     ThreadNotFound,
     /// No registered project by that name (`hall project`).
     ProjectNotFound,
+    /// No plan with that ID (`hall plan`).
+    PlanNotFound,
     /// The action is not allowed in the item's current state.
     WrongState,
     /// The item is in the review loop at a different commit.
@@ -58,7 +60,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 23] = [
+    pub const ALL: [ErrorCode; 24] = [
         ErrorCode::Usage,
         ErrorCode::NotARepo,
         ErrorCode::NotInitialized,
@@ -67,6 +69,7 @@ impl ErrorCode {
         ErrorCode::QuestionNotFound,
         ErrorCode::ThreadNotFound,
         ErrorCode::ProjectNotFound,
+        ErrorCode::PlanNotFound,
         ErrorCode::WrongState,
         ErrorCode::ItemInReview,
         ErrorCode::DirtyWorktree,
@@ -98,7 +101,8 @@ impl ErrorCode {
             | ErrorCode::NoItem
             | ErrorCode::QuestionNotFound
             | ErrorCode::ThreadNotFound
-            | ErrorCode::ProjectNotFound => 3,
+            | ErrorCode::ProjectNotFound
+            | ErrorCode::PlanNotFound => 3,
             ErrorCode::WrongState
             | ErrorCode::ItemInReview
             | ErrorCode::DirtyWorktree
@@ -125,7 +129,7 @@ pub const EXIT_CODES: [(i32, &str); 8] = [
     (0, "ok"),
     (1, "internal error or a failed external command"),
     (2, "bad arguments"),
-    (3, "not found (repo, project, item, question)"),
+    (3, "not found (repo, project, item, plan, question)"),
     (4, "not allowed in the item's current state"),
     (5, "denied by the gate"),
     (6, "checks failed"),

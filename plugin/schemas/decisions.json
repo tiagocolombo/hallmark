@@ -1,0 +1,51 @@
+{
+  "title": "Hallmark plan for a list",
+  "type": "object",
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "description": "How the stories get built, in the order to build them. Every story is in exactly one decision.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "stories": {
+            "type": "array",
+            "description": "The numbers of the stories this decision covers: one, or several that are best built as one item.",
+            "items": { "type": "integer" }
+          },
+          "decision": {
+            "type": "string",
+            "enum": ["new", "merge", "follow_up", "duplicate"],
+            "description": "new: one new item. merge: added to the open item in target. follow_up: a new item that builds on the open item in target. duplicate: the item in target already covers it."
+          },
+          "target": {
+            "type": "string",
+            "description": "The open item's ID (H-0042) for merge, follow_up and duplicate; an empty string for new."
+          },
+          "after": {
+            "type": "array",
+            "description": "Always present. What must be done first: decisions of this plan by their place in this list (D1 is the first), or open items (H-0042). Only real needs, not preferences.",
+            "items": { "type": "string" }
+          },
+          "paths": {
+            "type": "array",
+            "description": "Repository-relative files, directories or globs the work will land in.",
+            "items": { "type": "string" }
+          },
+          "estimate_lines": {
+            "type": "integer",
+            "description": "Lines added plus removed for the whole decision, tests included."
+          },
+          "reason": {
+            "type": "string",
+            "description": "One or two sentences: why this decision, and why these stories together."
+          }
+        },
+        "required": ["stories", "decision", "target", "after", "paths", "estimate_lines", "reason"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["decisions"],
+  "additionalProperties": false
+}

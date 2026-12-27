@@ -40,6 +40,7 @@ pub mod now;
 pub mod output;
 pub mod paths;
 pub mod planner_eval;
+pub mod plans;
 pub mod plugin;
 pub mod process;
 pub mod repo;

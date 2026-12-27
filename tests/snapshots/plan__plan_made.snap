@@ -1,0 +1,80 @@
+---
+source: tests/plan.rs
+expression: r.json
+---
+{
+  "created": true,
+  "next": [
+    "hall plan P-0001",
+    "hall plan --open",
+    "hall new \"<request>\""
+  ],
+  "plan": {
+    "created_at": "[time]",
+    "decisions": [
+      {
+        "after": [],
+        "decision": "new",
+        "estimate_lines": 40,
+        "n": 1,
+        "paths": [
+          "src/retry.rs"
+        ],
+        "reason": "it fits",
+        "stories": [
+          1,
+          3
+        ]
+      },
+      {
+        "after": [
+          "D1"
+        ],
+        "decision": "new",
+        "estimate_lines": 40,
+        "n": 2,
+        "paths": [
+          "src/retry.rs"
+        ],
+        "reason": "it fits",
+        "stories": [
+          2
+        ]
+      }
+    ],
+    "id": "P-0001",
+    "state": "proposed",
+    "stories": [
+      {
+        "criteria": [
+          "A failed delivery is retried"
+        ],
+        "n": 1,
+        "priority": "next",
+        "reason": "normal work",
+        "request": "Retry webhooks",
+        "title": "Retry webhooks"
+      },
+      {
+        "criteria": [
+          "The page lists the retries"
+        ],
+        "n": 2,
+        "priority": "next",
+        "reason": "normal work",
+        "request": "Show the retries",
+        "title": "Show retries"
+      },
+      {
+        "criteria": [
+          "A retry stops after 6 attempts"
+        ],
+        "n": 3,
+        "priority": "next",
+        "reason": "normal work",
+        "request": "Stop at 6",
+        "title": "Cap retries"
+      }
+    ]
+  }
+}

@@ -44,3 +44,12 @@ after you, and you never change files.
 
 If the request is too unclear to write any criterion, return an empty
 `criteria` list and say what is unclear in `reason`.
+
+## When the prompt has a list of requests
+
+Return `stories`: one story per request, in the same order, never fewer and
+never more. Read the whole list first, so stories don't contradict each other
+and each says only what its own request asks for. Don't join or split
+requests: the Lead does that. When two requests ask for the same thing, write
+both stories and say so in the second one's `reason`; `duplicate_of` is only
+for items that are already open.

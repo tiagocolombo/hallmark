@@ -43,6 +43,9 @@ pub enum Cmd {
     Doctor,
     /// Create an item and its worktree.
     New(NewArgs),
+    /// Plan a list of requests together, or show a plan. Creates no items
+    /// (spends usage).
+    Plan(PlanArgs),
     /// Turn the current branch, or an open PR, into an item; reopens a shipped one.
     Adopt(AdoptArgs),
     /// Items by state, or one item in detail.
@@ -712,6 +715,19 @@ pub struct StatsArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct PlanArgs {
+    /// The requests, one per argument; or one plan's ID (P-3) to show it.
+    #[arg(conflicts_with_all = ["file", "open"])]
+    pub requests: Vec<String>,
+    /// Read the requests from this file, one per paragraph (`-` for stdin).
+    #[arg(long, conflicts_with = "open")]
+    pub file: Option<std::path::PathBuf>,
+    /// List the plans that aren't applied.
+    #[arg(long)]
+    pub open: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct EvalArgs {
     /// The items to replay (default: every reverted item, newest first).
     /// With `--role pm`, the names of the cases to run (default: all).
@@ -1209,6 +1225,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Init(a)) => init::init(cwd, a, mode),
         Some(Cmd::Doctor) => doctor::doctor(cwd),
         Some(Cmd::New(a)) => new::new(cwd, a, mode),
+        Some(Cmd::Plan(a)) => plan::plan(cwd, a),
         Some(Cmd::Adopt(a)) => new::adopt(cwd, a),
         Some(Cmd::Status(a)) => status::status(cwd, a.id.as_deref(), a.all, a.open, false),
         Some(Cmd::Log(a)) => status::log(cwd, a),

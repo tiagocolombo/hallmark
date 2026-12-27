@@ -86,3 +86,21 @@ other; documentation in one directory and an independent tool in another.
 - `paths` and `estimate_lines` for the request as a whole.
 - `reason`: one or two sentences: why this decision; for a split, why the
   parts are independent.
+
+## When the prompt has numbered stories
+
+You plan the whole list at once and return `decisions`, in the order to build
+them. The rules above for `merge`, `follow_up`, `duplicate` and `new` hold for
+each one; there are no parallel parts in a list.
+
+- **Every story is in exactly one decision.** `stories` has its number.
+- **Group** stories in one decision when they change the same files for a
+  compatible reason, or ask for the same thing, and one review can hold them:
+  the estimate for the group stays under the line limit in the prompt. Don't
+  group stories only because they are small.
+- **Order.** `after` names what a decision can't be built without: another
+  decision of this list by its place (`D1` is the first), or an open item
+  (`H-0042`). Leave it empty when the work can start now. Never make a circle.
+- `paths` and `estimate_lines` are for the decision as a whole.
+- `reason` says why this decision, and for a group why these stories belong
+  together.

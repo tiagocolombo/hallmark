@@ -347,7 +347,7 @@ Agents are the primary users of `hall`, so the command line is an API.
 | 0 | done | — |
 | 1 | internal error | `INTERNAL`, `COMMAND_FAILED`, `GH_UNAVAILABLE`, `RUN_FAILED` |
 | 2 | bad arguments | `USAGE`, `INVALID_VERDICT` |
-| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND`, `PROJECT_NOT_FOUND` |
+| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND`, `PROJECT_NOT_FOUND`, `PLAN_NOT_FOUND` |
 | 4 | wrong state | `WRONG_STATE`, `ITEM_IN_REVIEW`, `DIRTY_WORKTREE`, `ALREADY_ANSWERED`, `CHILDREN_OPEN`, `MERGE_CONFLICT`, `BUDGET_EXCEEDED` |
 | 5 | gate denied | `GATE_DENIED` |
 | 6 | checks failed | `CHECKS_FAILED` |
@@ -401,6 +401,7 @@ $ echo $?
 | `hall verdict --file <json>` | assayer, you | Records a schema-checked verdict. Refused to agents (`GATE_DENIED`); yours is a human override, named as one in the report, the note and the PR comment. |
 | `hall history [--rejected] [--lens] [--since]` | you | Closed and dropped items, and why things were rejected. |
 | `hall stats [--since] [--all]` | you | How the loop is doing: reviews to approval, what became of each finding, the reviewer's noise by lens, disputes (ADR 0056). |
+| `hall plan "<request>"… \| --file <path> \| P-<n> \| --open` | you, your session | Plans a list of requests together and records the plan (`P-0001`); shows one, or lists the ones not applied. Creates no items; spends usage (ADR 0068). |
 | `hall threads [<id>\|<thread>] [--kind] [--status] [--limit]` | you | The agents' conversations as Q&A threads folded from the journal: findings with their checks, answers and rulings, refuted findings, planning, questions (ADR 0070). |
 | `hall eval [<id>…] [--since] [--limit] [--dry-run]` | you | The reviewer eval: today's reviewer replayed on the reverted changes, scored against the revert then and now; spends usage, never run by the daemon (ADR 0065). |
 | `hall eval --role pm [<case>…] [--limit] [--jobs] [--dry-run]` | you | The planner eval: today's Product Manager and Lead on an embedded set of labelled requests, scored by code; creates nothing, spends the review budget ([ADR 0087](decisions/0087-measured-quality.md)). |
@@ -812,6 +813,17 @@ the repo lock; the state doesn't change, and `event::request_of` and
 item whose request names its target, and `planned { decision, target }`
 records it. A duplicate creates nothing. Anything refused, or any failure,
 makes one new item with the reason.
+
+`hall plan` plans a list (`intake::plan_list`): the same two roles, one run
+each over the whole list, on `schemas/stories.json` and
+`schemas/decisions.json`. `plans::check` puts every story in exactly one
+decision, runs each decision through the rules above (`intake::check`; merges
+into one item add up), keeps a group under the line limit and on one side of
+`security_review`, and breaks circles in `after`. What fails becomes one new
+item per story, and `changed` says why. The plan is a journal of its own,
+`plans/P-0001/events.jsonl` (`stories`, `planned`), folded by `plans::fold`;
+it isn't in the SQLite index. Nothing falls back here: a run that fails or
+is blocked is an error, and records nothing. Applying a plan isn't built yet.
 
 ## Parallel parts (Stage 2, ADR 0024)
 

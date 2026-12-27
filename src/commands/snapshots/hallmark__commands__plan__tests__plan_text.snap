@@ -1,0 +1,20 @@
+---
+source: src/commands/plan.rs
+expression: out.render()
+---
+P-0001 · 3 stories in 2 decisions · proposed, nothing is created yet
+
+D1 new · about 40 lines
+   It fits.
+   1. Retry [next]
+      - Retry works
+   3. Cap [next]
+      - Cap works
+
+D2 follow-up H-0004 · after D1, H-0004
+   It fits.
+   2. Export [next]
+      - Export works
+
+Hallmark changed the Lead's plan:
+  - story 2 is one new item: the Lead left it out
