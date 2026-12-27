@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.52](https://github.com/tiagocolombo/hallmark/compare/v0.3.51...v0.3.52) - 2026-12-27
+
+### Added
+
+- score the planning method in the PM eval ([#252](https://github.com/tiagocolombo/hallmark/pull/252))
+
 ## [0.3.51](https://github.com/tiagocolombo/hallmark/compare/v0.3.50...v0.3.51) - 2026-12-27
 
 ### Added
