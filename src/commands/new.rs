@@ -1546,7 +1546,7 @@ fn clip_lines(s: &str, max: usize) -> String {
 }
 
 /// The first line of a request, trimmed to a title.
-fn title_from(request: &str) -> String {
+pub(super) fn title_from(request: &str) -> String {
     let line = request
         .lines()
         .find(|l| !l.trim().is_empty())

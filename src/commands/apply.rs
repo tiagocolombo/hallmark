@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::new::{backlogged, follows, scope_into};
+use super::new::{backlogged, follows, scope_into, title_from};
 use crate::board::{self, Card};
 use crate::error::Result;
 use crate::event::Body;
@@ -98,11 +98,19 @@ pub fn apply(repo: &Repo, id: &str) -> Result<Response> {
 }
 
 fn reply(plan: Plan, changed: bool) -> Response {
-    let next = vec![
+    // What was merged is in started work now: someone has to build it.
+    let mut next: Vec<String> = Vec::new();
+    for a in &plan.applied {
+        let show = format!("hall status {}", a.item);
+        if a.outcome == Outcome::Merged && !next.contains(&show) {
+            next.push(show);
+        }
+    }
+    next.extend([
         "hall next --start".to_string(),
         "hall status --open".into(),
         format!("hall plan {}", plan.id),
-    ];
+    ]);
     Response::new(ApplyOut { changed, plan }, next)
 }
 
@@ -171,8 +179,16 @@ fn stories<'a>(plan: &'a Plan, step: &Step) -> Vec<&'a Planned> {
 }
 
 fn title(stories: &[&Planned]) -> String {
-    let titles: Vec<&str> = stories.iter().map(|s| s.story.title.as_str()).collect();
+    let titles: Vec<String> = stories.iter().map(|s| name(s)).collect();
     clip(&titles.join("; "), 72)
+}
+
+/// The story's title, or else its request's first line, as `hall new` has it.
+fn name(p: &Planned) -> String {
+    match p.story.title.trim() {
+        "" => title_from(&p.request),
+        t => t.to_string(),
+    }
 }
 
 /// The stories' requests as typed, then the Lead's advice.
@@ -181,7 +197,7 @@ fn request(stories: &[&Planned], approach: &str) -> String {
         [one] => one.request.trim().to_string(),
         many => many
             .iter()
-            .map(|p| format!("{}:\n{}", p.story.title, p.request.trim()))
+            .map(|p| format!("{}:\n{}", name(p), p.request.trim()))
             .collect::<Vec<_>>()
             .join("\n\n"),
     };
@@ -237,7 +253,7 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
         .flat_map(|s| s.story.criteria.iter().cloned())
         .collect();
     let mut request = request(&stories, &step.approach);
-    let after = after(repo, plan, step)?;
+    let mut after = after(repo, plan, step)?;
     let mut decision = step.decision;
     let mut reason = step.reason.clone();
 
@@ -269,8 +285,20 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
             match merged {
                 Ok(_) => return Ok(done(Outcome::Merged, target, reason)),
                 Err(why) => {
-                    decision = Decision::New;
                     reason = format!("{why}; made one new item instead");
+                    // While the target is open its work isn't on the base,
+                    // so the new item follows it.
+                    let item = repo.hall.load_item(target)?;
+                    if item.state.is_terminal() {
+                        decision = Decision::New;
+                    } else {
+                        decision = Decision::FollowUp;
+                        request = follows(repo, target, &request, true);
+                        let first = item.parent.unwrap_or(target);
+                        if !after.contains(&first) {
+                            after.push(first);
+                        }
+                    }
                 }
             }
         }

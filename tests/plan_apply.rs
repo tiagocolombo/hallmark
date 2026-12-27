@@ -5,7 +5,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Env, Reply, git};
+use common::{Env, Reply, commit_file, git};
+use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
 fn story(title: &str, priority: &str) -> Value {
@@ -200,6 +201,10 @@ fn an_applied_plan_is_shown_and_never_applied_twice() {
     let shown = env.hall(&env.repo, &["plan", "P-1"]);
     assert_eq!(shown.json["plan"]["state"], "applied");
     assert_eq!(shown.json["plan"]["applied"][0]["item"], "H-0001");
+    assert_eq!(
+        shown.json["next"],
+        json!(["hall next --start", "hall status --open"])
+    );
     let open = env.hall(&env.repo, &["plan", "--open"]);
     assert_eq!(open.json["plans"], json!([]));
 
@@ -320,6 +325,122 @@ fn a_merge_its_target_cannot_take_any_more_is_one_new_item() {
     assert!(why(2).contains("H-0002 is not open"), "{}", why(2));
     assert_eq!(scopes(&env, "H-0001").len(), 1);
     assert_eq!(show(&env, "H-0003")["state"], "backlog");
+    // The one meant for an open item follows it; a dropped one has no work
+    // to wait for.
+    let c = created(&env, "H-0003");
+    assert_eq!(c["backlog"]["after"], json!(["H-0001"]));
+    assert!(c["request"].as_str().unwrap().starts_with("Follows H-0001"));
+    assert_eq!(created(&env, "H-0004")["backlog"].get("after"), None);
+}
+
+#[test]
+fn a_merge_is_refused_once_its_target_reaches_a_security_path() {
+    let env = Env::initialized();
+    let config = env.repo.join(".hallmark.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let rest: String = text
+        .lines()
+        .filter(|l| !l.starts_with("security_review"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&config, format!("security_review = [\"auth.rs\"]\n{rest}")).unwrap();
+    let (_, wt) = env.new_item("Webhooks");
+    plan(
+        &env,
+        &[("Retry", "next")],
+        json!([step(&[1], "merge", "H-0001", &[])]),
+    );
+    commit_file(&wt, "auth.rs", "fn login() {}\n");
+    let r = apply(&env, "P-1");
+    assert_eq!(done(&r), all(&[(1, "created", "H-0002")]));
+    let why = r.json["plan"]["applied"][0]["reason"].as_str().unwrap();
+    assert!(why.contains("security_review"), "{why}");
+    assert!(scopes(&env, "H-0001").is_empty());
+}
+
+#[test]
+fn a_parts_work_counts_in_its_parent_and_arrives_with_it() {
+    let env = Env::initialized();
+    env.new_item("Webhooks");
+    let part = env.hall(
+        &env.repo,
+        &["new", "--title", "Queue", "--parent", "H-0001"],
+    );
+    assert_eq!(part.code, 0, "{}", part.stdout);
+    let wt = PathBuf::from(part.json["worktree"].as_str().unwrap());
+    plan(
+        &env,
+        &[("Retry", "next"), ("Show", "next")],
+        json!([
+            step(&[1], "merge", "H-0001", &[]),
+            step(&[2], "follow_up", "H-0002", &[]),
+        ]),
+    );
+    // The parent's own branch has nothing; its part has 395 lines.
+    commit_file(&wt, "big.rs", &"x\n".repeat(395));
+
+    let r = apply(&env, "P-1");
+    assert_eq!(
+        done(&r),
+        all(&[(1, "created", "H-0003"), (2, "created", "H-0004")])
+    );
+    let why = r.json["plan"]["applied"][0]["reason"].as_str().unwrap();
+    assert!(why.contains("intake.max_item_lines (400)"), "{why}");
+    assert!(scopes(&env, "H-0001").is_empty());
+    assert_eq!(
+        created(&env, "H-0004")["backlog"]["after"],
+        json!(["H-0001"])
+    );
+}
+
+#[test]
+fn the_reply_says_what_became_of_each_decision() {
+    let env = Env::initialized();
+    let (_, wt) = env.new_item("Webhooks");
+    env.new_item("Export");
+    plan(
+        &env,
+        &[
+            ("Show", "next"),
+            ("Retry", "next"),
+            ("Cap", "next"),
+            ("CSV", "next"),
+        ],
+        json!([
+            step(&[1], "new", "", &[]),
+            step(&[2], "merge", "H-0001", &[]),
+            step(&[3], "merge", "H-0001", &[]),
+            step(&[4], "duplicate", "H-0002", &[]),
+        ]),
+    );
+    commit_file(&wt, "big.rs", &"x\n".repeat(330));
+    let dropped = env.hall(&env.repo, &["drop", "H-0002", "--reason", "no"]);
+    assert_eq!(dropped.code, 0, "{}", dropped.stdout);
+
+    let r = apply(&env, "P-1");
+    assert_json_snapshot!("apply_reply", r.json, { ".plan.created_at" => "[time]" });
+
+    // The same reply as a terminal shows it, from what was written.
+    forget(&env, &[1, 2, 3, 4]);
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let text = hallmark::commands::apply::apply(&repo, "P-1").unwrap().text;
+    let want = "Applied P-0001. New items are in the backlog.\n\n\
+                D1 created H-0003\n   Show\n   it fits\n\
+                D2 added to H-0001\n   Retry\n   it fits\n\
+                D3 created H-0004\n   Cap\n   \
+                H-0001 can't take the request: its 370 changed lines plus an estimated 40 \
+                would pass intake.max_item_lines (400); made one new item instead\n\
+                D4 already covered by H-0002\n   CSV\n   \
+                it fits; H-0002 was dropped since, so use `hall new` if you still want it\n";
+    assert!(text.starts_with(want), "{text}");
+}
+
+#[test]
+fn a_story_without_a_title_is_named_by_its_request() {
+    let env = Env::initialized();
+    plan(&env, &[("", "next")], json!([step(&[1], "new", "", &[])]));
+    apply(&env, "P-1");
+    assert_eq!(show(&env, "H-0001")["title"], ", please");
 }
 
 #[test]
