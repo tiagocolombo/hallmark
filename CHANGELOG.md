@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.53](https://github.com/tiagocolombo/hallmark/compare/v0.3.52...v0.3.53) - 2026-12-27
+
+### Fixed
+
+- Plan against the base branch, not the main checkout ([#254](https://github.com/tiagocolombo/hallmark/pull/254))
+
 ## [0.3.52](https://github.com/tiagocolombo/hallmark/compare/v0.3.51...v0.3.52) - 2026-12-27
 
 ### Added
