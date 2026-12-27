@@ -10,7 +10,8 @@ the Applying section, these are not built: applying a plan of only new items at
 once, applying at once in a headless run, `--yes`, `--no-merge`, and starting
 the first startable item. The rest is
 proposed. Amends 0008 (a new state), 0024 (the Front
-Desk), 0036 (the test audit) and 0057 (the PR description). Amended by 0076,
+Desk), 0031 (`replan_failed` reaches the inbox), 0036 (the test audit) and 0057
+(the PR description). Amended by 0076,
 0084, 0085 and 0092.
 
 ## Context

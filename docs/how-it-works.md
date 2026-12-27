@@ -412,7 +412,10 @@ once), or a daemon that stopped without being told to (`daemon_stopped`;
 its `daemon.log` usually holds the reason, though a killed process writes nothing, [ADR 0073](decisions/0073-the-daemon-survives-a-file-handle-burst.md)), or a merged PR that was reverted on its base (`reverted`: the loop
 missed something, and the entry asks which layer should have caught it;
 dismiss it or start the follow-up,
-[ADR 0061](decisions/0061-a-revert-is-a-signal.md)). Hallmark tells you in Claude Code (a hook and
+[ADR 0061](decisions/0061-a-revert-is-a-signal.md)), or a plan's answered
+stories that the daemon failed twice to plan again (`replan_failed`;
+`hall plan again P-1` tries once more,
+[ADR 0068](decisions/0068-planning-like-a-team.md)). Hallmark tells you in Claude Code (a hook and
 the status line), in the terminal app and the web app (`hall web`), with a desktop notification, and on
 your phone through [ntfy](https://ntfy.sh), Telegram or Slack, plus an
 optional morning digest.
