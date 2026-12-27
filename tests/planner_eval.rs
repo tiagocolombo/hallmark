@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::Env;
+use common::{Env, git};
+use hallmark::output::Render;
+use hallmark::planner_eval::{CaseOut, PlannerOut, PlannerTotals, Score, Tally};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
@@ -126,6 +128,27 @@ fn a_failed_run_is_said_in_its_case_and_the_rest_go_on() {
 }
 
 #[test]
+fn a_failed_lead_run_is_reported_and_not_scored() {
+    let env = Env::initialized();
+    let r = eval(
+        &env,
+        json!([
+            pm(&["x"], "next", ""),
+            { "role": "eval", "fail": "timeout" },
+            pm(&["Sessions last 7 days"], "next", ""),
+            lead("new", ""),
+        ]),
+        &["feature-page-size", "feature-short-complete"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(r.json["cases"][0].get("score").is_none());
+    let why = skipped(&r, 0);
+    assert!(why.contains("the Lead's run failed"), "{why}");
+    assert_eq!(r.json["cases"][1]["score"]["decision"], true);
+    assert_eq!(r.json["totals"]["ran"], 1);
+}
+
+#[test]
 fn a_limit_stops_the_cases_that_have_not_started() {
     let env = Env::initialized();
     let r = eval(
@@ -146,6 +169,165 @@ fn a_limit_stops_the_cases_that_have_not_started() {
         r.json["cases"][1]["skipped"],
         "not run: an earlier case was stopped"
     );
+}
+
+/// Sets the review room's daily cap, which the eval spends (role `eval`).
+fn cap_review(env: &Env, daily: &str) {
+    let path = env.repo.join(".hallmark.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&format!("\n[budget.review]\ndaily = \"{daily}\"\n"));
+    std::fs::write(&path, text).unwrap();
+    git(&env.repo, &["commit", "-q", "-am", "cap review"]);
+}
+
+/// A run that alone passes a `$0.10` cap.
+fn dear(mut step: Value) -> Value {
+    step["cost_usd"] = json!(0.2);
+    step
+}
+
+const THREE: [&str; 3] = ["feature-page-size", "feature-short-complete", "bug-outage"];
+const NOT_RUN: &str = "not run: an earlier case was stopped";
+
+fn skipped(r: &common::Reply, i: usize) -> &str {
+    r.json["cases"][i]["skipped"].as_str().unwrap_or_default()
+}
+
+#[test]
+fn a_spent_budget_runs_nothing_and_says_why() {
+    let env = Env::initialized();
+    cap_review(&env, "$0");
+    let r = eval(&env, json!([]), &THREE);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(env.fake_calls().is_empty());
+    let why = skipped(&r, 0);
+    assert!(why.contains("the Product Manager did not run"), "{why}");
+    assert!(why.contains("daily cap"), "{why}");
+    assert_eq!(skipped(&r, 1), NOT_RUN);
+    assert_eq!(skipped(&r, 2), NOT_RUN);
+}
+
+#[test]
+fn a_cap_reached_by_the_product_manager_stops_before_the_lead() {
+    let env = Env::initialized();
+    cap_review(&env, "$0.10");
+    let r = eval(&env, json!([dear(pm(&["x"], "next", ""))]), &THREE);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(env.fake_calls().len(), 1);
+    let why = skipped(&r, 0);
+    assert!(why.contains("the Lead did not run"), "{why}");
+    assert!(why.contains("daily cap"), "{why}");
+    assert!(r.json["cases"][0].get("score").is_none());
+    assert_eq!(skipped(&r, 1), NOT_RUN);
+}
+
+#[test]
+fn a_run_is_booked_to_the_room_whose_cap_it_is_checked_against() {
+    let env = Env::initialized();
+    cap_review(&env, "$0.10");
+    let steps = json!([pm(&["x"], "next", ""), dear(lead("new", ""))]);
+    let r = eval(&env, steps, &THREE);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(env.fake_calls().len(), 2);
+    assert!(r.json["cases"][0].get("score").is_some());
+    let why = skipped(&r, 1);
+    assert!(why.contains("Assay Office reached its daily cap"), "{why}");
+    assert_eq!(skipped(&r, 2), NOT_RUN);
+
+    let u = env.hall(&env.repo, &["usage", "--by", "room"]);
+    let rooms: Vec<&str> = u.json["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(rooms, ["assay"], "{}", u.stdout);
+}
+
+fn case_out(name: &str, score: Option<Score>, skipped: Option<&str>) -> CaseOut {
+    CaseOut {
+        name: name.into(),
+        request: "Sessions last 7 days instead of 30.".into(),
+        kind: "feature".into(),
+        method: "direct".into(),
+        score,
+        answer: None,
+        skipped: skipped.map(String::from),
+        model: None,
+        cost_usd: None,
+    }
+}
+
+#[test]
+fn the_text_report_is_pinned() {
+    let right = Score {
+        duplicate: Some(true),
+        ..Default::default()
+    };
+    let wrong = Score {
+        priority: Some(false),
+        lost: vec!["410".into()],
+        ..Default::default()
+    };
+    let tally = |right, of| Tally { right, of };
+    let out = PlannerOut {
+        role: "pm".into(),
+        dry_run: false,
+        cases: vec![
+            case_out("one", Some(right), None),
+            case_out("two", Some(wrong), None),
+            case_out("three", None, Some("the Lead's run failed: it timed out")),
+        ],
+        totals: PlannerTotals {
+            cases: 3,
+            ran: 2,
+            duplicate: tally(1, 2),
+            priority: tally(0, 1),
+            details: tally(3, 4),
+            unclear: tally(2, 2),
+            decision: tally(1, 3),
+            not_answered: vec!["type".into(), "method".into()],
+            cost_usd: 0.031,
+        },
+    };
+    let expected = [
+        "3 cases",
+        "",
+        "one  · feature · direct",
+        "  all right",
+        "two  · feature · direct",
+        "  wrong: priority, lost 410",
+        "three  · feature · direct",
+        "  the Lead's run failed: it timed out",
+        "",
+        "duplicate     1 of 2",
+        "priority      0 of 1",
+        "details kept  3 of 4",
+        "unclear       2 of 2",
+        "decision      1 of 3",
+        "not answered  type, method",
+        "ran 2 of 3 · $0.03",
+        "",
+    ];
+    assert_eq!(out.render(), expected.join("\n"));
+
+    let dry = PlannerOut {
+        role: "pm".into(),
+        dry_run: true,
+        cases: vec![case_out("one", None, None)],
+        totals: PlannerTotals {
+            cases: 1,
+            ..Default::default()
+        },
+    };
+    let expected = [
+        "1 case (dry run)",
+        "",
+        "one  · feature · direct",
+        "  Sessions last 7 days instead of 30.",
+        "",
+    ];
+    assert_eq!(dry.render(), expected.join("\n"));
 }
 
 #[test]

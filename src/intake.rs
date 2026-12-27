@@ -272,6 +272,10 @@ fn run(
         Err(e) => return Ran::Skipped(format!("{who} could not start: {}", e.message)),
     };
     req.role = on.book_to.unwrap_or(role).to_string();
+    // The run is booked to the room whose cap it is checked against.
+    if let Some(r) = on.book_to.and_then(crate::budget::role_of) {
+        req.room = r.room().into();
+    }
     req.model = Some(model.to_string());
     req.json_schema = Some(crate::plugin::file(schema).into());
     req.allowed_tools = ["Read", "Grep", "Glob", "StructuredOutput"]
