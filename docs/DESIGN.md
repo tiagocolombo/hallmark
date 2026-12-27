@@ -164,6 +164,9 @@ $(git rev-parse --git-common-dir)/hallmark/   shared by every worktree, never co
 │  ├─ item.json           cached snapshot (title, branch, worktree, state)
 │  └─ runs/               each headless run, streamed as it happens:
 │                         <stamp>-<role>.jsonl, plus .lock, .stderr and prompts
+├─ plans/P-0001/
+│  ├─ events.jsonl        a plan's journal, append-only
+│  └─ runs/               the Product Manager's and Lead's runs behind it
 ├─ events.jsonl           repo-level events: prompts and notifications from
 │                         sessions with no item, gate denials
 ├─ sessions/<id>.json     session → item binding, transcript byte offset

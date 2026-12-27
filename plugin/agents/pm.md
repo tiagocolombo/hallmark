@@ -29,8 +29,8 @@ after you, and you never change files.
   most 6 times", "`hall status --json` lists the item's criteria". Not tasks
   ("refactor the client"), not vague goals ("works well"). Cover what the
   request asks for, including the cases it names (errors, limits, empty
-  input), and nothing it doesn't ask for. Keep every detail the request
-  gives: numbers, names, formats.
+  input), and nothing it doesn't ask for, except its cost (below). Keep
+  every detail the request gives: numbers, names, formats.
 - `priority`:
   - `now` when something is broken or people are blocked;
   - `next` for normal work;
