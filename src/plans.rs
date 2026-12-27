@@ -396,50 +396,6 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
         }
     }
 
-    // Each decision by the rules one request goes by. What merges into the
-    // same item adds up.
-    let mut board = c.board.to_vec();
-    for (i, r) in raw.iter().enumerate() {
-        if bad[i].is_some() {
-            continue;
-        }
-        let checks = Checks {
-            board: &board,
-            ..*c
-        };
-        let one = RawPlan {
-            decision: r.decision.clone(),
-            target: r.target.clone(),
-            reason: r.reason.clone(),
-            paths: r.paths.clone(),
-            estimate_lines: r.estimate_lines,
-            ..Default::default()
-        };
-        match intake::check(&one, &checks) {
-            Err(why) => bad[i] = Some(why),
-            Ok((Decision::Merge, target)) => {
-                if let Some(card) = board.iter_mut().find(|k| Some(k.id) == target) {
-                    card.lines += r.estimate_lines;
-                }
-            }
-            Ok((Decision::New | Decision::FollowUp, _)) if stories[i].len() > 1 => {
-                if r.estimate_lines > c.max_lines {
-                    bad[i] = Some(format!(
-                        "its stories together are an estimated {} lines, over \
-                         intake.max_item_lines ({})",
-                        r.estimate_lines, c.max_lines
-                    ));
-                } else if intake::mixes_security(c.security, &r.paths) {
-                    bad[i] = Some(
-                        "its stories would mix a security_review path with paths outside them"
-                            .into(),
-                    );
-                }
-            }
-            Ok(_) => {}
-        }
-    }
-
     // What each one waits for: decisions of this plan, or open items.
     let mut after: Vec<Vec<After>> = Vec::new();
     for (i, r) in raw.iter().enumerate() {
@@ -467,16 +423,89 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
         }
         after.push(mine.into_iter().collect());
     }
-    let mut circular = Vec::new();
-    for i in 0..raw.len() {
-        if waits_for_itself(i, &after) {
-            circular.push(i);
+
+    // An item waits for what merges into it, so a merge can close a circle
+    // through its target. Such a merge is refused, and its waits stay: as a
+    // new item it holds nothing up.
+    let by_itself: Vec<Option<(Decision, Option<ItemId>)>> =
+        raw.iter().map(|r| intake::check(&one(r), c).ok()).collect();
+    let built_on: Vec<Option<ItemId>> = by_itself
+        .iter()
+        .map(|k| match k {
+            Some((Decision::FollowUp, target)) => *target,
+            _ => None,
+        })
+        .collect();
+    let mut merges: Vec<Option<ItemId>> = by_itself
+        .iter()
+        .zip(&bad)
+        .map(|(k, bad)| match k {
+            Some((Decision::Merge, target)) if bad.is_none() => *target,
+            _ => None,
+        })
+        .collect();
+    loop {
+        let g = graph(&after, &merges, &built_on);
+        let Some(i) = (0..raw.len()).find(|&i| merges[i].is_some() && reaches(&g, i, i)) else {
+            break;
+        };
+        if let Some(target) = merges[i].take() {
+            bad[i] = Some(format!(
+                "it waits for itself: it comes after what waits for {target}, which would take it"
+            ));
         }
     }
-    for i in circular {
-        bad[i].get_or_insert("it waits for itself, through what it comes after".into());
-        // Kept, the circle would come back between the new items.
-        after[i].retain(|a| matches!(a, After::Item(_)));
+    // Circles among the decisions themselves. Only the waits that lead back go.
+    let none = vec![None; raw.len()];
+    let g = graph(&after, &none, &none);
+    for i in 0..raw.len() {
+        if reaches(&g, i, i) {
+            bad[i].get_or_insert("it waits for itself, through what it comes after".into());
+            // Kept, the circle would come back between the new items.
+            after[i].retain(|a| match a {
+                After::Decision(d) => {
+                    let d = *d as usize - 1;
+                    d != i && !reaches(&g, d, i)
+                }
+                After::Item(_) => true,
+            });
+        }
+    }
+
+    // Each decision by the rules one request goes by. What merges into the
+    // same item adds up, counting only the merges that stand.
+    let mut board = c.board.to_vec();
+    for (i, r) in raw.iter().enumerate() {
+        if bad[i].is_some() {
+            continue;
+        }
+        let checks = Checks {
+            board: &board,
+            ..*c
+        };
+        match intake::check(&one(r), &checks) {
+            Err(why) => bad[i] = Some(why),
+            Ok((Decision::Merge, target)) => {
+                if let Some(card) = board.iter_mut().find(|k| Some(k.id) == target) {
+                    card.lines += r.estimate_lines;
+                }
+            }
+            Ok((Decision::New | Decision::FollowUp, _)) if stories[i].len() > 1 => {
+                if r.estimate_lines > c.max_lines {
+                    bad[i] = Some(format!(
+                        "its stories together are an estimated {} lines, over \
+                         intake.max_item_lines ({})",
+                        r.estimate_lines, c.max_lines
+                    ));
+                } else if intake::mixes_security(c.security, &r.paths) {
+                    bad[i] = Some(
+                        "its stories would mix a security_review path with paths outside them"
+                            .into(),
+                    );
+                }
+            }
+            Ok(_) => {}
+        }
     }
 
     // Number what is left.
@@ -554,17 +583,47 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
         step.after = mine.into_iter().collect();
     }
     // A story that moved between decisions can close a new circle.
+    let targets = |d: Decision| -> Vec<Option<ItemId>> {
+        steps
+            .iter()
+            .map(|s| s.target.filter(|_| s.decision == d))
+            .collect()
+    };
+    let (merges, built_on) = (targets(Decision::Merge), targets(Decision::FollowUp));
     for i in 0..steps.len() {
         let after: Vec<Vec<After>> = steps.iter().map(|s| s.after.clone()).collect();
-        if waits_for_itself(i, &after) {
-            steps[i].after.retain(|a| matches!(a, After::Item(_)));
+        let g = graph(&after, &merges, &built_on);
+        if !reaches(&g, i, i) {
+            continue;
+        }
+        let before = steps[i].after.len();
+        steps[i].after.retain(|a| {
+            let next = match a {
+                After::Decision(d) => vec![*d as usize - 1],
+                After::Item(id) => merging(&merges, *id),
+            };
+            !next.into_iter().any(|j| j == i || reaches(&g, j, i))
+        });
+        if steps[i].after.len() < before {
             changed.push(format!(
-                "D{} no longer waits for other decisions: it would wait for itself",
+                "D{} no longer waits for some of what it came after: it would wait for itself",
                 i + 1
             ));
         }
     }
     (steps, changed)
+}
+
+/// The Lead's decision as a single request's, for [`intake::check`].
+fn one(r: &RawStep) -> RawPlan {
+    RawPlan {
+        decision: r.decision.clone(),
+        target: r.target.clone(),
+        reason: r.reason.clone(),
+        paths: r.paths.clone(),
+        estimate_lines: r.estimate_lines,
+        ..Default::default()
+    }
 }
 
 /// Story `s` as one new item of its own.
@@ -583,20 +642,47 @@ fn alone(n: u32, s: u32, after: Vec<After>, why: &str) -> Step {
     }
 }
 
-/// Whether decision `start` (from 0) is among what it waits for.
-fn waits_for_itself(start: usize, after: &[Vec<After>]) -> bool {
+/// The decisions that merge into `item`, by index.
+fn merging(merges: &[Option<ItemId>], item: ItemId) -> Vec<usize> {
+    (0..merges.len())
+        .filter(|&j| merges[j] == Some(item))
+        .collect()
+}
+
+/// The decisions each decision (from 0) waits for: those it names, and those
+/// that merge into an open item it comes after or follows up (`built_on`).
+fn graph(
+    after: &[Vec<After>],
+    merges: &[Option<ItemId>],
+    built_on: &[Option<ItemId>],
+) -> Vec<Vec<usize>> {
+    after
+        .iter()
+        .zip(built_on)
+        .map(|(mine, on)| {
+            let mut next: Vec<usize> = on.iter().flat_map(|id| merging(merges, *id)).collect();
+            for a in mine {
+                match a {
+                    After::Decision(d) => next.push(*d as usize - 1),
+                    After::Item(id) => next.extend(merging(merges, *id)),
+                }
+            }
+            next
+        })
+        .collect()
+}
+
+/// Whether `from` waits for `to`, directly or through others.
+fn reaches(graph: &[Vec<usize>], from: usize, to: usize) -> bool {
     let mut seen = BTreeSet::new();
-    let mut todo = vec![start];
+    let mut todo = vec![from];
     while let Some(i) = todo.pop() {
-        for a in &after[i] {
-            if let After::Decision(d) = a {
-                let d = *d as usize - 1;
-                if d == start {
-                    return true;
-                }
-                if seen.insert(d) {
-                    todo.push(d);
-                }
+        for &d in &graph[i] {
+            if d == to {
+                return true;
+            }
+            if seen.insert(d) {
+                todo.push(d);
             }
         }
     }
@@ -812,10 +898,74 @@ mod tests {
     }
 
     #[test]
+    fn breaking_a_circle_keeps_the_waits_outside_it() {
+        let (steps, changed) = run(
+            vec![
+                raw(&[1], "new", "", &["D2", "D3"], 10),
+                raw(&[2], "new", "", &["D1"], 10),
+                raw(&[3], "new", "", &[], 10),
+            ],
+            3,
+        );
+        assert_eq!(
+            shape(&steps),
+            ["D1 new [1] after D3", "D2 new [2]", "D3 new [3]"]
+        );
+        assert_eq!(changed.len(), 2, "{changed:?}");
+    }
+
+    #[test]
+    fn a_circle_through_a_merges_target_refuses_the_merge() {
+        // Directly, through another decision, and through a follow-up, which
+        // builds on the target without saying so.
+        let (steps, changed) = run(vec![raw(&[1], "merge", "H-0001", &["H-0001"], 10)], 1);
+        assert_eq!(shape(&steps), ["D1 new [1] after H-0001"]);
+        assert!(changed[0].contains("waits for itself"), "{changed:?}");
+        for (decision, target, after) in
+            [("new", "", &["H-0001"][..]), ("follow_up", "H-0001", &[])]
+        {
+            let (steps, changed) = run(
+                vec![
+                    raw(&[1], "merge", "H-0001", &["D2"], 10),
+                    raw(&[2], decision, target, after, 10),
+                ],
+                2,
+            );
+            assert_eq!(steps[0].decision, Decision::New, "{:?}", shape(&steps));
+            assert_eq!(steps[0].after, [After::Decision(2)]);
+            assert_eq!(steps[1].decision.as_str(), decision);
+            assert_eq!(steps[1].after.len(), after.len());
+            assert_eq!(changed.len(), 1, "{changed:?}");
+        }
+        // Waiting for the merge's target alone is no circle.
+        let (_, changed) = run(
+            vec![
+                raw(&[1], "merge", "H-0001", &[], 10),
+                raw(&[2], "new", "", &["H-0001", "D1"], 10),
+            ],
+            2,
+        );
+        assert!(changed.is_empty(), "{changed:?}");
+    }
+
+    #[test]
+    fn a_refused_merge_uses_none_of_its_targets_lines() {
+        let (steps, changed) = run(
+            vec![
+                raw(&[1], "merge", "H-0001", &["D9"], 150),
+                raw(&[2], "merge", "H-0001", &[], 100),
+            ],
+            2,
+        );
+        assert_eq!(shape(&steps), ["D1 new [1]", "D2 merge [2] H-0001"]);
+        assert_eq!(changed.len(), 1, "{changed:?}");
+    }
+
+    #[test]
     fn a_circle_closed_by_a_moved_story_is_broken_too() {
         // Story 1 is in D1 and D2, so D2's other story holds both apart; D3
         // waits for D2, and D1 for D3.
-        let (steps, _) = run(
+        let (steps, changed) = run(
             vec![
                 raw(&[1], "new", "", &["D3"], 10),
                 raw(&[1, 2], "new", "", &[], 10),
@@ -823,10 +973,14 @@ mod tests {
             ],
             3,
         );
-        let after: Vec<Vec<After>> = steps.iter().map(|s| s.after.clone()).collect();
-        for i in 0..steps.len() {
-            assert!(!waits_for_itself(i, &after), "{:?}", shape(&steps));
-        }
+        assert_eq!(
+            shape(&steps),
+            ["D1 new [1]", "D2 new [2]", "D3 new [3] after D1 after D2"]
+        );
+        assert!(
+            changed.last().unwrap().contains("would wait for itself"),
+            "{changed:?}"
+        );
     }
 
     #[test]
