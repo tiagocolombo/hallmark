@@ -60,6 +60,7 @@ pub const ORDER: &[(&str, Tick)] = &[
     ("planner", crate::replan::tick),
     ("assayer", crate::assayer::tick),
     ("fixer", crate::fixer::tick),
+    ("builder", crate::builder::tick),
     ("shipper", crate::shipper::tick),
     ("delivery", crate::delivery::tick),
     ("delivery-watch", crate::delivery::watch_tick),

@@ -176,6 +176,7 @@ pub fn request(
         crate::config::Role::Fixer => "fixer",
         crate::config::Role::Intake => "intake",
         crate::config::Role::Librarian => "librarian",
+        crate::config::Role::Builder => crate::builder::ACTOR,
     };
     // Every run ignores MCP servers; read-only roles (reviewer, intake,
     // librarian) also ignore the checkout's settings and CLAUDE.md, so the
@@ -1403,6 +1404,44 @@ fn keep_stderr(req: &RunRequest, o: &RunOutcome) {
     {
         let _ = std::fs::write(p.with_extension("stderr"), &o.stderr);
     }
+}
+
+/// Records a finished run of `role` that didn't do its job, the way
+/// [`run_metered`] does a failed one: the first in a row is retried on the
+/// next tick, the second holds the item.
+pub fn failed(
+    repo: &Repo,
+    id: ItemId,
+    role: &str,
+    reason: String,
+) -> Result<crate::worker::Progress> {
+    use crate::worker::Progress;
+    let attempt = failures_in_a_row(&repo.hall.read_item(id)?, role) + 1;
+    record(
+        repo,
+        Some(id),
+        role,
+        Body::RunFailed {
+            role: role.into(),
+            reason: reason.clone(),
+            attempt,
+        },
+    )?;
+    repo.hall
+        .live(&format!("{id} {role} failed (attempt {attempt}): {reason}"));
+    if attempt >= 2 {
+        record(
+            repo,
+            Some(id),
+            role,
+            Body::Held {
+                kind: HoldKind::RunFailed,
+                reason: format!("the {role} failed twice: {reason}"),
+            },
+        )?;
+        return Ok(Progress::worked(format!("{id} held: {reason}")));
+    }
+    Ok(Progress::worked(format!("{id} {role} failed: {reason}")))
 }
 
 /// `run_failed` events for `role` since the item last changed state, was

@@ -414,7 +414,7 @@ pub enum Body {
     },
     /// A model run failed: timeout, budget, error, or no structured output.
     RunFailed {
-        /// reviewer, fixer, intake, librarian, resume.
+        /// reviewer, fixer, builder, intake, librarian, resume.
         role: String,
         reason: String,
         /// 1 for the first failure in a row, 2 for the retry.
@@ -597,7 +597,7 @@ pub enum Body {
     /// A run was given the person's reasons up to `until` (`words`, ADR
     /// 0044), so later runs aren't.
     ReasonsDelivered {
-        /// reviewer, fixer, delivery, resume or session.
+        /// reviewer, fixer, builder, delivery, resume or session.
         to: String,
         /// When the newest reason it was given was recorded.
         until: Timestamp,
@@ -932,6 +932,7 @@ impl Body {
                     "session" => "the development session",
                     "reviewer" => "the reviewer",
                     "fixer" => "the fixer",
+                    "builder" => "the Builder",
                     other => other,
                 };
                 format!("the words given went to {to}")
@@ -1240,6 +1241,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         own_worktree: own_worktree.unwrap_or(!*adopted),
         swept: false,
         branch_ref: None,
+        attended: false,
         has_criteria: criteria_of(events).iter().any(|c| !c.trim().is_empty()),
         priority: backlog.as_ref().and_then(|b| b.priority.clone()),
         priority_by_you: false,
@@ -1254,6 +1256,19 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
     for e in it {
         item.events += 1;
         item.updated_at = e.t;
+        // Taking an item back without saying what to change, or reopening
+        // it, takes it over: the Builder leaves it (ADR 0084).
+        // A Claude session does either for a person, as `agent`.
+        let takes_over = match &e.body {
+            Body::PulledBack { reason } => {
+                !reason.as_deref().is_some_and(crate::words::says_something)
+            }
+            Body::Reopened { .. } => true,
+            _ => false,
+        };
+        if takes_over && matches!(e.actor.as_str(), "you" | "agent") {
+            item.attended = true;
+        }
         if let Some(action) = e.body.action() {
             // A transition the machine rejects is recorded but ignored, so a
             // bad line can never corrupt the state.
@@ -1290,6 +1305,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 item.worktree = worktree.clone();
                 item.base = base.clone();
             }
+            Body::SessionBound {} => item.attended = true,
             // Your call stands, whatever a later plan says.
             Body::Prioritized {
                 by: PrioritizedBy::Plan,

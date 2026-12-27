@@ -358,6 +358,7 @@ mod tests {
             own_worktree: true,
             swept: false,
             branch_ref: None,
+            attended: false,
             has_criteria: false,
             priority: None,
             priority_by_you: false,

@@ -58,6 +58,7 @@ gates       = []
 gates_no_cache = []         # gates never served from the checks cache
 gates_timeout = "20m"       # each gate is killed after this
 fixer       = "claude -p"   # or another fix engine, run in the worktree
+builder     = false         # true: items no session works on are built by headless runs: see "The Builder"
 claude_args = []            # extra arguments for every headless claude -p run, never ones that loosen it
 dev_commands = []           # what headless dev runs may run besides the gates
 max_rejects = 3             # rejected reviews before the item is escalated to you
@@ -128,6 +129,7 @@ fix_model       = "sonnet"
 intake_model      = "sonnet"   # the Product Manager and the Lead (ADR 0068)
 intake_fast_model = "haiku"    # both, when no other item is open; a [budget.intake] model wins over it
 librarian_model   = "haiku"
+build_model       = "sonnet"   # the Builder (ADR 0084)
 # [budget.review] max_usd = 3.0 (or "none"), daily = "2M", effort = "high", timeout = "20m"
 
 [extensions]                # skill packs by other authors: `hall extensions`
@@ -365,6 +367,37 @@ and follow it at once.
 | `fixer` | `{id}` `{worktree}` `{findings_file}` (JSON from `hall findings`) |
 
 Commands run through `sh -c` on macOS and Linux and `cmd /C` on Windows.
+
+## The Builder
+
+With `builder = true`, the daemon develops an item that is in development and
+that no session works on: one headless run in the item's worktree, from its
+request, its acceptance criteria and the Lead's advice. The run commits as it
+goes and ends with `hall propose-ready`, and the review loop takes it from
+there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
+
+- **Off by default.** It spends model usage with nobody watching.
+- **What it leaves alone:** an item any Claude Code session has worked on, one
+  you or your session pulled back without a reason (`p` in the terminal app
+  gives none) or reopened, an adopted branch, the parallel parts of a split
+  item, and an item started in the last minute (your session may be about to
+  join it). A worktree with changes it didn't make, including any written after
+  its last run ended, is held for you. A pull-back with a reason goes to the
+  Builder, with your words.
+- **Its own skill:** the run gets the base branch's
+  `.hallmark/skills/hallmark/SKILL.md`, as your session does.
+- **Budget:** a build counts toward the item's `per_item`. One over about $2
+  can spend the default `800k` before the first review, which holds the item:
+  set `per_item = "2M"` when you turn the Builder on.
+- **One item at a time** in each repo.
+- **The same limits as the fixer:** its sandbox, `dev_commands`, the budgets
+  and the pauses. A run may cost $5 and take 60 minutes; `[budget.build]`
+  changes both.
+- **When it fails:** a run that fails, or ends without proposing the item, is
+  tried once more from its commits. The second failure holds the item.
+  `hall retry` lets it try again, unless a session has joined the item since
+  (opening the failed run counts): then the item is yours, and the reply says
+  so.
 
 ## Review notes
 
@@ -732,8 +765,8 @@ max_usd = 1.50
 ```
 
 Each role has a table with the same keys: `[budget.review]`, `[budget.fix]`,
-`[budget.intake]` (the Front Desk: the Product Manager and the Lead) and
-`[budget.librarian]`. A table's
+`[budget.intake]` (the Front Desk: the Product Manager and the Lead),
+`[budget.librarian]` and `[budget.build]` (the Builder). A table's
 `model` wins over `<role>_model`, and its `fallback` is used when `model` is
 unavailable (a run that fails fast without tokens is retried once with it) or
 overloaded.
@@ -747,6 +780,7 @@ Every run has a per-run cap, `max_usd`, passed to Claude as
 | `[budget.fix]` | 2.00 |
 | `[budget.intake]` | 0.50 (each of its two runs) |
 | `[budget.librarian]` | 0.20 |
+| `[budget.build]` | 5.00 |
 
 The caps sit above what normal runs cost (a max-effort review of a sensitive
 change can pass $5), so a run that hits one is a reviewer that wanders or a

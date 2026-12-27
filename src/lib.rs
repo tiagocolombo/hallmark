@@ -9,6 +9,7 @@ pub mod assayer;
 pub mod backlog;
 pub mod board;
 pub mod budget;
+pub mod builder;
 pub mod ci;
 pub mod cli;
 pub mod commands;

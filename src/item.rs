@@ -311,6 +311,10 @@ pub struct Item {
     /// Cleared when the item reopens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_ref: Option<String>,
+    /// A session works, or worked, on it, or you took it back (a pull-back
+    /// without a reason, a reopen): the Builder leaves it alone (ADR 0084).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attended: bool,
     /// The item carries acceptance criteria (ADR 0068): `propose-ready`
     /// needs `--tested` for it.
     #[serde(default, skip_serializing_if = "is_false")]

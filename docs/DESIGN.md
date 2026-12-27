@@ -105,7 +105,7 @@ States are written in snake_case in JSON.
 | State | Who acts | Room |
 | --- | --- | --- |
 | `backlog` | nobody yet: no branch or worktree | Front Desk |
-| `development` | you and the dev agent | Workshop |
+| `development` | you and the dev agent, or the Builder | Workshop |
 | `awaiting_you` | you | Your Office |
 | `checks` | the assayer's gates (a script) | Assay Office |
 | `review` | the principal engineer | Assay Office |
@@ -226,8 +226,8 @@ later commit has no note. The note is JSON: the item, the commit, the round, the
 reviewer's model, the findings still open, and `actor`, who approved it:
 `assayer`, or `you` when a person recorded the verdict with `hall verdict` (a
 human override). Notes struck before `actor` existed don't have it. Agents may
-not run `hall verdict`, and the fixer's headless run may not run `hall ready`,
-`hall retry` or `hall drop` either.
+not run `hall verdict`, and the fixer's and the Builder's headless runs may not
+run `hall ready`, `hall retry` or `hall drop` either.
 
 A note on `HEAD` is a hallmark only when Hallmark struck it (ADR 0045), because
 anyone with git can write a note. The push gate checks three things:
@@ -440,6 +440,7 @@ gates       = []                # hall init fills these
 gates_no_cache = []             # gates the checks cache never serves (network tests)
 dev_commands = []               # what headless dev runs may run besides the gates
 fixer       = "claude -p"       # or an external fix engine (Ralph Orchestrator…)
+builder     = false             # true: headless runs build items no session works on
 claude_args = []                # extra arguments for every headless run
 max_rejects = 3
 max_check_failures = 3          # failed checks in a row before a `checks` hold
@@ -479,6 +480,7 @@ fix_model       = "sonnet"
 intake_model      = "sonnet"     # the Product Manager and the Lead
 intake_fast_model = "haiku"      # when no other item is open
 librarian_model   = "haiku"
+build_model       = "sonnet"     # the Builder
 # [budget.review] max_usd = 3.00, daily = "2M"
 
 [library]
@@ -639,6 +641,19 @@ non-`claude` fixer engine are not confined.
 - can dispute a finding with a reason;
 - can never approve.
 
+**The Builder** (ADR 0084, off unless `builder = true`). `agents/builder.md`:
+
+- develops an item in development that no session has worked on, one at a
+  time, in the item's worktree;
+- gets the request, the criteria and the Lead's advice;
+- commits as it goes and ends with `hall propose-ready`. A run that ends
+  without it failed, and the second failure in a row holds the item;
+- can never approve, and runs under the fixer's sandbox rules.
+
+An item records that a session joined it, or that you took it back (a
+pull-back without a reason, a reopen), as `attended`, so an idle tick reads
+only the index.
+
 We built our own reviewer rather than use the built-in `/code-review`. The
 reasons are in spike 6 and ADR 0007.
 
@@ -668,6 +683,7 @@ write), turns, duration and list-price cost.
 | Fix | Sonnet |
 | Intake (the Product Manager and the Lead) | Sonnet; Haiku when no other item is open |
 | Librarian | Haiku |
+| Build (the Builder) | Sonnet |
 
 **Fewer, larger runs.** Even a trivial headless run loads about 30k tokens of
 context. An agent run loads about 4k, because its prompt replaces the default
@@ -677,7 +693,7 @@ system prompt.
 
 | Limit | Set by | When it's reached |
 | --- | --- | --- |
-| Per run | `max_usd` → `--max-budget-usd` (default: review $6.00, fix $2.00, intake $0.50, librarian $0.20; `"none"` for no cap), plus a timeout | The run stops. The item is retried once, then goes to you. |
+| Per run | `max_usd` → `--max-budget-usd` (default: review $6.00, fix $2.00, intake $0.50, librarian $0.20, build $5.00; `"none"` for no cap), plus a timeout | The run stops. The item is retried once, then goes to you. |
 | Per item | `per_item` | The item goes to Your Office, marked "budget". |
 | Per room per day | `[budget.review] daily`, … | The room closes for the day. Items wait in order. |
 | Daily total | `daily` | The daemon pauses. Your session isn't blocked. |
@@ -909,7 +925,7 @@ paths) and fails open: any doubt makes one item.
 
 One process (`hall daemon start`, optionally at login) runs passes over every
 registered repo; every repo, worker and slot is scheduled on its own (ADR
-0026): watchman, resume, planner, assayer, fixer, shipper, delivery, delivery-watch,
+0026): watchman, resume, planner, assayer, fixer, builder, shipper, delivery, delivery-watch,
 merger, ci, sweeper, reverts, librarian, notify. Leases
 keep one worker per item and count per phase against `[parallel]` (checks,
 review, fix, ship), not one assayer per repo. A rate limit or the daily budget

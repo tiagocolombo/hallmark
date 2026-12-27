@@ -206,6 +206,10 @@ impl Ctx {
     /// Ties the session to an item; on the first bind, copies the
     /// session's earlier prompts into the item's journal.
     fn bind(&mut self, id: ItemId) -> Result<()> {
+        // A headless run is the loop's, not a session working on the item.
+        if headless_actor().is_some() {
+            return Ok(());
+        }
         let Some(sess) = self.session.as_mut() else {
             return Ok(());
         };
@@ -423,6 +427,14 @@ impl Ctx {
                  `hall fixed <ids>`. Never push.",
                 i.id, i.title, i.worktree, i.id
             );
+        }
+        if headless_actor().as_deref() == Some(crate::builder::ACTOR)
+            && let Some(i) = &item
+        {
+            return Ok(Some(context(
+                HookEvent::SessionStart,
+                crate::builder::session_note(i),
+            )));
         }
         // What waits for the human, with the actions, so Claude raises it.
         if let Some(brief) = self.waiting_brief(false) {

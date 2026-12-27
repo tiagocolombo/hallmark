@@ -87,6 +87,7 @@ pub fn role_of(role: &str) -> Option<Role> {
         // The Product Manager and the Lead share the Front Desk's budget.
         "intake" | "pm" | "lead" => Some(Role::Intake),
         "librarian" => Some(Role::Librarian),
+        "builder" | "build" => Some(Role::Builder),
         _ => None,
     }
 }
@@ -98,6 +99,7 @@ pub fn table_key(r: Role) -> &'static str {
         Role::Fixer => "fix",
         Role::Intake => "intake",
         Role::Librarian => "librarian",
+        Role::Builder => "build",
     }
 }
 
@@ -108,12 +110,19 @@ pub fn room_label(room: &str) -> &'static str {
         "repair" => "Repair Shop",
         "front" => "Front Desk",
         "library" => "Library",
+        "build" => "Builder",
         "workshop" => "Workshop",
         _ => "room",
     }
 }
 
-pub const ROLES: [Role; 4] = [Role::Reviewer, Role::Fixer, Role::Intake, Role::Librarian];
+pub const ROLES: [Role; 5] = [
+    Role::Reviewer,
+    Role::Fixer,
+    Role::Intake,
+    Role::Librarian,
+    Role::Builder,
+];
 
 /// May a `role` run for `item` start now?
 ///

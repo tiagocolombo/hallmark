@@ -180,7 +180,7 @@ fn children_open(item: &Item, open: &[Item], what: &str) -> HallError {
 pub fn ready(cwd: &Path, a: ReadyArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     let item = repo.resolve(a.id.as_deref())?;
-    crate::repo::deny_fixer("ready", item.id)?;
+    crate::repo::deny_worker("ready", item.id)?;
     if let Some(e) = part_not_reviewed(&item) {
         return Err(e);
     }
@@ -328,7 +328,7 @@ pub fn pull_back(cwd: &Path, a: PullBackArgs) -> Result<Response> {
 pub fn drop(cwd: &Path, a: DropArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     let item = repo.resolve(a.id.as_deref())?;
-    crate::repo::deny_fixer("drop", item.id)?;
+    crate::repo::deny_worker("drop", item.id)?;
     if a.reason.trim().is_empty() {
         return Err(HallError::usage("--reason can't be empty"));
     }
@@ -392,7 +392,7 @@ pub fn drop(cwd: &Path, a: DropArgs) -> Result<Response> {
 pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     let item = repo.resolve(a.id.as_deref())?;
-    crate::repo::deny_fixer("retry", item.id)?;
+    crate::repo::deny_worker("retry", item.id)?;
     let actor = actor();
     let tokens = match a.tokens.as_deref() {
         Some(t) => Some(
@@ -497,13 +497,26 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
                 } else {
                     None
                 };
+                // The Builder never takes back an item a session or you hold.
+                let mine = repo.config.builder
+                    && item.state == State::Development
+                    && item.attended
+                    && item.rebase.is_none()
+                    && item.feedback.is_none()
+                    && item.ci_fix.is_none();
+                let next = if mine {
+                    "A session or you took it over, so the Builder won't build it: \
+                     go on in your session."
+                } else {
+                    "The loop picks it up again."
+                };
                 let note = match granted {
                     Some(n) => format!(
-                        "Released with {} more tokens for {}; the budget is unchanged. \
-                         The loop picks it up again.",
+                        "Released with {} more tokens for {}; the budget is unchanged. {next}",
                         fmt_tokens(n),
                         item.id
                     ),
+                    None if mine => format!("Released. {next}"),
                     None => "Released: the loop picks it up again.".to_string(),
                 };
                 Ok((

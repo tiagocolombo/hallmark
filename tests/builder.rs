@@ -1,0 +1,521 @@
+//! The Builder (ADR 0084): develops an item no session works on, with the
+//! fake runner. No test spends model usage.
+
+use crate::c_support::*;
+use crate::common::{Env, assert_confined, git, p};
+use hallmark::event::{Body, Event, Usage};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+/// A repo with the Builder on.
+fn on() -> Env {
+    let env = Env::initialized();
+    set_config(&env, "builder", "true");
+    env
+}
+
+fn pass_at(env: &Env, script: &Path, minutes: i64) -> Value {
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes);
+    let args = ["daemon", "run", "--once", "--only", "builder"];
+    let r = env.hall_fake_at(&env.repo, script, now, &args);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    r.json["steps"][0].clone()
+}
+
+/// One pass, long after the item started.
+fn pass(env: &Env, script: &Path) -> Value {
+    pass_at(env, script, 5)
+}
+
+fn what(step: &Value) -> &str {
+    step["what"].as_str().unwrap_or_default()
+}
+
+fn idle(env: &Env, step: &Value) {
+    assert_eq!(step["progress"], "idle", "{step}");
+    assert!(step["error"].is_null(), "{step}");
+    assert!(env.fake_calls().is_empty(), "no model run");
+}
+
+/// Builds the file, commits and proposes, as the agent is told to.
+fn builds() -> Value {
+    json!({
+        "role": "builder",
+        "files": {"retry.rs": "fn retry() {}\n"},
+        "run": [
+            "git add -A",
+            "git commit -qm \"feat: retry\"",
+            "{hall} ready",
+            "{hall} propose-ready --summary Retries. --tested \"retry.rs covers it\"",
+        ],
+    })
+}
+
+#[test]
+fn an_unattended_item_is_built_and_proposed() {
+    let env = on();
+    set_config(&env, "gates", "[\"cargo test\"]");
+    let (id, wt) = env.new_item("Retry webhooks");
+    append(
+        &env,
+        &id,
+        "agent",
+        Body::ScopeAdded {
+            request:
+                "Retry a failed webhook.\n\nThe Lead's advice (not a requirement): reuse send()."
+                    .into(),
+            criteria: vec!["A failed delivery is sent again.".into()],
+            reason: None,
+            plan: None,
+        },
+    );
+    let before = git(&wt, &["rev-parse", "HEAD"]);
+    let script = env.script(json!([builds()]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("built and sent to review"), "{step}");
+    assert_eq!(state(&env, &id), "checks");
+
+    // Its commit is on the item's branch, proposed by the Builder.
+    assert_eq!(
+        git(&wt, &["log", "--format=%s", &format!("{before}..HEAD")]),
+        "feat: retry"
+    );
+    let proposed = events(&env, &id, "proposed_ready");
+    assert_eq!(proposed.len(), 1);
+    assert_eq!(proposed[0]["actor"], "builder");
+    // `hall ready` is refused in its run: the only ready is the proposal's.
+    assert_eq!(events(&env, &id, "ready").len(), 1);
+
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 1);
+    let c = &calls[0];
+    assert_eq!(c["agent"], "hallmark:builder");
+    assert_eq!(c["model"], "sonnet");
+    assert_eq!(c["max_budget_usd"], 5.0);
+    assert_eq!(c["cwd"], p(&wt));
+    assert_confined(c);
+    let tools = c["allowed_tools"].to_string();
+    for t in ["Bash(cargo test:*)", "Bash(hall propose-ready:*)"] {
+        assert!(tools.contains(t), "{t} in {tools}");
+    }
+    assert!(!tools.contains("push") && !tools.contains("hall fixed"));
+    let prompt = c["prompt"].as_str().unwrap();
+    for part in [
+        "Retry a failed webhook.",
+        "- A failed delivery is sent again.",
+        "reuse send()",
+        "--tested",
+    ] {
+        assert!(prompt.contains(part), "{part} in {prompt}");
+    }
+    // Booked to the Builder, under its own budget.
+    assert_eq!(events(&env, &id, "usage")[0]["room"], "build");
+
+    // Nothing left to build: no second run.
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "idle", "{step}");
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
+fn the_builder_is_off_by_default() {
+    let env = Env::initialized();
+    env.new_item("Retry webhooks");
+    let script = env.script(json!([builds()]));
+    idle(&env, &pass(&env, &script));
+}
+
+#[test]
+fn an_item_someone_works_on_is_left_alone() {
+    let env = on();
+    let script = env.script(json!([builds()]));
+    let (id, wt) = env.new_item("Retry webhooks");
+    // Just started: a session may be about to join it.
+    idle(&env, &pass_at(&env, &script, 0));
+
+    // A headless run's edit there doesn't count as a session...
+    let edit = json!({
+        "session_id": "s1", "cwd": p(&wt), "tool_name": "Write",
+        "tool_input": {"file_path": p(&wt.join("a.rs")), "content": ""},
+    });
+    env.cmd(&env.repo)
+        .env("HALL_HEADLESS", "1")
+        .env("HALL_ACTOR", "fixer")
+        .args(["hook", "pre-tool-use"])
+        .write_stdin(edit.to_string())
+        .assert()
+        .success();
+    assert!(events(&env, &id, "session_bound").is_empty());
+    // ...and a person's does.
+    env.hook("pre-tool-use", &edit);
+    assert_eq!(events(&env, &id, "session_bound").len(), 1);
+    idle(&env, &pass(&env, &script));
+}
+
+#[test]
+fn changes_the_builder_did_not_make_hold_the_item() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    std::fs::write(wt.join("mine.rs"), "// by hand\n").unwrap();
+    let script = env.script(json!([builds()]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("mine.rs"), "{step}");
+    assert_eq!(events(&env, &id, "held").len(), 1);
+    assert!(env.fake_calls().is_empty());
+}
+
+/// Sets when `file` was last written, `secs` from now.
+fn written_at(file: &Path, secs: i64) {
+    let by = Duration::from_secs(secs.unsigned_abs());
+    let now = SystemTime::now();
+    let t = if secs < 0 { now - by } else { now + by };
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.set_modified(t).unwrap();
+}
+
+#[test]
+fn a_run_from_before_the_item_moved_explains_no_changes() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let script = env.script(json!([builds(), builds()]));
+    pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks");
+    // The run was an hour ago, and your file is older still.
+    let runs = hall(&env).item_runs(id.parse().unwrap());
+    for f in std::fs::read_dir(runs).unwrap() {
+        let f = f.unwrap().path();
+        if f.to_string_lossy().ends_with("-builder.jsonl") {
+            written_at(&f, -3600);
+        }
+    }
+    let r = env.hall(&wt, &["pull-back", "--reason", "rename it"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    std::fs::write(wt.join("mine.rs"), "// by hand\n").unwrap();
+    written_at(&wt.join("mine.rs"), -7200);
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("mine.rs"), "{step}");
+    assert_eq!(events(&env, &id, "held").len(), 1);
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
+fn edits_made_after_the_last_run_hold_the_item() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let script = env.script(json!([
+        {"role": "builder", "files": {"half.rs": "// half\n"}, "fail": "rate_limit"},
+        builds(),
+    ]));
+    pass(&env, &script);
+    std::fs::write(wt.join("mine.rs"), "// by hand\n").unwrap();
+    written_at(&wt.join("mine.rs"), 60);
+    let step = pass_at(&env, &script, 600);
+    assert!(
+        what(&step).contains("mine.rs") && !what(&step).contains("half.rs"),
+        "{step}"
+    );
+    assert_eq!(events(&env, &id, "held").len(), 1);
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
+fn two_failed_runs_hold_the_item() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let script = env.script(json!([
+        {"role": "builder", "files": {"half.rs": "// half\n"}, "fail": "timeout"},
+        {"role": "builder", "result": "The registry is blocked."},
+        builds(),
+    ]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("failed"), "{step}");
+    assert!(events(&env, &id, "held").is_empty(), "one retry first");
+
+    // The next run goes on from what the first left, and ends unproposed.
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("held"), "{step}");
+    let prompt = env.fake_calls()[1]["prompt"].as_str().unwrap().to_string();
+    assert!(
+        prompt.contains("## Your previous run failed") && prompt.contains("half.rs"),
+        "{prompt}"
+    );
+    let held = events(&env, &id, "held");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["kind"], "run_failed");
+    let reason = held[0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("propose-ready") && reason.contains("The registry is blocked."),
+        "{reason}"
+    );
+
+    // No third run by itself; `hall retry` starts one, leftovers and all.
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "idle", "{step}");
+    assert_eq!(env.fake_calls().len(), 2);
+    let r = env.hall(&wt, &["retry", "--reason", "the registry is allowed now"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(r.stdout.contains("picks it up again"), "{}", r.stdout);
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("built"), "{step}");
+    let prompt = env.fake_calls()[2]["prompt"].as_str().unwrap().to_string();
+    assert!(prompt.contains("the registry is allowed now"), "{prompt}");
+    assert_words_given(&env, &id);
+}
+
+/// The Builder had the person's words; no later run gets them again.
+fn assert_words_given(env: &Env, id: &str) {
+    let given = events(env, id, "reasons_delivered");
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert_eq!(given[0]["to"], "builder");
+    let journal: Vec<Event> = env
+        .journal(id)
+        .into_iter()
+        .map(|e| serde_json::from_value(e).unwrap())
+        .collect();
+    assert!(hallmark::words::pending(&journal, "reviewer").is_none());
+}
+
+#[test]
+fn the_words_stay_until_a_run_proposes() {
+    let env = on();
+    let (id, _) = env.new_item("Retry webhooks");
+    append(
+        &env,
+        &id,
+        "you",
+        Body::PulledBack {
+            reason: Some("rename the flag to --cap".into()),
+        },
+    );
+    let mut then_fails = builds();
+    then_fails["fail"] = json!("timeout");
+    let script = env.script(json!([
+        {"role": "builder", "result": "Not yet."},
+        then_fails,
+    ]));
+    pass(&env, &script);
+    assert!(events(&env, &id, "reasons_delivered").is_empty());
+    pass(&env, &script);
+    let prompt = env.fake_calls()[1]["prompt"].as_str().unwrap().to_string();
+    assert!(prompt.contains("rename the flag to --cap"), "{prompt}");
+    // It proposed and then failed: it still had the words.
+    assert_eq!(state(&env, &id), "checks");
+    assert_words_given(&env, &id);
+}
+
+#[test]
+fn a_run_cut_off_by_the_plan_limit_is_gone_on_with() {
+    let env = on();
+    let (id, _) = env.new_item("Retry webhooks");
+    let script = env.script(json!([
+        {"role": "builder", "files": {"half.rs": "// half\n"}, "fail": "rate_limit"},
+        builds(),
+    ]));
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "pause", "{step}");
+    let step = pass_at(&env, &script, 600);
+    assert!(what(&step).contains("built"), "{step}");
+    assert!(events(&env, &id, "held").is_empty());
+    let prompt = env.fake_calls()[1]["prompt"].as_str().unwrap().to_string();
+    assert!(
+        prompt.contains("uncommitted changes") && prompt.contains("half.rs"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn retry_leaves_delivery_office_work_to_the_loop() {
+    let env = on();
+    let requests = [
+        Body::RebaseRequested {
+            onto: "main".into(),
+            reason: "moved".into(),
+            files: Vec::new(),
+        },
+        Body::FeedbackRequested {
+            pr_url: "u".into(),
+            comments: Vec::new(),
+            until: jiff::Timestamp::now(),
+        },
+        Body::CiFixRequested {
+            pr_url: "u".into(),
+            failing: Vec::new(),
+        },
+    ];
+    for request in requests {
+        let (id, wt) = env.new_item("Retry webhooks");
+        append(&env, &id, "agent", Body::SessionBound {});
+        append(&env, &id, "shipper", request);
+        append(
+            &env,
+            &id,
+            "shipper",
+            Body::Held {
+                kind: hallmark::item::HoldKind::Other,
+                reason: "stuck".into(),
+            },
+        );
+        let r = env.hall(&wt, &["retry", "--reason", "go on"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        assert!(r.stdout.contains("picks it up again"), "{}", r.stdout);
+        assert_eq!(env.hall(&wt, &["drop", "--reason", "done"]).code, 0);
+    }
+}
+
+#[test]
+fn an_item_pulled_out_of_review_is_left_alone() {
+    let env = on();
+    let script = env.script(json!([builds(), builds()]));
+    let (id, wt) = env.new_item("Retry webhooks");
+    pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks");
+    // `p` in the terminal app, on the only item.
+    let registry = env.root.join("repos.json");
+    let mut app = hallmark::tui::app::App::load(&env.repo, &registry);
+    app.pull_back();
+    assert_eq!(state(&env, &id), "development");
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "idle", "{step}");
+    assert_eq!(env.fake_calls().len(), 1);
+    assert_eq!(env.hall(&wt, &["drop", "--reason", "done"]).code, 0);
+
+    // A Claude session in the main checkout does it for you.
+    let (id, _) = env.new_item("Cap the retries");
+    append(&env, &id, "agent", Body::PulledBack { reason: None });
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "idle", "{step}");
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
+fn an_item_you_take_back_or_reopen_is_left_alone() {
+    let env = on();
+    let script = env.script(json!([builds()]));
+    let (pulled, wt) = env.new_item("Retry webhooks");
+    append(&env, &pulled, "you", Body::PulledBack { reason: None });
+    idle(&env, &pass(&env, &script));
+    assert_eq!(env.hall(&wt, &["drop", "--reason", "done"]).code, 0);
+
+    let (reopened, _) = env.new_item("Cap the retries");
+    append(
+        &env,
+        &reopened,
+        "you",
+        Body::Reopened {
+            pr_url: "https://example.test/pr/1".into(),
+            base: "main".into(),
+            pr_head: "0".repeat(40),
+            worktree: "w".into(),
+        },
+    );
+    idle(&env, &pass(&env, &script));
+}
+
+#[test]
+fn retry_says_when_the_item_is_no_longer_the_builders() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let script = env.script(json!([{"role": "builder", "result": "Stuck."}]));
+    pass(&env, &script);
+    pass(&env, &script);
+    assert_eq!(events(&env, &id, "held").len(), 1);
+    // Opening the failed run is a session joining the item.
+    env.hook(
+        "session-start",
+        &json!({"session_id": "s1", "cwd": p(&wt), "source": "resume"}),
+    );
+    assert_eq!(events(&env, &id, "session_bound").len(), 1);
+    let r = env.hall(&wt, &["retry", "--reason", "go on"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(r.stdout.contains("Builder won't build it"), "{}", r.stdout);
+}
+
+#[test]
+fn never_two_runs_on_one_item() {
+    let env = on();
+    let (id, _) = env.new_item("Retry webhooks");
+    let lease = env.repo.join(format!(".git/hallmark/leases/{id}.json"));
+    let seen = env.repo.join(".git/seen-status");
+    let mut run = builds();
+    run["run"].as_array_mut().unwrap().insert(
+        0,
+        json!(format!("{{hall}} status {id} > \"{}\"", seen.display())),
+    );
+    let script = env.script(json!([run]));
+
+    // Someone else holds the item.
+    let ttl = jiff::SignedDuration::from_hours(1);
+    let item = id.parse().unwrap();
+    hallmark::lease::claim(&hall(&env), item, "builder", "other", ttl).unwrap();
+    idle(&env, &pass(&env, &script));
+    hallmark::lease::release(&hall(&env), item, "other").unwrap();
+
+    // Its own run works under a lease, and gives it back.
+    pass(&env, &script);
+    let held = std::fs::read_to_string(&seen).unwrap();
+    assert!(held.contains("Building"), "{held}");
+    assert!(!lease.exists());
+}
+
+#[test]
+fn the_run_gets_the_repos_skill_and_its_own_note_and_status() {
+    let env = on();
+    let skill = env.repo.join(".hallmark/skills/hallmark/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(
+        &skill,
+        "---\nname: hallmark\ndescription: rules\n---\nRun the code generator.\n",
+    )
+    .unwrap();
+    git(&env.repo, &["add", ".hallmark/skills"]);
+    git(&env.repo, &["commit", "-qm", "skill"]);
+    let (id, wt) = env.new_item("Retry webhooks");
+
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_HEADLESS", "1")
+        .env("HALL_ACTOR", "builder")
+        .args(["hook", "session-start"])
+        .write_stdin(json!({"session_id": "s1", "cwd": p(&wt)}).to_string())
+        .output()
+        .unwrap();
+    let note = String::from_utf8(out.stdout).unwrap();
+    assert!(note.contains("you are the Builder for"), "{note}");
+
+    let item = id.parse().unwrap();
+    let ttl = jiff::SignedDuration::from_hours(1);
+    hallmark::lease::claim(&hall(&env), item, "builder", "other", ttl).unwrap();
+    let status = env.hall(&env.repo, &["status", &id]).stdout;
+    assert!(status.contains("Building"), "{status}");
+    hallmark::lease::release(&hall(&env), item, "other").unwrap();
+
+    pass(&env, &env.script(json!([builds()])));
+    let prompt = env.fake_calls()[0]["prompt"].as_str().unwrap().to_string();
+    assert!(prompt.contains("Run the code generator."), "{prompt}");
+}
+
+#[test]
+fn no_run_starts_past_a_cap_or_a_pause() {
+    assert!(hallmark::daemon::pause::is_model_worker("builder"));
+    let env = on();
+    let (id, _) = env.new_item("Retry webhooks");
+    append(
+        &env,
+        &id,
+        "builder",
+        Body::Usage(Usage {
+            source: "headless".into(),
+            room: "build".into(),
+            role: "builder".into(),
+            model: "claude-sonnet-5".into(),
+            input_tokens: 800_000,
+            ..Default::default()
+        }),
+    );
+    let script = env.script(json!([builds()]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("budget"), "{step}");
+    assert!(env.fake_calls().is_empty());
+    assert_eq!(events(&env, &id, "held")[0]["kind"], "budget");
+}

@@ -104,7 +104,7 @@ pub fn start(cwd: &Path, a: StartArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
     let item = repo.hall.load_item(a.id.parse()?)?;
-    crate::repo::deny_fixer("start", item.id)?;
+    crate::repo::deny_worker("start", item.id)?;
     if item.state != State::Backlog {
         return already(&repo, item);
     }
@@ -136,7 +136,7 @@ pub fn next(repo: &Repo) -> Result<Response> {
                 waits_for: b.into_iter().map(|(id, _)| id).collect(),
             }),
             Ok(at) => {
-                crate::repo::deny_fixer("next --start", item.id)?;
+                crate::repo::deny_worker("next --start", item.id)?;
                 // Taken by another session meanwhile: the next one.
                 if let (item, true) = begin(repo, item, &at, false)? {
                     return Ok(reply(repo, item, Some(at)));
