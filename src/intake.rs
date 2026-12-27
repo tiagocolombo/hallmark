@@ -261,6 +261,8 @@ pub struct Outcome {
 pub struct Against<'a> {
     /// The project the planners read: their working directory and the map.
     pub root: &'a Path,
+    /// Where the map's CLAUDE.md / AGENTS.md headings are read from.
+    pub rev: &'a str,
     /// Its name, as the prompts give it.
     pub project: &'a str,
     /// Its open items.
@@ -395,8 +397,10 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
         return Outcome::new(Plan::single(false, NO_CLAUDE)).stop(NO_CLAUDE);
     }
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
+    let base = crate::assayer::checkout_base(repo);
     let on = Against {
-        root: &repo.main_root,
+        root: &base.path,
+        rev: &base.rev,
         project: &repo.name,
         board: crate::board::open(repo),
         max_lines: repo.config.intake.max_item_lines as u64,
@@ -404,7 +408,11 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
         exists: &known,
         book_to: None,
     };
-    plan_against(repo, request, opts, &on)
+    let mut out = plan_against(repo, request, opts, &on);
+    if let Some(why) = base.notice() {
+        out.plan.reason.push_str(&format!(" ({why})"));
+    }
+    out
 }
 
 const NO_CLAUDE: &str = "the Front Desk did not run: claude was not found";
@@ -466,7 +474,7 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
     };
 
     let max = max_parts(repo);
-    let map = repo_map(on.root, &repo.config.base);
+    let map = repo_map(on.root, on.rev);
     let mut prompt = prompt(on.project, request, &map, max);
     prompt.push_str(&lead_context(
         story.as_ref(),
@@ -626,8 +634,10 @@ pub fn plan_list(
     ask_person: bool,
 ) -> std::result::Result<ListOutcome, ListStop> {
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
+    let base = crate::assayer::checkout_base(repo);
     let on = Against {
-        root: &repo.main_root,
+        root: &base.path,
+        rev: &base.rev,
         project: &repo.name,
         board: crate::board::open(repo),
         max_lines: repo.config.intake.max_item_lines as u64,
@@ -635,7 +645,9 @@ pub fn plan_list(
         exists: &known,
         book_to: None,
     };
-    list_against(repo, requests, ask_person, &on)
+    let mut made = list_against(repo, requests, ask_person, &on)?;
+    made.changed.extend(base.notice());
+    Ok(made)
 }
 
 /// [`plan_list`] against `on`.
@@ -830,7 +842,7 @@ fn list(
         });
     }
 
-    let map = repo_map(on.root, &repo.config.base);
+    let map = repo_map(on.root, on.rev);
     let mut prompt = list_prompt(on.project, &stories, &map, &board_text, max_lines);
     if let Some(x) =
         crate::extensions::prompt(&repo.config.extensions, crate::extensions::Role::Planner)
@@ -1223,8 +1235,8 @@ fn mergeable(card: &Card, raw: &RawPlan, c: &Checks) -> Result<(), String> {
 }
 
 /// Top-level entries with file counts, the first tracked files, and the
-/// headings of the base branch's CLAUDE.md / AGENTS.md.
-pub fn repo_map(root: &Path, base: &str) -> String {
+/// headings of CLAUDE.md / AGENTS.md as `rev` has them.
+pub fn repo_map(root: &Path, rev: &str) -> String {
     let files: Vec<String> = crate::git::run(root, &["ls-files"])
         .map(|s| s.lines().map(String::from).collect())
         .unwrap_or_default();
@@ -1262,7 +1274,7 @@ pub fn repo_map(root: &Path, base: &str) -> String {
         s.push_str(&format!("  {}\n", clip(f, 120)));
     }
     for doc in ["CLAUDE.md", "AGENTS.md"] {
-        let text = crate::git::run(root, &["show", &format!("{base}:{doc}")])
+        let text = crate::git::run(root, &["show", &format!("{rev}:{doc}")])
             .ok()
             .or_else(|| std::fs::read_to_string(root.join(doc)).ok());
         let Some(text) = text else { continue };

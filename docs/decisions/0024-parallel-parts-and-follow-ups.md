@@ -1,6 +1,6 @@
 # 0024. Parallel parts: the Front Desk splits, the session orchestrates, the parent is reviewed once
 
-Status: Accepted, 2026-10-09. Amended by 0076. Amended by 0068: a Product Manager and a Lead replace the Front Desk for a single request.
+Status: Accepted, 2026-10-09. Amended by 0076. Amended by 0068: a Product Manager and a Lead replace the Front Desk for a single request. Amended by 0093: the planners read the base's latest commit.
 
 ## Context
 

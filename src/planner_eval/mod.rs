@@ -434,6 +434,7 @@ fn plan(repo: &Repo, project: &Path, case: &Case, list: bool, out: &mut CaseOut)
     let known = |id: ItemId| case.board.iter().any(|o| o.id == id);
     let on = Against {
         root: project,
+        rev: &repo.config.base,
         project: "acme-orders",
         max_lines: Config::default().intake.max_item_lines as u64,
         security: &[],

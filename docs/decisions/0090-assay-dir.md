@@ -1,6 +1,7 @@
 # 0090. The Assay Office's checkouts go in `assay_dir`
 
-Status: Accepted, 2026-12-06. Amends 0018, 0026.
+Status: Accepted, 2026-12-06. Amends 0018, 0026. Amended by 0093: it also
+holds `<repo>-assay-base`.
 
 ## Context
 
