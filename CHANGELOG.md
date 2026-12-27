@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.59](https://github.com/tiagocolombo/hallmark/compare/v0.3.58...v0.3.59) - 2026-12-27
+
+### Added
+
+- Ship new projects' items by local fast-forward ([#266](https://github.com/tiagocolombo/hallmark/pull/266))
+
 ## [0.3.58](https://github.com/tiagocolombo/hallmark/compare/v0.3.57...v0.3.58) - 2026-12-27
 
 ### Added
