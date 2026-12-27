@@ -63,7 +63,9 @@ impl Env {
     /// A repo that has run `hall init`, with its init files committed: a copy
     /// of one made once per test program, which starts no process.
     pub fn initialized() -> Env {
-        static MADE: std::sync::OnceLock<Env> = std::sync::OnceLock::new();
+        // Held in memory: a static is never dropped, so a `TempDir` in one
+        // would be left behind by every run.
+        static MADE: std::sync::OnceLock<Vec<Entry>> = std::sync::OnceLock::new();
         let made = MADE.get_or_init(|| {
             let env = Env::new();
             let r = env.hall(&env.repo, &["init"]);
@@ -74,11 +76,13 @@ impl Env {
             let hooks = env.repo.join(".git/hooks");
             let _ = std::fs::remove_dir_all(&hooks);
             std::fs::create_dir(&hooks).unwrap();
-            env
+            let mut entries = Vec::new();
+            read_tree(&env.root, Path::new(""), &mut entries);
+            entries
         });
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
-        copy_dir(&made.root, &root);
+        write_tree(made, &root);
         let env = Env {
             repo: root.join("app"),
             home: root.join("home"),
@@ -244,16 +248,44 @@ pub fn reply(out: std::process::Output) -> Reply {
     }
 }
 
-/// Copies what is in `from` into `to`, which exists.
-fn copy_dir(from: &Path, to: &Path) {
-    for e in std::fs::read_dir(from).unwrap() {
+/// A directory, or a file with its contents, by its path in a tree.
+struct Entry {
+    path: PathBuf,
+    file: Option<(Vec<u8>, std::fs::Permissions)>,
+}
+
+/// What is under `root.join(at)`, each directory before what is in it.
+fn read_tree(root: &Path, at: &Path, into: &mut Vec<Entry>) {
+    for e in std::fs::read_dir(root.join(at)).unwrap() {
         let e = e.unwrap();
-        let dest = to.join(e.file_name());
+        let path = at.join(e.file_name());
         if e.file_type().unwrap().is_dir() {
-            std::fs::create_dir(&dest).unwrap();
-            copy_dir(&e.path(), &dest);
+            into.push(Entry {
+                path: path.clone(),
+                file: None,
+            });
+            read_tree(root, &path, into);
         } else {
-            std::fs::copy(e.path(), dest).unwrap();
+            let bytes = std::fs::read(e.path()).unwrap();
+            let permissions = e.metadata().unwrap().permissions();
+            into.push(Entry {
+                path,
+                file: Some((bytes, permissions)),
+            });
+        }
+    }
+}
+
+/// Writes what [`read_tree`] read into `to`, which exists.
+fn write_tree(entries: &[Entry], to: &Path) {
+    for e in entries {
+        let dest = to.join(&e.path);
+        match &e.file {
+            None => std::fs::create_dir(dest).unwrap(),
+            Some((bytes, permissions)) => {
+                std::fs::write(&dest, bytes).unwrap();
+                std::fs::set_permissions(dest, permissions.clone()).unwrap();
+            }
         }
     }
 }
