@@ -254,9 +254,10 @@ pub fn score(case: &Case, a: &Answer) -> Score {
     }
 }
 
-/// Lower case, with runs of whitespace as one space.
+/// Lower case, without backticks, with runs of whitespace as one space.
 fn plain(s: &str) -> String {
     s.to_lowercase()
+        .replace('`', "")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -697,6 +698,42 @@ mod tests {
         // No criteria at all, for a request that is clear.
         let s = score(&c, &answer(&[], "next", Decision::New, None));
         assert_eq!(s.unclear, Some(false));
+    }
+
+    #[test]
+    fn a_lost_detail_is_not_kept_by_an_unrelated_word() {
+        let lost = |name: &str, criterion: &str| {
+            let a = answer(&[criterion], "next", Decision::New, None);
+            score(&case(name), &a).lost.len()
+        };
+        for (name, criterion) in [
+            (
+                "feature-unrelated-board",
+                "The orders page shows each order's customer",
+            ),
+            (
+                "feature-too-big-to-fold",
+                "A 10 percent or fixed discount, rounded to the cent",
+            ),
+            (
+                "feature-export-date-range",
+                "Rows from the export are inclusive; else 400; see docs",
+            ),
+            (
+                "ops-secret",
+                "Deliveries are signed with a new key above a threshold",
+            ),
+            ("chore-two-independent", "Many an aria-label of any type"),
+            (
+                "feature-follow-up-login",
+                "The link is sent at once and lasts 1 hour",
+            ),
+        ] {
+            assert_eq!(lost(name, criterion), 1, "{name}");
+        }
+        // Code quoting doesn't hide a wording.
+        let quoted = "Percent and fixed, rounded; then the total is `0`";
+        assert_eq!(lost("feature-too-big-to-fold", quoted), 0);
     }
 
     #[test]

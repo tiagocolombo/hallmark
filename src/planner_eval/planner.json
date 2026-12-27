@@ -37,7 +37,10 @@
       "details": [
         [
           "optional",
-          "without",
+          "without an amount",
+          "without amount",
+          "without the amount",
+          "without it",
           "omit",
           "no amount"
         ],
@@ -66,7 +69,15 @@
       "target": "",
       "details": [
         [
-          "from"
+          "from and to",
+          "from/to",
+          "from=",
+          "from date",
+          "from later than",
+          "from is later",
+          "from is after",
+          "from after",
+          "date range"
         ],
         [
           "inclusive"
@@ -302,9 +313,14 @@
       "target": "H-0043",
       "details": [
         [
-          "once",
+          "only once",
+          "works once",
+          "used once",
+          "once only",
           "one time",
-          "single",
+          "one-time",
+          "single use",
+          "single-use",
           "already been used",
           "already used"
         ],
@@ -360,11 +376,24 @@
           "fixed"
         ],
         [
-          "round"
+          "rounds",
+          "rounded",
+          "rounding",
+          "round to"
         ],
         [
-          "0",
-          "zero"
+          "total is 0",
+          "total of 0",
+          "total to 0",
+          "total becomes 0",
+          "total at 0",
+          "total should be 0",
+          "total must be 0",
+          "total = 0",
+          "total: 0",
+          "zero",
+          "never negative",
+          "not negative"
         ]
       ],
       "unclear": false
@@ -426,9 +455,14 @@
           "customer"
         ],
         [
-          "between",
+          "between the id",
+          "between id",
+          "between the order id",
           "after the id",
-          "order"
+          "after id",
+          "after the order id",
+          "before the total",
+          "before total"
         ]
       ],
       "unclear": false
@@ -536,7 +570,7 @@
           "twice",
           "second",
           "already",
-          "once"
+          "only once"
         ]
       ],
       "unclear": false
@@ -1079,8 +1113,17 @@
       "target": "",
       "details": [
         [
-          "any",
-          "type"
+          "instead of any",
+          "no any",
+          "not any",
+          "no longer any",
+          "typed",
+          "type the db",
+          "types the db",
+          "db object has a type",
+          "explicit type",
+          "type for db",
+          "type for the db"
         ],
         [
           "aria-label"
@@ -1129,7 +1172,17 @@
           "new signing"
         ],
         [
-          "old"
+          "old key",
+          "old one",
+          "old signing",
+          "old signature",
+          "old secret",
+          "previous key",
+          "previous signing",
+          "previous secret",
+          "leaked key",
+          "posted key",
+          "exposed key"
         ]
       ],
       "unclear": false

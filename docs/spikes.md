@@ -626,6 +626,10 @@ under `tests/fixtures/antigravity/`, with paths sanitized.
   "single use" that wasn't listed, a follow-up whose target wasn't labelled,
   and a duplicate scored on a request that only asks for news. The table
   counts them corrected.
+- **Some detail wordings were tightened in review, after the run.** Words like
+  "order", "any", "old" or "0" matched answers that had lost the detail. The
+  run wasn't repeated, so "Details kept" is the looser labels' count: take a
+  new baseline before comparing against it.
 - **Today's planner has no room left on these checks,** so they guard
   against getting worse. They can't show that grooming helps.
 - **What it can't do shows in the answers.** The five features labelled
