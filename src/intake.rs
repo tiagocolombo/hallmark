@@ -1084,6 +1084,26 @@ pub fn mixes_security(globs: &[String], paths: &[String]) -> bool {
     paths.is_empty() || (paths.iter().any(reaches) && !paths.iter().all(inside))
 }
 
+/// Whether a slice on these paths would mix them. A slice is part of a story
+/// that would otherwise stay whole, reaching at least as much, so a wildcard
+/// glob that only might reach a path doesn't count: a path has to be inside a
+/// glob while another isn't, or be a directory above an anchored one.
+pub fn slice_mixes_security(globs: &[String], paths: &[String]) -> bool {
+    if globs.is_empty() {
+        return false;
+    }
+    let set = crate::assayer::base::globset(globs);
+    let paths: Vec<String> = paths.iter().filter_map(|p| clean_path(p)).collect();
+    let inside = |p: &String| set.is_match(p) || under_security_dir(globs, p);
+    let above = |p: &String| {
+        globs.iter().any(|g| {
+            let dir = literal(g.trim_start_matches("./"));
+            !dir.is_empty() && dir.starts_with(&literal(p))
+        })
+    };
+    paths.is_empty() || (paths.iter().any(|p| inside(p) || above(p)) && !paths.iter().all(inside))
+}
+
 /// Whether `card` may take the request as added scope.
 fn mergeable(card: &Card, raw: &RawPlan, c: &Checks) -> Result<(), String> {
     if card.state == State::Backlog {

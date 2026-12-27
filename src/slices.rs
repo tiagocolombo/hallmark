@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::intake::{Checks, Decision, mixes_security};
+use crate::intake::{Checks, Decision, slice_mixes_security};
 use crate::plans::{After, Planned, Step, named};
 
 /// Which part of its stories a decision builds.
@@ -176,6 +176,8 @@ pub fn cut(
             &[]
         };
         let of = slices.len() as u32;
+        // A slice of a refused decision keeps why, but it isn't one new item.
+        let reason = step.reason.trim_end_matches("; planned as one new item");
         for (i, s) in (0..).zip(slices) {
             let first = i == 0;
             out.push(Step {
@@ -192,7 +194,7 @@ pub fn cut(
                 paths: s.paths.clone(),
                 estimate_lines: Some(s.estimate_lines),
                 approach: s.approach.trim().to_string(),
-                reason: step.reason.clone(),
+                reason: reason.to_string(),
                 slice: Some(Slice {
                     n: i + 1,
                     of,
@@ -263,7 +265,7 @@ fn valid(slices: &[RawSlice], criteria: usize, c: &Checks) -> Result<(), String>
                 s.estimate_lines
             ));
         }
-        if mixes_security(c.security, &s.paths) {
+        if slice_mixes_security(c.security, &s.paths) {
             return Err(format!(
                 "slice {n} would mix a security_review path with paths outside them"
             ));
@@ -434,6 +436,25 @@ mod tests {
         assert!(said.contains("src/auth/**"), "{said}");
         let said = prompt("", &[2], &steps, &stories, "", &checks(&[]));
         assert!(!said.contains("security_review"), "{said}");
+    }
+
+    #[test]
+    fn only_a_path_inside_or_above_a_security_glob_mixes_a_slice() {
+        for (glob, paths, mixes) in [
+            ("**/auth/**", &["src/export.rs", "web/export.js"][..], false),
+            ("src/**/auth/**", &["src/export.rs"], false),
+            ("packages/*/auth/**", &["packages/a/export.rs"], false),
+            ("**/auth/**", &["src/auth/login.rs"], false),
+            ("**/auth/**", &["src/auth/login.rs", "web/form.js"], true),
+            ("src/auth/**", &["src/auth"], false),
+            ("src/auth/**", &["src"], true),
+            ("./src/auth/*.rs", &["src/auth"], true),
+            ("src/auth/**", &[], true),
+        ] {
+            let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            let got = slice_mixes_security(&[glob.to_string()], &paths);
+            assert_eq!(got, mixes, "{glob} {paths:?}");
+        }
     }
 
     #[test]

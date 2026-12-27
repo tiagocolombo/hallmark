@@ -181,6 +181,47 @@ fn a_refused_merge_keeps_its_estimate_and_is_sliced() {
     let p = &r.json["plan"];
     assert!(p["changed"][0].as_str().unwrap().contains("H-0042"));
     assert_eq!(p["decisions"][1]["slice"]["of"], 2, "{}", r.stdout);
+    for d in &p["decisions"].as_array().unwrap()[..2] {
+        let reason = d["reason"].as_str().unwrap();
+        assert!(reason.contains("H-0042"), "{reason}");
+        assert!(!reason.contains("one new item"), "{reason}");
+    }
+}
+
+#[test]
+fn a_wildcard_security_glob_refuses_only_a_slice_that_mixes() {
+    let env = Env::initialized();
+    let config = env.repo.join(".hallmark.toml");
+    let was = std::fs::read_to_string(&config).unwrap();
+    let set = format!("security_review = [\"**/auth/**\"]\n{was}");
+    std::fs::write(&config, set).unwrap();
+    let on = |title: &str, covers: &[u32], paths: Value| {
+        let mut s = slice(title, covers, 300);
+        s["paths"] = paths;
+        s
+    };
+
+    let mut steps = planned(700);
+    steps.push(sliced(&[
+        on("Export CSV", &[1], json!(["src/export.rs"])),
+        on("Export PDF", &[2], json!(["web/export.js"])),
+    ]));
+    let r = plan(&env, &steps);
+    assert_eq!(r.json["plan"].get("changed"), None, "{}", r.stdout);
+    assert_eq!(r.json["plan"]["decisions"][1]["slice"]["of"], 2);
+
+    let mut steps = planned(700);
+    steps.push(sliced(&[
+        on(
+            "Export CSV",
+            &[1],
+            json!(["src/auth/login.rs", "web/form.js"]),
+        ),
+        on("Export PDF", &[2], json!(["web/export.js"])),
+    ]));
+    let r = plan(&env, &steps);
+    let changed = r.json["plan"]["changed"][0].as_str().unwrap();
+    assert!(changed.contains("slice 1 would mix"), "{}", r.stdout);
 }
 
 #[test]
