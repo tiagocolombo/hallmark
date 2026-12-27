@@ -161,3 +161,61 @@ fn an_added_repository_or_one_with_a_remote_ships_with_its_command() {
         assert_ne!(main_at(&env), sha);
     }
 }
+
+#[test]
+fn a_merged_item_still_shows_its_changes() {
+    let env = created_project();
+    let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+    ship_pass(&env);
+    assert_eq!(main_at(&env), sha);
+    let r = env.hall(&env.repo, &["status", &id]);
+    let branch = r.json["branch"].as_str().unwrap();
+    let base = hallmark::git::diff_base(&env.repo, "main", branch, &sha);
+    let range = format!("{base}...{sha}");
+    assert_eq!(git(&env.repo, &["diff", "--name-only", &range]), "retry.rs");
+}
+
+/// The fast-forward runs in the worktree that has the base, not the main one.
+#[test]
+fn a_base_checked_out_in_a_linked_worktree_moves_there() {
+    let env = created_project();
+    let before = main_at(&env);
+    let linked = env.root.join("linked");
+    git(&env.repo, &["checkout", "-q", "-b", "elsewhere"]);
+    git(&env.repo, &["worktree", "add", "-q", &p(&linked), "main"]);
+    let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+    ship_pass(&env);
+    assert_eq!(state(&env, &id), "closed");
+    assert_eq!(main_at(&env), sha);
+    assert!(linked.join("retry.rs").is_file());
+    assert_eq!(git(&linked, &["status", "--porcelain", "-uno"]), "");
+    let elsewhere = git(&env.repo, &["rev-parse", "refs/heads/elsewhere"]);
+    assert_eq!(elsewhere, before);
+    assert!(!env.repo.join("retry.rs").exists());
+}
+
+#[test]
+fn a_base_in_a_deleted_worktree_holds_the_item() {
+    let env = created_project();
+    let base = main_at(&env);
+    let linked = env.root.join("linked");
+    git(&env.repo, &["checkout", "-q", "-b", "elsewhere"]);
+    git(&env.repo, &["worktree", "add", "-q", &p(&linked), "main"]);
+    let (id, _, _) = hallmarked_item(&env, "Retry webhooks");
+    std::fs::remove_dir_all(&linked).unwrap();
+    stays_out(&env, &id, &base, "git worktree prune");
+}
+
+/// Git overwrites ignored files on a merge unless it is told not to.
+#[test]
+fn it_keeps_an_ignored_file_that_is_in_the_way() {
+    let env = created_project();
+    let base = main_at(&env);
+    let (id, _, _) = hallmarked_item(&env, "Retry webhooks");
+    // The item adds `retry.rs`, which you now ignore and have a copy of.
+    std::fs::write(env.repo.join(".git/info/exclude"), "retry.rs\n").unwrap();
+    std::fs::write(env.repo.join("retry.rs"), "mine\n").unwrap();
+    stays_out(&env, &id, &base, "couldn't be fast-forwarded");
+    let mine = std::fs::read_to_string(env.repo.join("retry.rs")).unwrap();
+    assert_eq!(mine, "mine\n");
+}

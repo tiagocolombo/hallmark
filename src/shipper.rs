@@ -381,16 +381,29 @@ fn fast_forward(repo: &Repo, base: &str, head: &str) -> Result<std::result::Resu
         .find(|w| w.branch.as_deref() == Some(base));
     let done = match checkout {
         Some(w) => {
-            let dirty = git::dirty_files(&w.path)?;
+            let at = crate::paths::display(&w.path);
+            let dirty = match git::dirty_files(&w.path) {
+                Ok(d) => d,
+                Err(e) => {
+                    return Ok(Err(format!(
+                        "{base} is checked out in {at}, which can't be read ({}): if that \
+                         folder was deleted, run `git worktree prune`, then retry",
+                        e.message
+                    )));
+                }
+            };
             if !dirty.is_empty() {
+                // No "commit them": a commit on the base moves it, and the
+                // item would then need a rebase and another review.
                 return Ok(Err(format!(
-                    "{base} is checked out in {} with uncommitted changes in {}: commit or \
-                     stash them, then retry",
-                    crate::paths::display(&w.path),
+                    "{base} is checked out in {at} with uncommitted changes in {}: stash \
+                     them, then retry",
                     dirty.join(", ")
                 )));
             }
-            git::run(&w.path, &["merge", "--ff-only", "--quiet", head])
+            // By default git silently overwrites an ignored file in the way.
+            let merge = ["merge", "--ff-only", "--no-overwrite-ignore", "--quiet"];
+            git::run(&w.path, &[&merge[..], &[head]].concat())
         }
         // Unlike update-ref, a fetch only fast-forwards, and refuses a
         // branch some worktree is in the middle of rebasing.
