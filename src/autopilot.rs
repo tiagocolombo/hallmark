@@ -48,22 +48,23 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     {
         return Ok(Progress::Idle);
     }
-    look(&LOOKED, &repo.main_root, Instant::now(), || {
+    look(&LOOKED, &repo.main_root, Instant::now, || {
         start::on_autopilot(repo)
     })
 }
 
 /// Runs `start` unless a look at `repo` started nothing less than [`AGAIN`]
-/// before `now`. A look that fails started nothing too.
+/// ago. A look that fails started nothing too. The wait counts from when the
+/// look ended, so a slow failure isn't retried at once.
 fn look(
     looked: &Looked,
     repo: &Path,
-    now: Instant,
+    clock: impl Fn() -> Instant,
     start: impl FnOnce() -> Result<Option<(String, bool)>>,
 ) -> Result<Progress> {
     let lately = looked.lock().is_ok_and(|m| {
         m.get(repo)
-            .is_some_and(|t| now.saturating_duration_since(*t) < AGAIN)
+            .is_some_and(|t| clock().saturating_duration_since(*t) < AGAIN)
     });
     if lately {
         return Ok(Progress::Idle);
@@ -72,7 +73,7 @@ fn look(
     if !matches!(&found, Ok(Some((_, true))))
         && let Ok(mut m) = looked.lock()
     {
-        m.insert(repo.to_path_buf(), now);
+        m.insert(repo.to_path_buf(), clock());
     }
     Ok(match found? {
         Some((what, _)) => Progress::worked(what),
@@ -90,14 +91,34 @@ mod tests {
         let looked = Looked::default();
         let repo = Path::new("repo");
         let t = Instant::now();
-        let _ = look(&looked, repo, t, || first);
+        let _ = look(&looked, repo, || t, || first);
         let mut ran = false;
-        look(&looked, repo, t + after, || {
-            ran = true;
-            Ok(None)
-        })
+        look(
+            &looked,
+            repo,
+            || t + after,
+            || {
+                ran = true;
+                Ok(None)
+            },
+        )
         .unwrap();
         ran
+    }
+
+    #[test]
+    fn the_minute_counts_from_the_end_of_a_slow_look() {
+        let looked = Looked::default();
+        let repo = Path::new("repo");
+        let t = Instant::now();
+        let now = std::cell::Cell::new(t);
+        let clock = || now.get();
+        let _ = look(&looked, repo, clock, || {
+            now.set(t + Duration::from_secs(90));
+            Ok(None)
+        });
+        now.set(t + Duration::from_secs(91));
+        look(&looked, repo, clock, || panic!("retried at once")).unwrap();
     }
 
     #[test]
