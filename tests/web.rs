@@ -702,3 +702,44 @@ fn the_kanban_board_maps_states_to_stages() {
     // Only the Delivery office's watched PRs count as shipped and open.
     assert!(!js.contains("i.state === 'closed' && !i.delivered"));
 }
+
+/// The page reads an item's story from its journal: every request and
+/// criterion it shows comes from these two events.
+#[test]
+fn an_items_story_is_in_its_journal_and_on_its_page() {
+    let env = Env::initialized();
+    let script = env.script(serde_json::json!([
+        {"role": "pm", "structured": {"title": "Retry webhooks", "criteria": ["Stops after 6"],
+            "priority": "now", "duplicate_of": "", "reason": "broken"}},
+        {"role": "intake", "structured": {"decision": "new", "target": "", "parallel": false,
+            "reason": "alone", "parts": [], "paths": ["a.rs"], "estimate_lines": 90}},
+    ]));
+    let r = env.hall_fake(&env.repo, &script, &["new", "Retry them", "--backlog"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let log = env.hall(
+        &env.repo,
+        &[
+            "log",
+            "H-0001",
+            "--kind",
+            "created",
+            "--kind",
+            "scope_added",
+        ],
+    );
+    let events = log.json["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{}", log.stdout);
+    assert_eq!(events[0]["request"], "Retry them");
+    assert_eq!(events[0]["criteria"], serde_json::json!(["Stops after 6"]));
+
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        "['log', id, '--kind', 'created', '--kind', 'scope_added']",
+        // A backlog item opens on it.
+        "asked || (i.state === 'backlog' ? 'story' : 'journal')",
+        "`hall plan prioritize ${id} ${p}`",
+        "await ({ story, journal,",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+}

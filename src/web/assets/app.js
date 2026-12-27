@@ -532,10 +532,12 @@ const STEPS = [
   ['Fixing', ['fixing', 'escalated']], ['Hallmarked', ['hallmarked']], ['Shipped', ['closed']],
 ];
 
-async function item(id, tab = 'journal', arg) {
+async function item(id, asked, arg) {
   const st = await hall(['status', id]);
   if (errorOf(st)) return head('Item', id) + failure(st, `hall status ${id}`);
   const i = st.reply;
+  // Before it starts, an item is its story; after, what happened to it.
+  const tab = asked || (i.state === 'backlog' ? 'story' : 'journal');
   const at = STEPS.findIndex(([, s]) => s.includes(i.state));
   const steps = STEPS.map(([name], n) => `<li class="${n < at ? 'done' : n === at ? 'here' : ''}">${esc(name)}${n === at && i.round ? ' · round ' + i.round : ''}</li>`).join('')
     + `<li class="${i.delivered === 'merged' ? 'here' : ''}">${i.delivered ? esc(cap(i.delivered)) : 'Merged'}</li>`;
@@ -545,9 +547,9 @@ async function item(id, tab = 'journal', arg) {
   const extra = [];
   if (!terminal) extra.push({ command: `hall drop ${id} --reason "<why>"`, does: 'drop it' });
   extra.push({ command: `hall export ${id}`, does: 'export its record' });
-  const tabs = ['journal', 'threads', 'findings', 'diff', 'runs', 'usage', 'gazette'].map((t) =>
+  const tabs = ['story', 'journal', 'threads', 'findings', 'diff', 'runs', 'usage', 'gazette'].map((t) =>
     `<a href="#/item/${esc(id)}/${t}" class="${t === tab ? 'on' : ''}">${cap(t)}</a>`).join('');
-  const body = await ({ journal, threads: threadList, findings, diff, runs, itemUsage, gazette: itemGazette }[tab === 'usage' ? 'itemUsage' : tab] || journal)(id, arg, i);
+  const body = await ({ story, journal, threads: threadList, findings, diff, runs, itemUsage, gazette: itemGazette }[tab === 'usage' ? 'itemUsage' : tab] || journal)(id, arg, i);
   return `<div class="small muted"><a href="#/floor">The floor</a> / <span class="mono">${esc(id)}</span></div>
   <header class="head"><div style="display:flex;flex-direction:column;gap:8px">
     <div class="row"><span class="mono muted">${esc(id)}</span>${pill(i.state)}<span class="small muted">${esc(i.room)} · since ${esc(ago(i.state_since))}</span></div>
@@ -583,6 +585,37 @@ function eventText(e) {
   if (e.results) return (e.results || []).map((g) => `${g.gate || g.name}: ${g.ok === false || g.passed === false ? 'failed' : 'passed'}`).join(' · ');
   if (e.sha) return short(e.sha);
   return '';
+}
+
+// What the item is for: the request with the scope added to it, and what done
+// means. Read from its journal, which holds every version of both.
+async function story(id, _, i) {
+  const r = await hall(['log', id, '--kind', 'created', '--kind', 'scope_added']);
+  if (errorOf(r)) return failure(r, 'hall log');
+  const events = r.reply.events || [];
+  const requests = events.filter((e) => e.request)
+    .map((e) => [e.event === 'scope_added' ? 'Added scope' : 'Request', e.request]);
+  const criteria = [...new Set(events.flatMap((e) => e.criteria || []).map((c) => c.trim()).filter(Boolean))];
+  const over = i.state === 'closed' || i.state === 'dropped';
+  // One nobody set starts as if it were `next`.
+  const priority = i.priority || (i.state === 'backlog' ? 'next' : '');
+  const levels = ['now', 'next', 'later'].map((p) => `<button type="button" class="${priority === p ? 'on' : ''}"
+    aria-pressed="${priority === p}" data-run="${esc(`hall plan prioritize ${id} ${p}`)}">${cap(p)}</button>`).join('');
+  // `waits_for` is known only while it is in the backlog.
+  const waits = i.waits_for || [];
+  const after = (i.after || []).map((x) => `<a class="mono" href="#/item/${esc(x)}">${esc(x)}</a>${
+    i.state !== 'backlog' ? '' : waits.includes(x) ? ' <span class="pill you">not finished</span>' : ' <span class="pill ok">finished</span>'}`);
+  const none = '<span class="muted">none</span>';
+  return `<div class="cols"><div class="wide">
+      ${requests.map(([h, text]) => `<section class="card"><h2>${h}</h2><div class="prose">${esc(text)}</div></section>`).join('')
+        || '<div class="empty">No request was written down for this item.</div>'}
+      <section class="card"><h2>Acceptance criteria</h2>${criteria.length
+        ? `<ul class="criteria">${criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : '<div class="empty">None were written.</div>'}</section>
+    </div><dl class="narrow card facts">
+      <dt>Priority</dt><dd>${over ? esc(i.priority || '') || none : `<div class="seg" role="group" aria-label="Priority">${levels}</div>`}</dd>
+      <dt>Estimate</dt><dd>${i.estimate_lines ? `about ${esc(i.estimate_lines)} lines` : none}</dd>
+      <dt>Waits for</dt><dd>${after.join('<br>') || none}</dd>
+    </dl></div>`;
 }
 
 async function journal(id) {

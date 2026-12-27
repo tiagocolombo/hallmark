@@ -264,6 +264,12 @@ iframe.gazette { width: 100%; height: calc(100vh - 220px); min-height: 480px; bo
 .tabs { display: flex; flex-wrap: wrap; gap: 18px; border-bottom: 1px solid var(--line); }
 .tabs a { min-height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 2px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
 .tabs a.on { color: var(--ink); border-color: var(--brass); font-weight: 600; }
+.prose { white-space: pre-wrap; overflow-wrap: anywhere; }
+.card > h2 { margin: 0; font-size: 13px; }
+.criteria { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; overflow-wrap: anywhere; }
+.facts { margin: 0; gap: 2px; }
+.facts dt { font-size: 11px; color: var(--muted); }
+.facts dd { margin: 0 0 8px; }
 .timeline { list-style: none; margin: 0 0 0 6px; padding: 0; border-left: 1px solid var(--line); }
 .timeline li { position: relative; padding: 0 0 12px 16px; overflow-wrap: anywhere; }
 .timeline li::before { content: ""; position: absolute; left: -5px; top: 5px; width: 9px; height: 9px; border-radius: 2px; background: var(--c, var(--clerk)); }
