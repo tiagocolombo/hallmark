@@ -69,7 +69,7 @@ don't ask for a coverage number: name the case that is unpinned.
 | `security_tenancy` | Authorization on every path, tenant isolation, secrets, injection | A query bypasses row-level security; a secret in a log line |
 | `data_migrations` | Is the migration reversible and safe on live data? | A locking ALTER on a hot table; a backfill that can't resume |
 | `evidence` | Do the tests pin every behaviour? Would they fail without the change? | A behaviour no test checks; a fix with no regression test; a weakened test |
-| `operability` | Can someone on call see it fail and recover? | A swallowed error on a billing path; no log when it gives up |
+| `operability` | Can someone on call see it fail and recover? Does it waste CPU, memory or model runs? | A swallowed error on a billing path; a query per row on a list that grows |
 | `repo_rules` | The repository's rules from the base branch (CLAUDE.md, AGENTS.md, the files they list, the review notes) | Breaks a convention the repo wrote down; weakens a rule file |
 
 How to apply them:
@@ -96,6 +96,14 @@ How to apply them:
 - **Operability.** When this fails in production, is there a log, a metric or
   an error someone will see? Does the message say what to do? Can it be
   retried or turned off?
+  Then its cost, whether or not the request mentions it. Look at work added
+  to something that runs often (a loop, a poll, a hook, a request), whole
+  files or tables held in memory, a query or a child process per element,
+  and model runs that could be avoided. It is a finding only when you can
+  show the path that runs it and the size at which it hurts ("the hook reads
+  every journal on each tool call; with 500 items that is seconds a call").
+  Rate it by that effect. Leave out micro-optimisations, and never ask for
+  code that is harder to read to save what nobody would notice.
 - **Repo rules.** Check the change against the rules in the prompt, which
   come from the base branch. The branch's own copies don't count.
 
