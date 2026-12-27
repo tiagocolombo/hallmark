@@ -301,10 +301,10 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
                 ids => format!("In the backlog, after {}", crate::commands::id_list(ids)),
             };
             n.actions = vec![
-                act(format!("hall start {id}"), "make its branch and worktree"),
+                act(format!("hall start {id}"), "start it: make its branch and worktree"),
                 act(
                     format!("hall plan prioritize {id} now"),
-                    "put it first; next and later work too",
+                    "put it first (or next, or later)",
                 ),
                 act(format!("hall drop {id} --reason \"<why>\""), "drop it"),
             ];

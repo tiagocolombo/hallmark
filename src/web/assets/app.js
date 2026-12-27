@@ -272,9 +272,10 @@ const ROOMS = [
   ['records', 'Records', 'var(--clerk)', ['dropped']],
 ];
 const roomOf = (state) => ROOMS.find((r) => r[3].includes(state)) || ROOMS[ROOMS.length - 1];
-// Where an item is on its way, from 1 (development) to 7 (merged).
+// Where an item is on its way, from 1 (development) to 7 (merged); 0 in the backlog.
 const STAGES = ['development', 'checks', 'review', 'fixing', 'hallmarked', 'closed'];
 function stageOf(i) {
+  if (i.state === 'backlog') return 0;
   const k = { awaiting_you: 0, escalated: 3, dropped: 0 }[i.state] ?? STAGES.indexOf(i.state);
   return Math.max(k, 0) + 1 + (i.delivered === 'merged' ? 1 : 0);
 }
