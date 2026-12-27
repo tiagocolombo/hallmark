@@ -314,7 +314,6 @@ fn the_page_gets_the_models_and_saves_one_off_the_list() {
     assert_eq!(r["reply"]["entries"][0]["value"], "claude-next-9");
 }
 
-/// Settings with suggested values are a dropdown, with a way to type another.
 #[test]
 fn suggested_values_are_a_dropdown_with_other() {
     let js = include_str!("../src/web/assets/app.js");
@@ -324,13 +323,9 @@ fn suggested_values_are_a_dropdown_with_other() {
         "data-other=\"${id}-other\"",
         "if (el.dataset.other)",
         "if (input.value === OTHER)",
-        // A configured model the list lacks stays selected.
         "v === '' || e.values.includes(v) ? e.values : [v, ...e.values]",
-        // An unset key shows "unset", and the first option is the empty one.
         "<option value=\"\">${v === '' ? 'unset' : 'Default'}</option>",
-        // Other… with nothing typed doesn't unset the key.
         "if (!val) { other.focus(); return; }",
-        // Number keys keep their word hints (`none`).
         "<datalist id=\"${id}-l\">",
     ] {
         assert!(js.contains(needle), "app.js lost `{needle}`");

@@ -937,11 +937,8 @@ async function usage() {
     ${errorOf(u) ? failure(u, 'hall usage') : usageTable(u.reply, cap(S.usage.by))}</section>`;
 }
 
-// The choice that shows a text box, for a value the suggestions don't have.
 const OTHER = '(other)';
 
-// A string with suggested values (the models): a dropdown that keeps a value
-// it doesn't know, and takes any other.
 function suggest(id, e, v) {
   const known = v === '' || e.values.includes(v) ? e.values : [v, ...e.values];
   return `<div class="pick"><select id="${id}" data-other="${id}-other"><option value="">${v === '' ? 'unset' : 'Default'}</option>

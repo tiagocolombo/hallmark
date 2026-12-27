@@ -44,8 +44,6 @@ pub struct Entry {
     pub kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
-    /// The allowed values of a choice, the words a number also takes, or
-    /// suggestions for a string that takes any value (the known models).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
 }

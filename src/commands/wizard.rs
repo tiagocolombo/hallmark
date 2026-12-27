@@ -1223,7 +1223,6 @@ mod tests {
         }
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert!(changes[0].shown().contains("claude-next-9"));
-        // A string without suggestions says nothing about known values.
         let (_, out) = ask_one(&ctx, Scope::Repo, "base", "?\n\n");
         assert!(!out.contains("Known:"), "{out}");
     }

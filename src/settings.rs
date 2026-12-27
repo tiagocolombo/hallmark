@@ -55,8 +55,7 @@ pub struct Key {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
     /// The allowed values of a choice, the words a number also takes
-    /// (`max_usd` takes "none"), or suggestions for a string that takes any
-    /// value (the known models, for a model).
+    /// (`max_usd` takes "none"), or suggestions for a string.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
 }
@@ -461,15 +460,12 @@ mod tests {
             let k = key(Scope::Repo, k);
             assert_eq!(k.kind, Kind::String, "{}", k.key);
             assert_eq!(k.values, models, "{}", k.key);
-            // The list suggests; it never refuses a model it doesn't know.
             let v = parse(&k, &["claude-next-9".into()]).unwrap();
             assert_eq!(v.as_str(), Some("claude-next-9"));
         }
-        // The verifier can also be off, which is its default.
         let verify = key(Scope::Repo, "verify").values;
         assert_eq!(verify[0], "off");
         assert_eq!(&verify[1..], models);
-        // Nothing else gains suggestions.
         for k in ["base", "fixer", "budget.review.effort", "budget.daily"] {
             assert!(key(Scope::Repo, k).values.is_empty(), "{k}");
         }
