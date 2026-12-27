@@ -418,6 +418,27 @@ pub fn prompt_for(cfg: &Extensions, role: Role, ctx: &Context) -> Option<String>
     Some(s)
 }
 
+/// The planner's skills for the run that slices a plan's decisions, where
+/// the note on parts would argue against slicing at all. None when no
+/// extension is on for the planner.
+pub fn slicing(cfg: &Extensions) -> Option<String> {
+    let mut s = prompt(cfg, Role::Planner)?;
+    for (skill, note) in enabled(cfg, Role::Planner)
+        .iter()
+        .flat_map(|e| e.skills_for(Role::Planner))
+    {
+        if skill.name == "to-tickets" {
+            s = s.replace(note, SLICING_NOTE);
+        }
+    }
+    Some(s)
+}
+
+const SLICING_NOTE: &str = "Use its vertical slices for the decisions above. Hallmark builds \
+    the slices of one decision in order, each on the one before, so an edge between them is \
+    expected, and prefactoring the rest needs goes first. Don't quiz anyone or publish \
+    tickets: your slices are the answer.";
+
 /// What a development session is told: which skills are on and when each
 /// applies, with the command that prints one. The text stays out of the
 /// session's context until the work calls for it, as Claude Code skills do.

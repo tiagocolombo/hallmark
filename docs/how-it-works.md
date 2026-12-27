@@ -296,6 +296,10 @@ weigh what the work costs: the fewest items a review can hold well, simple
 code that reuses what is there, and a criterion that bounds the CPU, memory
 or model usage of anything that runs often or handles a lot. It creates nothing yet.
 
+Work too large for one review (over `[intake] max_item_lines`) is cut into
+slices: smaller items built in order, each on the one before, and each
+leaving something that works. Together they cover everything you asked for.
+
 When a request can't be turned into criteria without a decision of yours, the
 Product Manager doesn't guess. It holds the story with a question, usually
 with a few options and the one it recommends. The question is in your inbox,
@@ -373,7 +377,9 @@ Pocock's skills, for one, with `hall extensions enable mattpocock`
 fit its job:
 
 - **The Front Desk** (planner) reads `to-tickets` while it plans, so it sees
-  the request as tickets with blocking edges; any edge keeps it one item.
+  the request as tickets with blocking edges; any edge between parallel parts
+  keeps it one item. When `hall plan` slices a large story, the same skill
+  guides the cut, and each slice comes after the one before.
 - **Development sessions** (developer) are told which skills are on and when
   each applies (`tdd`, `diagnosing-bugs`, `codebase-design`), and read one
   with `hall extensions show` when the work calls for it.

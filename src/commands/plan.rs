@@ -302,8 +302,17 @@ impl Render for PlanOut {
             if !d.approach.is_empty() {
                 let _ = writeln!(s, "   approach: {}", d.approach);
             }
+            if let Some(c) = &d.slice {
+                let _ = writeln!(s, "   slice {} of {}: {}", c.n, c.of, c.title);
+                for x in &c.criteria {
+                    let _ = writeln!(s, "      - {x}");
+                }
+            }
             for st in p.stories.iter().filter(|x| d.stories.contains(&x.n)) {
                 let _ = writeln!(s, "   {}. {} [{}]", st.n, st.story.title, st.story.priority);
+                if d.slice.is_some() {
+                    continue;
+                }
                 for c in &st.story.criteria {
                     let _ = writeln!(s, "      - {c}");
                 }
@@ -400,6 +409,7 @@ mod tests {
                 String::new()
             },
             reason: "It fits.".into(),
+            slice: None,
         };
         let mut out = PlanOut {
             created: true,
@@ -432,6 +442,19 @@ mod tests {
             out.render()
                 .starts_with("P-0001 · 1 story in 1 decision · ")
         );
+        // A slice shows its own criteria, not the whole story's.
+        out.plan.decisions[0].slice = Some(crate::slices::Slice {
+            n: 1,
+            of: 2,
+            title: "Retry once".into(),
+            criteria: vec!["one retry".into()],
+        });
+        let text = out.render();
+        assert!(
+            text.contains("   slice 1 of 2: Retry once\n      - one retry\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Retry works"), "{text}");
         assert_eq!(PlansOut { plans: vec![] }.render(), "No open plans.\n");
         let line = |n, titles: &[&str]| PlanLine {
             id: PlanId(n),
@@ -477,6 +500,7 @@ mod tests {
                 n: 1,
                 decision: Decision::New,
                 target: None,
+                slice: None,
                 stories: vec![1],
                 after: vec![],
                 paths: vec![],

@@ -269,7 +269,7 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("intake.max_parts", ""),
             (
                 "intake.max_item_lines",
-                "Fold a request into an open item only below this many lines",
+                "Fold a request into an open item only below this many lines; a plan slices a larger story (one more run)",
             ),
             (
                 "plan.wip",

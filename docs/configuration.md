@@ -115,7 +115,7 @@ needs_person  = "hold"      # or "note": the reviewer's request for a person is 
 [intake]
 split          = "auto"   # or "off": no Front Desk, one item, no criteria
 max_parts      = 4
-max_item_lines = 400      # the Lead folds a request into an open item only below this (ADR 0068)
+max_item_lines = 400      # the Lead folds a request into an open item only below this, and slices a larger one (ADR 0068)
 
 [plan]
 wip = 3                   # items in development or waiting for you before `hall start` refuses another; 0 for no limit

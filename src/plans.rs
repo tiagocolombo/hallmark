@@ -202,8 +202,8 @@ pub struct Step {
     pub after: Vec<After>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// Lines added plus removed. Absent when Hallmark replaced the Lead's
-    /// decision, which leaves no estimate for this story alone.
+    /// Lines added plus removed. Absent when Hallmark took a group apart,
+    /// which leaves no estimate for each story alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_lines: Option<u64>,
     /// The Lead's advice to whoever builds it: the simplest way in, what to
@@ -212,6 +212,10 @@ pub struct Step {
     pub approach: String,
     /// The Lead's reason, or why Hallmark made it one new item.
     pub reason: String,
+    /// Which part of its stories it builds, when they are too large for one
+    /// review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<crate::slices::Slice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -658,9 +662,12 @@ fn event(actor: &str, id: PlanId, body: PlanBody) -> PlanEvent {
 fn save_runs(hall: &Hall, id: PlanId, runs: &[(String, String)]) {
     let dir = dir(hall, id).join("runs");
     if std::fs::create_dir_all(&dir).is_ok() {
-        let stamp = Utc::now().format("%Y%m%dT%H%M%S");
+        // A plan can run a role twice (ADR 0068's slices): each run claims
+        // a name of its own.
         for (role, text) in runs {
-            let _ = std::fs::write(dir.join(format!("{stamp}-{role}.jsonl")), text);
+            if let Some(file) = crate::runner::claim_stream(&dir, role) {
+                let _ = std::fs::write(file, text);
+            }
         }
     }
 }
@@ -876,11 +883,21 @@ pub struct RawStep {
     pub reason: String,
 }
 
-/// Checks the Lead's plan for `count` stories (ADR 0068): Hallmark checks
-/// the plan, not the model. A decision that breaks a rule becomes one new
-/// item per story, and so does a story no decision covers. Returns the
-/// decisions, renumbered, and what was changed.
-pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<String>) {
+/// Stories by their titles, for what `changed` says: a decision's number in
+/// one run isn't its number in the plan.
+pub fn named<'a>(titles: impl Iterator<Item = &'a str>) -> String {
+    let quoted: Vec<String> = titles
+        .map(|t| format!("\"{}\"", crate::output::clip(t.trim(), 72)))
+        .collect();
+    quoted.join(" and ")
+}
+
+/// Checks the Lead's plan for the stories with these `titles`, in order
+/// (ADR 0068): Hallmark checks the plan, not the model. A decision that
+/// breaks a rule becomes one new item per story, and so does a story no
+/// decision covers. Returns the decisions, renumbered, and what was changed.
+pub fn check(raw: Vec<RawStep>, titles: &[&str], c: &Checks) -> (Vec<Step>, Vec<String>) {
+    let count = titles.len() as u32;
     let mut changed = Vec::new();
     // Why each of the Lead's decisions fails, if it does.
     let mut bad: Vec<Option<String>> = vec![None; raw.len()];
@@ -1047,6 +1064,7 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
                 estimate_lines: (r.estimate_lines > 0).then_some(r.estimate_lines),
                 approach: r.approach.trim().to_string(),
                 reason: r.reason.trim().to_string(),
+                slice: None,
             });
             continue;
         };
@@ -1064,10 +1082,15 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
                 format!("stories {}", list(&stories[i]))
             },
         ));
+        // One story keeps its estimate; a group's says nothing of each.
+        let lines = (stories[i].len() == 1 && r.estimate_lines > 0).then_some(r.estimate_lines);
         for s in own {
             let n = steps.len() as u32 + 1;
             placed.insert(s);
-            steps.push(alone(n, s, after[i].clone(), why));
+            steps.push(Step {
+                estimate_lines: lines,
+                ..alone(n, s, after[i].clone(), why)
+            });
         }
     }
     for s in 1..=count {
@@ -1124,8 +1147,8 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
         });
         if steps[i].after.len() < before {
             changed.push(format!(
-                "D{} no longer waits for some of what it came after: it would wait for itself",
-                i + 1
+                "{} no longer waits for some of what it came after: it would wait for itself",
+                named(steps[i].stories.iter().map(|s| titles[*s as usize - 1]))
             ));
         }
     }
@@ -1157,6 +1180,7 @@ fn alone(n: u32, s: u32, after: Vec<After>, why: &str) -> Step {
         // The advice was for the decision as a whole.
         approach: String::new(),
         reason: format!("{why}; planned as one new item"),
+        slice: None,
     }
 }
 
@@ -1231,6 +1255,7 @@ mod tests {
             estimate_lines: None,
             approach: String::new(),
             reason: String::new(),
+            slice: None,
         };
         let story = |n| Planned {
             n,
@@ -1419,9 +1444,10 @@ mod tests {
             card("H-0001", State::Development, 200),
             card("H-0002", State::Review, 10),
         ];
+        let titles: Vec<String> = (1..=count).map(|n| format!("S{n}")).collect();
         check(
             raws,
-            count,
+            &titles.iter().map(String::as_str).collect::<Vec<_>>(),
             &Checks {
                 board: &board,
                 max_lines: 400,
@@ -1657,10 +1683,9 @@ mod tests {
             shape(&steps),
             ["D1 new [1]", "D2 new [2]", "D3 new [3] after D1 after D2"]
         );
-        assert!(
-            changed.last().unwrap().contains("would wait for itself"),
-            "{changed:?}"
-        );
+        let last = changed.last().unwrap();
+        assert!(last.starts_with("\"S1\" no longer waits"), "{changed:?}");
+        assert!(last.contains("would wait for itself"), "{changed:?}");
     }
 
     #[test]

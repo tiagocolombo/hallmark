@@ -2,8 +2,8 @@
 
 Status: Accepted in part, 2026-11-25: step 1 is built (H-0109). Steps 3 to 5
 accepted, 2026-12-26, to be built before 0.4's M1; of them, the backlog (step 5)
-is built (H-0128), and so are lists and applying them, without slices or
-spikes (H-0127, H-0130), and the Product Manager's questions (step 4, H-0131):
+is built (H-0128), and so are lists and applying them (H-0127, H-0130) with
+slices (H-0133) but no spikes, and the Product Manager's questions (step 4, H-0131):
 they go to the inbox and `hall answer` settles them, there is no `hall plan
 answer`, and applying what was held stays yours. The Lead asks nothing yet. Of
 the Applying section, these are not built: applying a plan of only new items at

@@ -42,7 +42,7 @@ impl Render for ApplyOut {
         for a in &p.applied {
             let _ = writeln!(s, "D{} {}", a.decision, a.line());
             if let Some(d) = p.decisions.iter().find(|d| d.n == a.decision) {
-                let _ = writeln!(s, "   {}", title(&stories(p, d)));
+                let _ = writeln!(s, "   {}", title(d, &stories(p, d)));
             }
             let _ = writeln!(s, "   {}", a.reason);
         }
@@ -205,7 +205,10 @@ fn stories<'a>(plan: &'a Plan, step: &Step) -> Vec<&'a Planned> {
         .collect()
 }
 
-fn title(stories: &[&Planned]) -> String {
+fn title(step: &Step, stories: &[&Planned]) -> String {
+    if let Some(slice) = &step.slice {
+        return clip(&slice.title, 72);
+    }
     let titles: Vec<String> = stories.iter().map(|s| name(s)).collect();
     clip(&titles.join("; "), 72)
 }
@@ -219,7 +222,7 @@ fn name(p: &Planned) -> String {
 }
 
 /// The stories' requests as typed, then the Lead's advice.
-fn request(stories: &[&Planned], approach: &str) -> String {
+fn request(step: &Step, stories: &[&Planned]) -> String {
     let mut s = match stories {
         [one] => one.request.trim().to_string(),
         many => many
@@ -228,8 +231,20 @@ fn request(stories: &[&Planned], approach: &str) -> String {
             .collect::<Vec<_>>()
             .join("\n\n"),
     };
-    if !approach.is_empty() {
-        let _ = write!(s, "\n\nThe Lead's advice (not a requirement): {approach}");
+    if let Some(c) = &step.slice {
+        let _ = write!(
+            s,
+            "\n\nThis item is slice {} of {}: {}. Build only what its own criteria ask; the \
+             other slices are items of their own.",
+            c.n, c.of, c.title
+        );
+    }
+    if !step.approach.is_empty() {
+        let _ = write!(
+            s,
+            "\n\nThe Lead's advice (not a requirement): {}",
+            step.approach
+        );
     }
     s
 }
@@ -275,11 +290,14 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
         decision: step.n,
     };
     let stories = stories(plan, step);
-    let criteria: Vec<String> = stories
-        .iter()
-        .flat_map(|s| s.story.criteria.iter().cloned())
-        .collect();
-    let mut request = request(&stories, &step.approach);
+    let criteria: Vec<String> = match &step.slice {
+        Some(slice) => slice.criteria.clone(),
+        None => stories
+            .iter()
+            .flat_map(|s| s.story.criteria.iter().cloned())
+            .collect(),
+    };
+    let mut request = request(step, &stories);
     let mut after = after(repo, plan, step)?;
     let mut decision = step.decision;
     let mut reason = step.reason.clone();
@@ -335,7 +353,7 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
 
     let item = backlogged(
         repo,
-        title(&stories),
+        title(step, &stories),
         request,
         criteria,
         Backlogged {
@@ -392,6 +410,7 @@ mod tests {
             estimate_lines: None,
             approach: String::new(),
             reason: String::new(),
+            slice: None,
         };
         let plan = [step(1, &[]), step(2, &[1]), step(3, &[])];
         assert_eq!(order(&plan), [0, 1, 2]);

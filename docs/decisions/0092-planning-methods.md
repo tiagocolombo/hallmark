@@ -1,6 +1,8 @@
 # 0092. Planning methods: the PM and the Lead pick how to plan each request
 
-Status: Accepted, 2026-12-26. Amends 0068, 0076, 0086. Part of the 0.4 plan
+Status: Accepted, 2026-12-26. Built so far, as part of 0068: `direct`, `whole`,
+`questions` (H-0131: the PM asks in the same run, and never has to name the
+method) and `slices` (H-0133: hall picks it from the estimate). Amends 0068, 0076, 0086. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 1c).
 
 ## Context
