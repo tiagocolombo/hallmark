@@ -295,7 +295,7 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
             ];
         }
         State::Backlog => {
-            // Not "queued": nothing starts it by itself.
+            // Not "queued": only a project on autopilot starts it by itself.
             n.status = "backlog".into();
             n.doing = match item.after.as_slice() {
                 [] => "In the backlog, not started".into(),

@@ -13,7 +13,7 @@ use crate::cli::StartArgs;
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::Body;
 use crate::git;
-use crate::item::{Item, ItemId, State};
+use crate::item::{HoldKind, Item, ItemId, State};
 use crate::journal::ev;
 use crate::output::{Render, Response};
 use crate::paths;
@@ -113,7 +113,7 @@ pub fn start(cwd: &Path, a: StartArgs) -> Result<Response> {
     let at = Lookup::new(&repo)?
         .start(&item)?
         .map_err(|b| waiting(item.id, &b))?;
-    let (item, started) = begin(&repo, &item, &at, a.force)?;
+    let (item, started) = begin(&repo, &item, &at, a.force, &actor())?;
     if !started {
         return already(&repo, item);
     }
@@ -138,7 +138,7 @@ pub fn next(repo: &Repo) -> Result<Response> {
             Ok(at) => {
                 crate::repo::deny_worker("next --start", item.id)?;
                 // Taken by another session meanwhile: the next one.
-                if let (item, true) = begin(repo, item, &at, false)? {
+                if let (item, true) = begin(repo, item, &at, false, &actor())? {
                     return Ok(reply(repo, item, Some(at)));
                 }
             }
@@ -153,6 +153,41 @@ pub fn next(repo: &Repo) -> Result<Response> {
         waiting,
     };
     Ok(Response::new(StartReply::Nothing(out), next))
+}
+
+/// [`next`] for the daemon (ADR 0084): what it did, and whether an item
+/// started. None when nothing can start. An item that fails to start is
+/// held with the reason, so the ones behind it aren't stuck and nobody
+/// tries it again and again; held items are skipped.
+pub fn on_autopilot(repo: &Repo) -> Result<Option<(String, bool)>> {
+    let who = crate::autopilot::ACTOR;
+    let items = repo.index()?.items(false)?;
+    let mut lookup = Lookup::new(repo)?;
+    for item in backlog::ordered(&items) {
+        if item.hold.is_some() {
+            continue;
+        }
+        let Ok(at) = lookup.start(item)? else {
+            continue;
+        };
+        match begin(repo, item, &at, false, who) {
+            Ok((_, true)) => {
+                return Ok(Some((format!("{} started {}", item.id, at.reason), true)));
+            }
+            // Taken by a session meanwhile: the next one.
+            Ok((_, false)) => {}
+            Err(e) if e.code == ErrorCode::WipFull => return Ok(None),
+            Err(e) => {
+                let reason = format!("it couldn't start: {}", e.message);
+                let what = format!("{} held: {reason}", item.id);
+                let kind = HoldKind::Other;
+                let held = ev(who, Some(item.id), Body::Held { kind, reason });
+                repo.hall.append_item(item.id, &held)?;
+                return Ok(Some((what, false)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Starting twice is fine; an item past development isn't started again.
@@ -235,7 +270,7 @@ fn waiting(id: ItemId, blockers: &[Blocker]) -> HallError {
 
 /// Makes the branch and worktree and records `started`. False when another
 /// session started the item first.
-fn begin(repo: &Repo, item: &Item, at: &Start, force: bool) -> Result<(Item, bool)> {
+fn begin(repo: &Repo, item: &Item, at: &Start, force: bool, who: &str) -> Result<(Item, bool)> {
     let base = match &at.stack {
         Some((_, branch)) => branch.clone(),
         None => repo.config.base.clone(),
@@ -264,7 +299,7 @@ fn begin(repo: &Repo, item: &Item, at: &Start, force: bool) -> Result<(Item, boo
                 }
             })?;
         let e = ev(
-            &actor(),
+            who,
             Some(item.id),
             Body::Started {
                 branch,

@@ -460,3 +460,47 @@ fn a_broken_registry_is_backed_up_before_it_is_replaced() {
         broken
     );
 }
+
+/// The autopilot level is a setting, kept in the registry (ADR 0084).
+#[test]
+fn config_shows_and_changes_the_autopilot() {
+    let env = env();
+    let r = env.hall(&env.root, &["project", "new", "fresh"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let dir = std::path::PathBuf::from(r.json["project"]["path"].as_str().unwrap());
+    let entry = |args: &[&str]| {
+        let r = env.hall(&dir, args);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        let e = r.json["entries"].as_array().unwrap();
+        let e = e.iter().find(|e| e["key"] == "autopilot").unwrap();
+        (
+            e["value"].clone(),
+            e["source"].clone(),
+            r.json["changed"].clone(),
+        )
+    };
+    let is = |level: &str, source: &str, changed: bool| {
+        (
+            Value::from(level),
+            Value::from(source),
+            Value::from(changed),
+        )
+    };
+    assert_eq!(
+        entry(&["config", "list"]),
+        is("autopilot", "default", false)
+    );
+    let set = ["config", "set", "autopilot", "assisted"];
+    assert_eq!(entry(&set), is("assisted", "project", true));
+    assert_eq!(entry(&set), is("assisted", "project", false));
+    let r = env.hall(&dir, &["config", "set", "autopilot", "always"]);
+    assert_eq!(r.json["error"]["code"], "USAGE", "{}", r.stdout);
+    assert!(
+        r.stdout.contains("manual, assisted, autopilot"),
+        "{}",
+        r.stdout
+    );
+    // Back to what a project hall made starts with.
+    let unset = ["config", "unset", "autopilot"];
+    assert_eq!(entry(&unset), is("autopilot", "default", true));
+}

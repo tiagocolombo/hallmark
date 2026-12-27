@@ -345,6 +345,16 @@ pub enum Autopilot {
     Autopilot,
 }
 
+impl Origin {
+    /// The level a project has until someone chooses one.
+    pub fn autopilot(self) -> Autopilot {
+        match self {
+            Origin::Created => Autopilot::Autopilot,
+            Origin::Added => Autopilot::Assisted,
+        }
+    }
+}
+
 /// Where the project memory is kept.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
@@ -409,6 +419,23 @@ impl Registry {
     pub fn ships_locally(&self, root: &Path) -> bool {
         self.by_path(root)
             .is_some_and(|r| r.target == Target::Local && r.origin == Origin::Created)
+    }
+
+    /// Changes the project at `root` with `f`; true when that changed it.
+    /// None when it isn't registered.
+    pub fn update(root: &Path, f: impl FnOnce(&mut RegisteredRepo)) -> Result<Option<bool>> {
+        let mut reg = Registry::load();
+        let p = paths::display(root);
+        let Some(r) = reg.repos.iter_mut().find(|r| r.path == p) else {
+            return Ok(None);
+        };
+        let before = r.clone();
+        f(r);
+        let changed = *r != before;
+        if changed {
+            reg.save()?;
+        }
+        Ok(Some(changed))
     }
 }
 

@@ -811,3 +811,89 @@ mod stacked {
         assert_eq!(r["base"], "main", "{r}");
     }
 }
+
+/// One pass of the daemon's autopilot.
+fn autopilot(env: &Env) -> Value {
+    // No steps: any model run would be an error.
+    let script = env.script(json!([]));
+    let args = ["daemon", "run", "--once", "--only", "autopilot"];
+    let r = env.hall_fake(&env.repo, &script, &args);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(env.fake_calls().is_empty());
+    r.json["steps"][0].clone()
+}
+
+fn state(env: &Env, id: &str) -> String {
+    let r = ok(env, &["status", id]);
+    r.json["state"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn autopilot_starts_the_backlog_in_order_within_the_limit() {
+    let env = Env::initialized();
+    wip(&env, 2);
+    let later = add(&env, "Later", &[]);
+    let first = add(&env, "First", &[]);
+    let after = add(&env, "After", &["--after", &first]);
+    let second = add(&env, "Second", &[]);
+    ok(&env, &["plan", "prioritize", &later, "later"]);
+    ok(&env, &["plan", "prioritize", &after, "now"]);
+
+    // An existing repository is on assisted: nothing starts, and nothing
+    // starts on manual either.
+    let level = ok(&env, &["config", "get", "autopilot"]).json["entries"][0].clone();
+    assert_eq!(
+        (&level["value"], &level["source"]),
+        (&json!("assisted"), &json!("default"))
+    );
+    assert_eq!(autopilot(&env)["progress"], "idle");
+    ok(&env, &["config", "set", "autopilot", "manual"]);
+    assert_eq!(autopilot(&env)["progress"], "idle");
+
+    // `after` comes first but waits for `first`, so it is skipped.
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let step = autopilot(&env);
+    assert!(step["what"].as_str().unwrap().contains(&first), "{step}");
+    let started = env.journal(&first).pop().unwrap();
+    assert_eq!(
+        (&started["event"], &started["actor"]),
+        (&json!("started"), &json!("autopilot"))
+    );
+    autopilot(&env);
+    assert_eq!(state(&env, &second), "development");
+
+    // Two are in progress: the next waits until a place frees up.
+    assert_eq!(autopilot(&env)["progress"], "idle");
+    assert_eq!(state(&env, &after), "backlog");
+    ok(&env, &["drop", &first, "--reason", "not needed"]);
+    autopilot(&env);
+    assert_eq!(state(&env, &after), "development");
+    assert_eq!(autopilot(&env)["progress"], "idle");
+
+    // 0: no limit.
+    ok(&env, &["config", "set", "plan.wip", "0"]);
+    autopilot(&env);
+    assert_eq!(state(&env, &later), "development");
+}
+
+#[test]
+fn an_item_that_cannot_start_is_held_and_the_next_one_starts() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let stuck = add(&env, "Stuck", &[]);
+    let next = add(&env, "Next", &[]);
+    let branch = format!("hm/{stuck}-stuck");
+    git(&env.repo, &["branch", &branch]);
+
+    let step = autopilot(&env);
+    assert!(step["what"].as_str().unwrap().contains("held"), "{step}");
+    assert_eq!(state(&env, &stuck), "backlog");
+    let step = autopilot(&env);
+    assert!(step["what"].as_str().unwrap().contains(&next), "{step}");
+    // Held, it isn't tried again until someone releases it.
+    assert_eq!(autopilot(&env)["progress"], "idle");
+    git(&env.repo, &["branch", "-D", &branch]);
+    ok(&env, &["retry", &stuck, "--reason", "removed the branch"]);
+    autopilot(&env);
+    assert_eq!(state(&env, &stuck), "development");
+}

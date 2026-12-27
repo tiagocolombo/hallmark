@@ -104,7 +104,7 @@ States are written in snake_case in JSON.
 
 | State | Who acts | Room |
 | --- | --- | --- |
-| `backlog` | nobody yet: no branch or worktree | Front Desk |
+| `backlog` | nobody yet: no branch or worktree; on autopilot, the daemon starts it | Front Desk |
 | `development` | you and the dev agent, or the Builder | Workshop |
 | `awaiting_you` | you | Your Office |
 | `checks` | the assayer's gates (a script) | Assay Office |
@@ -861,7 +861,12 @@ its hallmarked commit or the commit it merged as, else the start is refused. A
 PR merged into the branch below it counts as merged once that branch's item is.
 The network calls come before the repo lock; the state and the limit are checked
 again under it. `prioritized { by }` keeps your priority over a plan's in the
-fold. The daemon never starts a backlog item.
+fold. On a project whose level is
+`autopilot` (ADR 0084), the daemon's `autopilot` worker starts the first item
+that can start, one a tick, through the same code. It reads the level from the
+registry each tick, then the index, and looks at what items wait for only when
+there is a place and something to start; after a look that started nothing it
+waits a minute.
 
 `hall plan` plans a list (`intake::plan_list`): the same two roles, one run
 each over the whole list, on `schemas/stories.json` and
@@ -925,7 +930,7 @@ paths) and fails open: any doubt makes one item.
 
 One process (`hall daemon start`, optionally at login) runs passes over every
 registered repo; every repo, worker and slot is scheduled on its own (ADR
-0026): watchman, resume, planner, assayer, fixer, builder, shipper, delivery, delivery-watch,
+0026): watchman, resume, planner, autopilot, assayer, fixer, builder, shipper, delivery, delivery-watch,
 merger, ci, sweeper, reverts, librarian, notify. Leases
 keep one worker per item and count per phase against `[parallel]` (checks,
 review, fix, ship), not one assayer per repo. A rate limit or the daily budget

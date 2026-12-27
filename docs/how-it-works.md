@@ -59,7 +59,7 @@ stateDiagram-v2
     direction LR
     [*] --> development: hall new / adopt
     [*] --> backlog: hall new --backlog
-    backlog --> development: hall start
+    backlog --> development: hall start, or the daemon on autopilot
     backlog --> dropped: hall drop --reason
     development --> checks: agent - hall propose-ready, nothing to confirm
     development --> awaiting_you: agent - hall propose-ready --ask
@@ -351,12 +351,17 @@ nothing goes stale while it waits.
 - An item that waits for one not finished can't start.
 - At most three items are in progress at once (`[plan] wip`), so work gets
   finished before more is opened. `--force` passes the limit once.
+- On autopilot, the daemon starts the next item by itself, in the same order
+  and within the same limit. Projects `hall project new` makes are on
+  autopilot; repositories you add are on `assisted`, where nothing starts by
+  itself. `hall config set autopilot autopilot` (or `assisted`, `manual`)
+  changes it, with no restart. An item that can't start, such as one whose
+  branch is already there, is held for you, and the next one starts.
 
 `hall status` and the Kanban view in `hall web` show the backlog. Opening an
 item there shows its story: the request, the acceptance criteria, the
 estimate and what it waits for (each with its state), with buttons to start it
-and set its priority. The daemon
-never starts an item from it.
+and set its priority.
 
 ## Parallel parts
 
