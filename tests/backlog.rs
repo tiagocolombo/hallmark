@@ -42,6 +42,9 @@ fn as_you() {
         // SAFETY: set once, before any in-process command reads them; the
         // other tests run `hall` with their own environment.
         unsafe {
+            // The inbox count asks about the daemon under `HALL_HOME`.
+            let home = std::env::temp_dir().join(format!("hall-backlog-{}", std::process::id()));
+            std::env::set_var("HALL_HOME", home);
             for k in ["HALL_HEADLESS", "HALL_ACTOR", "CLAUDECODE"] {
                 std::env::remove_var(k);
             }
@@ -369,7 +372,7 @@ fn the_text_replies_read_well() {
     let b = add(&env, "Second", &["--after", &a]);
     env.new_item("Busy");
     let s = status_text(&env, None);
-    assert!(s.contains("1 open · 2 in the backlog · "), "{s}");
+    assert!(s.contains("1 open · 2 in the backlog · inbox 0"), "{s}");
     assert!(s.contains("BACKLOG (2)"), "{s}");
     assert!(
         s.contains(&format!("{b} Second · next · waits for {a}")),
