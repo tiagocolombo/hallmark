@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.42](https://github.com/tiagocolombo/hallmark/compare/v0.3.41...v0.3.42) - 2026-12-27
+
+### Other
+
+- Docs: 0.4 plans grooming before M1 ([#230](https://github.com/tiagocolombo/hallmark/pull/230))
+
 ## [0.3.41](https://github.com/tiagocolombo/hallmark/compare/v0.3.40...v0.3.41) - 2026-12-27
 
 ### Added
