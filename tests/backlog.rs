@@ -910,6 +910,27 @@ fn an_item_that_cannot_start_is_held_and_the_next_one_starts() {
 }
 
 #[test]
+fn an_item_whose_worktree_fails_is_held_once_another_starts() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let stuck = add(&env, "Stuck", &[]);
+    let next = add(&env, "Next", &[]);
+    // A folder left where the first item's worktree goes.
+    let name = env.repo.file_name().unwrap().to_string_lossy();
+    let folder = env.repo.with_file_name(format!("{name}-{stuck}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("left"), "x").unwrap();
+
+    let step = autopilot(&env);
+    let what = step["what"].as_str().unwrap();
+    assert!(what.contains(&format!("{stuck} held")), "{step}");
+    assert_eq!(state(&env, &next), "development");
+    assert_eq!(state(&env, &stuck), "backlog");
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(inbox.contains("couldn't start"), "{inbox}");
+}
+
+#[test]
 fn a_failure_every_item_would_hit_holds_none_of_them() {
     let env = Env::initialized();
     ok(&env, &["config", "set", "autopilot", "autopilot"]);
