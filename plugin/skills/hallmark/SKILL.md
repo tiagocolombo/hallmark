@@ -113,7 +113,10 @@ that item first). It has no worktree, so there is nothing to edit yet.
 
 For a list of requests, `hall plan "<request>" "<request>"` plans them
 together. Show the human the plan, and once they agree run
-`hall plan apply P-1`, which puts its items in the backlog.
+`hall plan apply P-1`, which puts its new items in the backlog.
+A `merge` in a plan is different: applying adds its scope to a started item
+for good. Tell the human before you apply, and ask who builds it, as for a
+`merge` under `hall new`.
 
 `hall start <id>` starts one, and `hall next --start` the next one that can
 start. Work in the `worktree` it returns, and build what its `request` says to
