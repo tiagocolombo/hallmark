@@ -221,22 +221,32 @@ pub fn merge_base(dir: &Path, a: &str, b: &str) -> Option<String> {
 /// one later. Items start from, and are rebased onto, `origin/<base>`:
 /// against a local `base` that is behind it, other people's merged work would
 /// show as the item's. Once `origin/<base>` contains `tip` (merged or
-/// fast-forwarded), it is the commit the item's `branch` landed on.
+/// fast-forwarded), it is the commit the item's `branch` landed on; so too
+/// once the local `base` contains it, when there is no `origin/<base>`.
 pub fn diff_base(dir: &Path, base: &str, branch: &str, tip: &str) -> String {
     let origin = format!("refs/remotes/origin/{base}");
     let Some(theirs) = merge_base(dir, &origin, tip) else {
-        return base.to_string();
+        let local = format!("refs/heads/{base}");
+        return rev(dir, tip)
+            .filter(|sha| is_ancestor(dir, sha, &local))
+            .and_then(|sha| landed_on(dir, &local, base, branch, &sha))
+            .unwrap_or_else(|| base.to_string());
     };
     if rev(dir, tip).as_ref() == Some(&theirs)
-        && let Some(from) =
-            merged_onto(dir, &origin, &theirs).or_else(|| forked_at(dir, base, branch, &theirs))
+        && let Some(from) = landed_on(dir, &origin, base, branch, &theirs)
     {
-        return run(dir, &["rev-parse", "--short", &from]).unwrap_or(from);
+        return from;
     }
     match merge_base(dir, base, tip) {
         Some(ours) if ours == theirs || !is_ancestor(dir, &ours, &theirs) => base.to_string(),
         _ => format!("origin/{base}"),
     }
+}
+
+/// The commit `branch`'s work, which `onto` contains up to `sha`, landed on.
+fn landed_on(dir: &Path, onto: &str, base: &str, branch: &str, sha: &str) -> Option<String> {
+    let from = merged_onto(dir, onto, sha).or_else(|| forked_at(dir, base, branch, sha))?;
+    Some(run(dir, &["rev-parse", "--short", &from]).unwrap_or(from))
 }
 
 /// The first parent of the merge commit on `onto`'s first-parent chain that

@@ -274,7 +274,8 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_declined: Option<String>,
     /// How the shipped PR ended: `merged` or `closed`. Until then the
-    /// Delivery office watches it.
+    /// Delivery office watches it. Work merged on this machine (ADR 0083) is
+    /// `merged` at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<String>,
     /// When `delivered` was recorded: the merge, which the revert watch
@@ -282,7 +283,8 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<Timestamp>,
     /// The PR head the merger merged (ADR 0048); the watch then records
-    /// `delivered`. Cleared when the item reopens.
+    /// `delivered`. Cleared when the item reopens. For a local merge, the
+    /// base's commit after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<String>,
     /// The PR head your `hall retry` approved: the go-ahead on a `lit`

@@ -452,7 +452,15 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
                     format!("Shipped: {u}; the Delivery office watches it until it merges")
                 }
                 (Some(u), None) => format!("Shipped: {u}"),
-                (None, _) => "Shipped".into(),
+                (None, Some(_)) => format!(
+                    "Merged into {} on this machine{}",
+                    item.base,
+                    item.merged
+                        .as_deref()
+                        .map(|s| format!(" at {}", crate::event::short(s)))
+                        .unwrap_or_default()
+                ),
+                (None, None) => "Shipped".into(),
             };
             n.actions = vec![act(
                 format!("hall export {id}"),

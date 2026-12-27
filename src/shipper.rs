@@ -8,6 +8,10 @@
 //! never ships a commit without a hallmark: a branch that moved past it is
 //! held for you instead. Child items never ship; they merge into their
 //! parent (the lease candidates skip them).
+//!
+//! A project `hall project new` made, with no remote, ships by a
+//! fast-forward of its base on this machine: no command, no `gh`
+//! (ADR 0083).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -97,6 +101,12 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
                 short(&head)
             ),
         );
+    }
+    if item.pr_url.is_none()
+        && crate::commands::init::Registry::load().ships_locally(&repo.main_root)
+        && !git::ok(&wt, &["remote", "get-url", "origin"])
+    {
+        return ship_locally(repo, item, &head);
     }
     // A follow-up stacked on a PR ships into that PR's branch, which only
     // works while the PR is open.
@@ -314,6 +324,107 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
         "{id} shipped{}{posted}",
         pr_url.map(|u| format!(": {u}")).unwrap_or_default()
     )))
+}
+
+/// Fast-forwards the item's base to its hallmarked commit and closes the
+/// item. The note must verify, as for a push (ADR 0045). Anything else in
+/// the way holds the item and leaves the base alone.
+fn ship_locally(repo: &Repo, item: &Item, head: &str) -> Result<Progress> {
+    let (id, base) = (item.id, &item.base);
+    if let Err(why) = crate::stamp::verify(repo, &repo.main_root, head) {
+        return held(repo, id, format!("{}; it can't ship", why.reason(head)));
+    }
+    if let Err(why) = fast_forward(repo, base, head)? {
+        return held(repo, id, why);
+    }
+    let (_, merged) = repo.hall.transact(id, |it, _| {
+        if it.state != State::Hallmarked {
+            return Ok((vec![], false));
+        }
+        let body = Body::MergedLocally {
+            sha: head.to_string(),
+            base: base.clone(),
+        };
+        Ok((vec![Event::new(ACTOR, Some(id), body)], true))
+    })?;
+    repo.hall.unqueue(id)?;
+    if !merged {
+        return Ok(Progress::Idle);
+    }
+    let _ = record::write_export(repo, id, None);
+    let what = format!("{id} merged into {base} at {}", short(head));
+    repo.hall.live(&what);
+    Ok(Progress::worked(what))
+}
+
+/// Moves the branch `base` forward to `head`, in the worktree that has it
+/// checked out if one does; or says why it can't. Fine when `head` is in it
+/// already: a tick cut short after the merge only records it.
+fn fast_forward(repo: &Repo, base: &str, head: &str) -> Result<std::result::Result<(), String>> {
+    let root = &repo.main_root;
+    let to = format!("refs/heads/{base}");
+    let Some(tip) = git::rev(root, &to) else {
+        return Ok(Err(format!("there is no branch {base} to merge into")));
+    };
+    if git::is_ancestor(root, head, &tip) {
+        return Ok(Ok(()));
+    }
+    if !git::is_ancestor(root, &tip, head) {
+        return Ok(Err(format!(
+            "{base} moved to {} since the item started, so it can't be fast-forwarded: \
+             `hall pull-back` it, rebase it onto {base} and send it to review again",
+            short(&tip)
+        )));
+    }
+    let checkout = git::worktrees(root)?
+        .into_iter()
+        .find(|w| w.branch.as_deref() == Some(base));
+    let done = match checkout {
+        Some(w) => {
+            let at = crate::paths::display(&w.path);
+            let dirty = match git::dirty_files(&w.path) {
+                Ok(d) => d,
+                Err(e) => {
+                    return Ok(Err(format!(
+                        "{base} is checked out in {at}, which can't be read ({}): if that \
+                         folder was deleted, run `git worktree prune`, then retry",
+                        e.message
+                    )));
+                }
+            };
+            if !dirty.is_empty() {
+                // No "commit them": a commit on the base moves it, and the
+                // item would then need a rebase and another review.
+                return Ok(Err(format!(
+                    "{base} is checked out in {at} with uncommitted changes in {}: stash \
+                     them, then retry",
+                    dirty.join(", ")
+                )));
+            }
+            // By default git silently overwrites an ignored file in the way.
+            let merge = ["merge", "--ff-only", "--no-overwrite-ignore", "--quiet"];
+            git::run(&w.path, &[&merge[..], &[head]].concat())
+        }
+        // Unlike update-ref, a fetch only fast-forwards, and refuses a
+        // branch some worktree is in the middle of rebasing.
+        None => {
+            let spec = format!("{head}:{to}");
+            git::run(
+                root,
+                &[
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    ".",
+                    &spec,
+                ],
+            )
+        }
+    };
+    Ok(done
+        .map(|_| ())
+        .map_err(|e| format!("{base} couldn't be fast-forwarded: {}", e.message)))
 }
 
 /// The commit an update push replaces: the PR's head as last recorded, or

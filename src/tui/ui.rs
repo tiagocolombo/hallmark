@@ -791,9 +791,14 @@ fn tag(item: &Item) -> (String, Color) {
                 None => (pr, INFO),
             }
         }
-        State::Closed => (pr_number(item).unwrap_or_else(|| "closed".into()), OK),
+        State::Closed => (pr_number(item).unwrap_or_else(|| ended(item).into()), OK),
         State::Dropped => ("dropped".into(), DIM),
     }
+}
+
+/// How a closed item ended: `merged`, or `closed`.
+fn ended(item: &Item) -> &str {
+    item.delivered.as_deref().unwrap_or("closed")
 }
 
 /// `#191` for a PR URL ending in `/pull/191`.
@@ -1386,7 +1391,7 @@ fn history(f: &mut Frame, area: Rect, app: &App) {
             let mut title = vec![Line::from(it.title.clone())];
             title.extend(reasons);
             let (outcome, c) = match it.state {
-                State::Closed => ("closed", OK),
+                State::Closed => (ended(it), OK),
                 _ => ("dropped", DIM),
             };
             Row::new(vec![
@@ -2123,4 +2128,30 @@ fn diff(f: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Event, fold};
+    use crate::item::ItemId;
+
+    /// A local merge (ADR 0083) has no PR to name.
+    #[test]
+    fn an_item_merged_on_this_machine_reads_as_merged() {
+        let events: Vec<Event> = [
+            r#"{"v":1,"t":"2026-01-01T00:00:00Z","event":"created","item":"H-0001","actor":"you","title":"One","branch":"b","worktree":"w","base":"main"}"#,
+            r#"{"v":1,"t":"2026-01-01T00:01:00Z","event":"ready","item":"H-0001","actor":"you","sha":"abc","round":1}"#,
+            r#"{"v":1,"t":"2026-01-01T00:02:00Z","event":"checks","item":"H-0001","actor":"assayer","sha":"abc","round":1,"passed":true,"runs":[]}"#,
+            r#"{"v":1,"t":"2026-01-01T00:03:00Z","event":"verdict","item":"H-0001","actor":"assayer","sha":"abc","round":1,"verdict":"approve","findings":[]}"#,
+            r#"{"v":1,"t":"2026-01-01T00:04:00Z","event":"merged_locally","item":"H-0001","actor":"shipper","sha":"abc","base":"main"}"#,
+        ]
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+        let item = fold(ItemId(1), &events).unwrap();
+        assert_eq!(item.state, State::Closed);
+        assert_eq!(tag(&item).0, "merged");
+        assert_eq!(ended(&item), "merged");
+    }
 }

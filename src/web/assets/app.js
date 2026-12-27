@@ -291,7 +291,7 @@ function band(i) {
   if (loop) return loop.stuck ? ['you', '⚠', 'Stuck: ' + loop.now] : ['run', '▶', loop.now];
   if (i.state === 'development') return ['dev', '✎', 'In development'];
   if (i.state === 'backlog') return ['', '·', (i.waits_for || []).length ? `Waits for ${i.waits_for.join(', ')}` : 'Ready to start'];
-  if (i.state === 'hallmarked') return ['ok', '✓', 'Hallmarked: on its way to a PR'];
+  if (i.state === 'hallmarked') return ['ok', '✓', 'Hallmarked: on its way out'];
   if (i.state === 'closed') return ['ok', '✓', i.delivered === 'merged' ? 'Merged' : 'Shipped: the Delivery office watches its PR'];
   return ['', '·', label(i.state)];
 }
@@ -609,7 +609,7 @@ async function story(id, _, i) {
   const after = (i.after || []).map((x) => {
     const d = others.find((o) => o.id === x);
     return `<a class="mono" href="#/item/${esc(x)}">${esc(x)}</a>${
-      d ? ` ${pill(d.state)}${d.delivered ? ` <span class="small muted">PR ${esc(d.delivered)}</span>` : ''}` : ''}`;
+      d ? ` ${pill(d.state)}${d.delivered ? ` <span class="small muted">${d.pr_url ? 'PR ' : ''}${esc(d.delivered)}</span>` : ''}` : ''}`;
   });
   const none = '<span class="muted">none</span>';
   return `<div class="cols"><div class="wide">
