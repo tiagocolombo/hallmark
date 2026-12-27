@@ -102,7 +102,11 @@ pub fn apply(repo: &Repo, id: &str) -> Result<Response> {
                 Some(a) => a,
                 None => {
                     let a = match found.remove(&step.n) {
-                        Some(a) => a,
+                        // It may have stopped before it booked the share.
+                        Some(a) => {
+                            book_missing(repo, &plan, &a)?;
+                            a
+                        }
                         None => carry_out(repo, &plan, &step, &board)?,
                     };
                     plans::record_applied(&repo.hall, &actor(), id, &a)?;
@@ -196,6 +200,22 @@ fn found(repo: &Repo, plan: &Plan) -> Result<BTreeMap<u32, Applied>> {
         }
     }
     Ok(out)
+}
+
+/// Books a found decision's share, unless its item has it already.
+fn book_missing(repo: &Repo, plan: &Plan, a: &Applied) -> Result<()> {
+    let mark = PlanStep {
+        plan: plan.id,
+        decision: a.decision,
+    };
+    let events = repo.hall.read_item(a.item)?;
+    let booked = events
+        .iter()
+        .any(|e| matches!(&e.body, Body::PlanningCost { plan, .. } if *plan == Some(mark)));
+    if booked {
+        return Ok(());
+    }
+    book_planning(repo, a.item, plan.share_usd(a.decision), Some(mark))
 }
 
 fn stories<'a>(plan: &'a Plan, step: &Step) -> Vec<&'a Planned> {
@@ -329,7 +349,7 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
             };
             match merged {
                 Ok(_) => {
-                    book_planning(repo, target, plan.share_usd())?;
+                    book_planning(repo, target, plan.share_usd(step.n), Some(mark))?;
                     return Ok(done(Outcome::Merged, target, reason));
                 }
                 Err(why) => {
@@ -375,7 +395,7 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
     };
     repo.hall
         .append_item(item.id, &ev(&actor(), Some(item.id), planned))?;
-    book_planning(repo, item.id, plan.share_usd())?;
+    book_planning(repo, item.id, plan.share_usd(step.n), Some(mark))?;
     Ok(done(Outcome::Created, item.id, reason))
 }
 

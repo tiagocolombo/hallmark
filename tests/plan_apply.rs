@@ -459,14 +459,42 @@ fn an_interrupted_apply_goes_on_without_doing_anything_twice() {
     let first = apply(&env, "P-1");
     let whole = done(&first);
 
-    // Stopped after it wrote every item, before it recorded any.
+    let booked = |id: &str| -> Vec<Value> {
+        env.journal(id)
+            .into_iter()
+            .filter(|e| e["event"] == "planning_cost")
+            .map(|e| json!([e["cost_usd"], e["plan"]]))
+            .collect()
+    };
+    let items = ["H-0001", "H-0002", "H-0003"];
+    let shares = items.map(&booked);
+    assert!(shares.iter().all(|s| s.len() == 1), "{shares:?}");
+
+    // Stopped after it wrote every item, before it booked or recorded any.
     forget(&env, &[1, 2, 3]);
+    for id in items {
+        let path = env
+            .repo
+            .join(format!(".git/hallmark/items/{id}/events.jsonl"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept: String = text
+            .lines()
+            .filter(|l| !l.contains("\"planning_cost\""))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(path, kept).unwrap();
+    }
     let shown = env.hall(&env.repo, &["plan", "P-1"]);
     assert_eq!(shown.json["plan"]["state"], "proposed");
     let r = apply(&env, "P-1");
     assert_eq!(r.json["changed"], true);
     assert_eq!(done(&r), whole);
     assert_eq!(r.json["plan"]["applied"], first.json["plan"]["applied"]);
+    assert_eq!(items.map(&booked), shares);
+    // Booked already, it isn't booked again.
+    forget(&env, &[1, 2, 3]);
+    apply(&env, "P-1");
+    assert_eq!(items.map(&booked), shares);
 
     // Stopped with D3 not made at all: only D3 is made.
     forget(&env, &[2, 3]);

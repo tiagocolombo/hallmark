@@ -572,6 +572,8 @@ pub struct ListStop {
     pub error: crate::error::HallError,
     /// A cap or Claude's limit stopped it: it can go on later as it is.
     pub limited: bool,
+    /// What the runs before the stop cost, at list prices.
+    pub cost_usd: f64,
 }
 
 /// At most this many questions per plan: the PM can't ask about everything.
@@ -611,7 +613,12 @@ pub fn plan_list(
     ask_person: bool,
 ) -> std::result::Result<ListOutcome, ListStop> {
     let mut limited = false;
-    list(repo, requests, ask_person, &mut limited).map_err(|error| ListStop { error, limited })
+    let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
+    list(repo, requests, ask_person, &mut limited, &mut out).map_err(|error| ListStop {
+        error,
+        limited,
+        cost_usd: out.cost_usd,
+    })
 }
 
 fn list(
@@ -619,6 +626,7 @@ fn list(
     requests: &[String],
     ask_person: bool,
     limited: &mut bool,
+    out: &mut Outcome,
 ) -> crate::error::Result<ListOutcome> {
     use crate::commands::plan::failed;
     use crate::error::ErrorCode;
@@ -653,7 +661,6 @@ fn list(
         exists: &known,
         book_to: None,
     };
-    let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
     // Why a run gave no answer, bare: what it means depends on the run.
     let mut ask = |role: &str, schema: &str, prompt: String| {
         let no = |code, why, setting, limit| Unanswered {
@@ -664,7 +671,7 @@ fn list(
         };
         crate::budget::check(repo, None, role)
             .map_err(|stop| no(ErrorCode::BudgetExceeded, stop.reason, None, false))?;
-        match run(repo, &on, role, role, schema, &model, prompt, &mut out) {
+        match run(repo, &on, role, role, schema, &model, prompt, out) {
             Ran::Answered(v) => Ok(v),
             Ran::Limited(why, _) => Err(no(ErrorCode::RunFailed, why, None, true)),
             Ran::Failed(why, setting) => Err(no(ErrorCode::RunFailed, why, setting, false)),
@@ -780,7 +787,7 @@ fn list(
             stories,
             decisions,
             changed,
-            raw: out.raw,
+            raw: std::mem::take(&mut out.raw),
             cost_usd: out.cost_usd,
         });
     }
@@ -832,7 +839,7 @@ fn list(
         stories,
         decisions,
         changed,
-        raw: out.raw,
+        raw: std::mem::take(&mut out.raw),
         cost_usd: out.cost_usd,
     })
 }

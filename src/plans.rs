@@ -274,10 +274,15 @@ pub struct Plan {
     /// What Hallmark's checks changed in the Lead's plan, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
-    /// What planning it cost at list prices, every run of it. Each item it
-    /// makes or adds to is booked an equal share.
+    /// What planning it cost at list prices, every run of it, failed ones
+    /// too. Each item it makes or adds to is booked its decision's share: an
+    /// equal one, and planning again splits what no applied decision has
+    /// taken equally over the others.
     #[serde(skip_serializing_if = "is_zero")]
     pub cost_usd: f64,
+    /// Each decision's share of it, by number.
+    #[serde(skip)]
+    pub(crate) shares: BTreeMap<u32, f64>,
     /// What applying it did, one entry per decision carried out.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<Applied>,
@@ -291,10 +296,21 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Each decision's share of what planning cost.
-    pub fn share_usd(&self) -> f64 {
-        self.cost_usd / self.decisions.len().max(1) as f64
+    /// A decision's share of what planning cost.
+    pub fn share_usd(&self, decision: u32) -> f64 {
+        self.shares.get(&decision).copied().unwrap_or(0.0)
     }
+}
+
+/// Splits what planning has cost, less the shares of the applied decisions,
+/// equally over the others: the shares always add up to the cost.
+fn share_out(shares: &mut BTreeMap<u32, f64>, steps: &[Step], applied: &[Applied], cost_usd: f64) {
+    let done = |n: u32| applied.iter().any(|a| a.decision == n);
+    shares.retain(|n, _| done(*n));
+    let left = cost_usd - shares.values().sum::<f64>();
+    let open: Vec<u32> = steps.iter().map(|d| d.n).filter(|n| !done(*n)).collect();
+    let share = left / open.len().max(1) as f64;
+    shares.extend(open.into_iter().map(|n| (n, share)));
 }
 
 fn is_zero(usd: &f64) -> bool {
@@ -341,6 +357,8 @@ pub enum PlanBody {
     },
     /// Planning them again failed.
     ReplanFailed { reason: String },
+    /// What the runs of a try that gave no plan cost.
+    Spent { cost_usd: f64 },
 }
 
 /// Folds a plan's journal. None until it holds both the stories and the
@@ -351,6 +369,7 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
     let mut applied: Vec<Applied> = Vec::new();
     let mut replan_failed: Vec<String> = Vec::new();
     let mut cost_usd = 0.0;
+    let mut shares = BTreeMap::new();
     for e in events {
         match &e.body {
             PlanBody::Stories { stories: s } => stories = Some((e.t, s.clone())),
@@ -361,6 +380,7 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
             } => {
                 planned = Some((decisions.clone(), changed.clone()));
                 cost_usd += usd;
+                share_out(&mut shares, decisions, &applied, cost_usd);
             }
             PlanBody::Applied(a) => applied.push(a.clone()),
             PlanBody::Replanned {
@@ -375,9 +395,16 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
                     c.extend(changed.iter().cloned());
                     c.extend(refused);
                     replan_failed.clear();
+                    share_out(&mut shares, d, &applied, cost_usd);
                 }
             }
             PlanBody::ReplanFailed { reason } => replan_failed.push(reason.clone()),
+            PlanBody::Spent { cost_usd: usd } => {
+                cost_usd += usd;
+                if let Some((d, _)) = &planned {
+                    share_out(&mut shares, d, &applied, cost_usd);
+                }
+            }
         }
     }
     let ((created_at, stories), (decisions, changed)) = (stories?, planned?);
@@ -395,6 +422,7 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
         decisions,
         changed,
         cost_usd,
+        shares,
         applied,
         replan_failed,
     })
@@ -857,6 +885,15 @@ pub fn record_replan_failed(hall: &Hall, actor: &str, id: PlanId, reason: &str) 
         };
         hall.append(&journal(hall, id), &event(actor, id, body))
     })
+}
+
+/// Records what a try at planning again cost when it gave no plan.
+pub fn record_spent(hall: &Hall, actor: &str, id: PlanId, cost_usd: f64) -> Result<()> {
+    if cost_usd <= 0.0 {
+        return Ok(());
+    }
+    let body = PlanBody::Spent { cost_usd };
+    hall.append(&journal(hall, id), &event(actor, id, body))
 }
 
 /// Claims the planning of a plan's held stories until the file is dropped.

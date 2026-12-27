@@ -474,6 +474,9 @@ pub enum Body {
     /// own `usage` is in the repo's journal, so no total counts this.
     PlanningCost {
         cost_usd: f64,
+        /// The plan's decision it is the share of (`hall plan apply`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::item::PlanStep>,
     },
     /// This child item was merged into its parent's branch (it closes).
     Merged {
@@ -967,7 +970,7 @@ impl Body {
                     "planned as one item".into()
                 }
             }
-            Body::PlanningCost { cost_usd } => {
+            Body::PlanningCost { cost_usd, .. } => {
                 format!("planning cost {}", crate::usage::fmt_usd(*cost_usd))
             }
             Body::ScopeAdded { request, .. } => format!("scope added · \"{}\"", c(request, 70)),
@@ -1287,7 +1290,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 item.priority = Some(priority.clone());
                 item.priority_by_you = *by == PrioritizedBy::You;
             }
-            Body::PlanningCost { cost_usd } => {
+            Body::PlanningCost { cost_usd, .. } => {
                 *item.planning_usd.get_or_insert(0.0) += cost_usd;
             }
             Body::ProposedReady { summary, .. } => item.summary = Some(summary.clone()),

@@ -409,6 +409,7 @@ mod tests {
             plan: Plan {
                 id: PlanId(1),
                 cost_usd: 0.0,
+                shares: Default::default(),
                 applied: vec![],
                 held: vec![],
                 replan_failed: vec![],
@@ -470,6 +471,7 @@ mod tests {
         use crate::plans::{Asked, Held, Planned, Step};
         let plan = Plan {
             cost_usd: 0.0,
+            shares: Default::default(),
             id: PlanId(1),
             state: PlanState::Proposed,
             created_at: chrono::DateTime::UNIX_EPOCH,

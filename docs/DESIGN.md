@@ -682,8 +682,10 @@ system prompt.
 
 **Views.** `hall usage` totals by item, room, role, model or day. Planning
 runs come before their item, so their `usage` stays in the repo's journal; the
-item gets a `planning_cost { cost_usd }` event with its share, folded into
-`planning_usd` and shown beside its own usage, never added to it.
+item gets a `planning_cost { cost_usd, plan? }` event with its share, folded
+into `planning_usd` and shown beside its own usage, never added to it. A plan's
+decisions share its cost equally; planning again (failed tries too) splits
+what no applied decision has taken equally over the others.
 
 ## The inbox
 

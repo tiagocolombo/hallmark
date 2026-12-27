@@ -140,6 +140,7 @@ fn again(
             Ok(Ok(()))
         }
         Err(stop) => {
+            plans::record_spent(&repo.hall, actor, plan.id, stop.cost_usd)?;
             if !stop.limited {
                 let why = &stop.error.message;
                 plans::record_replan_failed(&repo.hall, actor, plan.id, why)?;
