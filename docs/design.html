@@ -1077,7 +1077,7 @@ $ echo $?
       <tr><td>Security &amp; tenancy</td><td>Authorization on every path, tenant isolation, secrets, injection</td><td>A query bypasses RLS; a secret in a log line</td></tr>
       <tr><td>Data &amp; migrations</td><td>Is the migration reversible and safe on live data?</td><td>A locking ALTER on a hot table</td></tr>
       <tr><td>Evidence</td><td>Do the tests prove the behaviour? Did the test count drop?</td><td>A test asserts its own mock; a suite stopped compiling</td></tr>
-      <tr><td>Operability</td><td>Can someone on call see it fail and recover?</td><td>A swallowed error on a billing path</td></tr>
+      <tr><td>Operability</td><td>Can someone on call see it fail and recover? Does it waste CPU, memory or model runs?</td><td>A swallowed error on a billing path</td></tr>
       <tr><td>Repo rules</td><td>The repo's CLAUDE.md or AGENTS.md and any rule files it lists</td><td>Breaks a convention the repo wrote down</td></tr>
     </tbody>
   </table>

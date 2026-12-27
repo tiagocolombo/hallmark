@@ -550,7 +550,7 @@ claude -p --plugin-dir "$PLUGIN" --agent principal-engineer \
 | Security & tenancy | Authorization, isolation, secrets, injection |
 | Data & migrations | Reversible and safe on live data? |
 | Evidence | Do the tests prove it? Did the test count drop? |
-| Operability | Can someone on call see it fail and recover? |
+| Operability | Can someone on call see it fail and recover? Does it waste CPU, memory or model runs? |
 | Repo rules | CLAUDE.md, AGENTS.md and the rule files they list |
 
 **Severities.**
