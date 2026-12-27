@@ -306,11 +306,8 @@ fn settings_path() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("HALL_CLAUDE_SETTINGS") {
         return Ok(PathBuf::from(p));
     }
-    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        return Ok(PathBuf::from(d).join("settings.json"));
-    }
-    dirs::home_dir()
-        .map(|h| h.join(".claude").join("settings.json"))
+    crate::paths::claude_config_dir()
+        .map(|d| d.join("settings.json"))
         .ok_or_else(|| {
             HallError::internal("no home directory to find Claude Code's settings in")
                 .next(["HALL_CLAUDE_SETTINGS=<path> hall setup claude --statusline"])

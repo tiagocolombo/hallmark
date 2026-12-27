@@ -534,3 +534,86 @@ fn model_settings_follow_claude_codes_catalog() {
     assert_eq!(values("verify")[0], "off");
     assert_eq!(values("verify")[5], "claude-opus-9");
 }
+
+fn write_catalog(dir: &std::path::Path, name: &str, v: Value) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(name), v.to_string()).unwrap();
+}
+
+fn published(id: &str) -> Value {
+    serde_json::json!({ "document": { "surfaces": { "cc": { "model_selector_config": [
+        { "models": [{ "id": id }] },
+    ] } } } })
+}
+
+fn models_check(r: &common::Reply) -> Value {
+    r.json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "models")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn an_account_catalog_with_no_enabled_models_is_skipped() {
+    let env = Env::initialized();
+    let dir = env.root.join("claude/cache/model-catalog");
+    write_catalog(&dir, "published.json", published("claude-opus-8"));
+    write_catalog(
+        &dir,
+        "account.json",
+        serde_json::json!({ "catalog": { "config": { "models": [
+            { "id": "claude-opus-1", "disabled": true },
+        ] } } }),
+    );
+    let r = env.hall(&env.repo, &["config", "list", "budget.review_model"]);
+    let values = entry(&r)["values"].as_array().unwrap().clone();
+    assert!(values.contains(&Value::from("claude-opus-8")), "{values:?}");
+    assert!(
+        !values.contains(&Value::from("claude-opus-1")),
+        "{values:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_catalog_is_read_from_dot_claude_in_home_by_default() {
+    let env = Env::initialized();
+    let home = env.root.join("fake-home");
+    write_catalog(
+        &home.join(".claude/cache/model-catalog"),
+        "account.json",
+        serde_json::json!({ "catalog": { "config": { "models": [{ "id": "claude-home-1" }] } } }),
+    );
+    let run = |args: &[&str]| {
+        let mut c = env.std_cmd(&env.repo);
+        c.env_remove("CLAUDE_CONFIG_DIR")
+            .env("HOME", &home)
+            .args(args);
+        common::reply(c.output().unwrap())
+    };
+    let r = run(&["config", "list", "budget.review_model"]);
+    let values = entry(&r)["values"].as_array().unwrap().clone();
+    assert!(values.contains(&Value::from("claude-home-1")), "{values:?}");
+
+    let check = models_check(&run(&["doctor"]));
+    let detail = check["detail"].as_str().unwrap();
+    assert!(detail.contains("account.json"), "{detail}");
+}
+
+#[test]
+fn doctor_says_where_the_model_list_comes_from() {
+    let env = Env::initialized();
+    let check = models_check(&env.hall(&env.repo, &["doctor"]));
+    assert_eq!(check["ok"], true);
+    let detail = check["detail"].as_str().unwrap();
+    assert!(detail.starts_with("built-in list"), "{detail}");
+
+    let dir = env.root.join("claude/cache/model-catalog");
+    write_catalog(&dir, "published.json", published("claude-opus-8"));
+    let check = models_check(&env.hall(&env.repo, &["doctor"]));
+    let detail = check["detail"].as_str().unwrap();
+    assert!(detail.contains("published.json"), "{detail}");
+}

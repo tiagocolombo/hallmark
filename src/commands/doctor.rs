@@ -276,6 +276,13 @@ pub fn doctor(cwd: &Path) -> Result<Response> {
         }
     };
 
+    // Informational: the built-in list is a fine fallback, but say so.
+    let models = match crate::models::source() {
+        Ok(path) => format!("from {}", path.display()),
+        Err(dir) => format!("built-in list: no usable catalog in {}", dir.display()),
+    };
+    checks.push(check("models", true, models, None));
+
     let plugin_dir = user_dir()
         .join("claude-plugin")
         .join("plugins")

@@ -25,22 +25,36 @@ pub const CLAUDE_CODE: &[&str] = &[
 /// The aliases and the full IDs Claude Code offers now.
 pub fn claude_code() -> Vec<String> {
     let (aliases, built_in) = CLAUDE_CODE.split_at(ALIASES);
-    let ids = catalog().unwrap_or_else(|| built_in.iter().map(|m| m.to_string()).collect());
+    let ids = catalog()
+        .map(|(_, ids)| ids)
+        .unwrap_or_else(|| built_in.iter().map(|m| m.to_string()).collect());
     aliases.iter().map(|m| m.to_string()).chain(ids).collect()
 }
 
-/// The IDs in the model catalog Claude Code caches and refreshes. The cache is
-/// undocumented, so anything unexpected in it means no catalog.
-fn catalog() -> Option<Vec<String>> {
+/// Where the model list comes from: the catalog file used, or, as the error,
+/// the directory that had no usable catalog (so the list is the built-in one).
+pub fn source() -> Result<PathBuf, PathBuf> {
+    catalog()
+        .map(|(path, _)| path)
+        .ok_or_else(|| catalog_dir().unwrap_or_default())
+}
+
+fn catalog_dir() -> Option<PathBuf> {
+    Some(
+        crate::paths::claude_config_dir()?
+            .join("cache")
+            .join("model-catalog"),
+    )
+}
+
+/// The file and the IDs in the model catalog Claude Code caches and
+/// refreshes. The cache is undocumented, so anything unexpected in it means
+/// no catalog.
+fn catalog() -> Option<(PathBuf, Vec<String>)> {
     if cfg!(test) {
         return None; // unit tests don't depend on this machine's Claude Code
     }
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?
-        .join("cache")
-        .join("model-catalog");
-    std::fs::read_dir(dir)
+    std::fs::read_dir(catalog_dir()?)
         .ok()?
         .flatten()
         .filter_map(|f| {
@@ -51,10 +65,10 @@ fn catalog() -> Option<Vec<String>> {
             let models = account
                 .or_else(|| v.pointer("/document/surfaces/cc/model_selector_config/0/models"))?;
             let ids = ids(models);
-            (!ids.is_empty()).then_some((account.is_some(), modified, ids))
+            (!ids.is_empty()).then_some((account.is_some(), modified, f.path(), ids))
         })
         .max()
-        .map(|(_, _, ids)| ids)
+        .map(|(_, _, path, ids)| (path, ids))
 }
 
 fn ids(models: &Value) -> Vec<String> {
