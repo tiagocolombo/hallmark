@@ -385,6 +385,49 @@ fn the_diff_is_the_items_branch_against_its_base() {
 }
 
 #[test]
+fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
+    let env = Env::initialized();
+    let behind = common::git(&env.repo, &["rev-parse", "HEAD"]);
+    let origin = common::p(&env.root.join("origin.git"));
+    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    commit_file(&env.repo, "theirs.txt", "someone else's work\n");
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    // The item starts from origin/main, one commit ahead of the local main.
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let web = start(&env);
+    let repo = path(&env)
+        .replace('/', "%2F")
+        .replace(':', "%3A")
+        .replace('\\', "%5C");
+    let (code, d) = web.get(&format!("/api/diff?repo={repo}&id={id}"));
+    assert_eq!(code, 200, "{d}");
+    assert_eq!(d["range"], format!("origin/main...hm/{id}-diffed").as_str());
+    let text = d["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+/// No JS harness: pin that the timer leaves an open diff alone, since a
+/// redraw loses the reader's scroll position.
+#[test]
+fn an_open_diff_is_not_redrawn_by_the_timer() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("(tab === 'gazette' || tab === 'diff')) return refreshShell();"));
+}
+
+/// The floor's loop card counts this repo's items, so its caption is about
+/// them too, not every worker the daemon has in every repo.
+#[test]
+fn the_loop_card_says_where_its_items_are() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("esc(stages || 'nothing running')"));
+    assert!(!js.contains("esc(d.hud.daemon"));
+}
+
+#[test]
 fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
     let env = Env::initialized();
     let (id, wt) = env.new_item("Diffed");

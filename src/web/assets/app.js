@@ -317,9 +317,15 @@ async function floor() {
   const inDev = items.filter((i) => i.state === 'development').length;
   const shipped = items.filter((i) => i.state === 'closed' || i.state === 'hallmarked').length;
   const waiting = d.hud.inbox || 0;
+  // Where this repo's items in the loop are, not `daemon.current`: that names
+  // every worker in every repo, idle polls included.
+  const inLoop = [...d.loop.values()];
+  const stages = [['checks', 'in checks'], ['review', 'in review'], ['fixing', 'being fixed'], ['hallmarked', 'hallmarked']]
+    .map(([s, words]) => [words, inLoop.filter((i) => i.state === s).length])
+    .filter(([, n]) => n).map(([words, n]) => `${n} ${words}`).join(' · ');
   return `<section class="kpis" aria-label="Summary">
     <div class="kpi"><span class="l">Open items</span><span class="n">${items.length}</span><span class="s">${inDev} in development · ${shipped} shipped, not merged</span></div>
-    <div class="kpi"><span class="l">In the review loop</span><span class="n">${d.loop.size}</span><span class="s">${esc(d.hud.daemon && d.hud.daemon.current ? d.hud.daemon.current : 'nothing running')}</span></div>
+    <div class="kpi"><span class="l">In the review loop</span><span class="n">${d.loop.size}</span><span class="s">${esc(stages || 'nothing running')}</span></div>
     <a class="kpi${waiting ? ' warn' : ''}" href="#/office"><span class="l">Waiting for you</span><span class="n">${waiting}</span><span class="s">${waiting ? 'questions, escalations, holds' : 'nothing'}</span></a>
     <div class="kpi"><span class="l">Rejections</span><span class="n">${rejects}</span><span class="s">across open items · the 3rd escalates</span></div>
     <a class="kpi" href="#/usage"><span class="l">Est. cost today</span><span class="n">${usd(today.cost_usd)}</span>${spark(rows.map((r) => r.cost_usd || 0))}<span class="s">the loop ${usd(today.loop_usd)} · 14 days</span></a>
@@ -636,7 +642,8 @@ async function diff(id) {
       : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : l.startsWith('@@') ? 'hunk' : '';
     return `<span class="${c}">${esc(l)}</span>`;
   }).join('\n');
-  return `<div class="small muted mono">git diff ${esc(r.range)}${r.more ? ` · ${r.more} more lines not shown` : ''}</div>
+  return `<div class="row"><span class="small muted mono">git diff ${esc(r.range)}${r.more ? ` · ${r.more} more lines not shown` : ''}</span><span class="grow"></span>
+    <button type="button" class="btn sm" data-refresh>Refresh</button></div>
     <pre class="diff">${lines || '(no changes)'}</pre>`;
 }
 
@@ -1439,8 +1446,9 @@ setInterval(() => {
   const every = view === 'item' && tab === 'runs' ? Math.min(S.refresh, 2) : S.refresh;
   if (Date.now() - S.lastTick < every * 1000) return;
   S.lastTick = Date.now();
-  // A page being read isn't reprinted under the reader.
-  if (view === 'item' && tab === 'gazette') return refreshShell();
+  // A page being read isn't reprinted under the reader: they'd lose their
+  // place. The diff has a Refresh button.
+  if (view === 'item' && (tab === 'gazette' || tab === 'diff')) return refreshShell();
   const focus = document.activeElement;
   const typing = focus && $('#main').contains(focus) && /^(INPUT|TEXTAREA|SELECT)$/.test(focus.tagName);
   if (LIVE.has(view) && !typing) {

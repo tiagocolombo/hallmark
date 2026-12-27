@@ -1328,7 +1328,8 @@ impl App {
             .unwrap_or_else(|| item.tip().to_string());
         let wt = PathBuf::from(&item.worktree);
         let dir = if wt.is_dir() { wt } else { repo.path.clone() };
-        let range = format!("{}...{}", item.base, rev);
+        let base = git::diff_base(&dir, &item.base, &rev);
+        let range = format!("{base}...{rev}");
         match git::run(&dir, &["diff", "--no-color", "--no-ext-diff", &range]) {
             Ok(out) => {
                 let mut lines: Vec<String> = out.lines().map(str::to_string).collect();
@@ -1346,12 +1347,7 @@ impl App {
                     String::new()
                 };
                 self.diff = Some(Diff {
-                    title: format!(
-                        "{} · diff {}...{}{round}",
-                        item.id,
-                        item.base,
-                        event::short(&rev)
-                    ),
+                    title: format!("{} · diff {base}...{}{round}", item.id, event::short(&rev)),
                     lines,
                     scroll: 0,
                 });

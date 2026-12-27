@@ -196,6 +196,20 @@ pub fn merge_base(dir: &Path, a: &str, b: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The base to show an item's `rev` against, as `git diff <this>...<rev>`:
+/// `base`, or `origin/<base>` when `rev` left that one later. Items start
+/// from, and are rebased onto, `origin/<base>`: against a local `base` that
+/// is behind it, other people's merged work would show as the item's.
+pub fn diff_base(dir: &Path, base: &str, rev: &str) -> String {
+    let Some(theirs) = merge_base(dir, &format!("refs/remotes/origin/{base}"), rev) else {
+        return base.to_string();
+    };
+    match merge_base(dir, base, rev) {
+        Some(ours) if ours == theirs || !is_ancestor(dir, &ours, &theirs) => base.to_string(),
+        _ => format!("origin/{base}"),
+    }
+}
+
 /// The stable patch ID of the diff `from..to`: equal for the same change
 /// on a different base. None for an empty diff.
 pub fn patch_id(dir: &Path, from: &str, to: &str) -> Option<String> {
