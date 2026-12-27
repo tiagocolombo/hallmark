@@ -312,6 +312,9 @@ nothing goes stale while it waits.
   own PR targets it. If that work merged meanwhile, or there was none, it
   starts from the latest base. The reply says which, and why. This is a rule
   in code: it uses no model.
+- When one thing it waits for has merged and another's PR is still open, it
+  stacks only on a branch that already has the merged work. A stacked PR merged
+  into the branch below it counts once that one has merged too.
 - An item that waits for one not finished can't start.
 - At most three items are in progress at once (`[plan] wip`), so work gets
   finished before more is opened. `--force` passes the limit once.

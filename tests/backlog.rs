@@ -9,7 +9,7 @@ mod common;
 use std::path::Path;
 use std::path::PathBuf;
 
-use common::{Env, Reply, git, p};
+use common::{Env, Reply, commit_file, git, p};
 use serde_json::{Value, json};
 
 fn add(env: &Env, title: &str, extra: &[&str]) -> String {
@@ -475,17 +475,29 @@ fn a_long_backlog_does_not_hide_work_in_progress() {
     for n in 0..26 {
         add(&env, &format!("Later {n}"), &[]);
     }
+    let (newer, _) = env.new_item("Newer");
+    // A diff against an empty branch would show this on a backlog card.
+    git(&env.repo, &["switch", "-q", "-c", "other"]);
+    commit_file(&env.repo, "other.txt", "not on main");
     let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
     let board = hallmark::board::open(&repo);
     assert_eq!(board.len(), 25);
     assert_eq!(board[0].id.to_string(), busy);
+    assert_eq!(board[1].id.to_string(), newer);
+    assert!(
+        board[2..]
+            .iter()
+            .all(|c| c.changed.is_empty() && c.lines == 0)
+    );
     let r = env.hook(
         "SessionStart",
         &json!({"session_id": "s1", "cwd": p(&env.repo), "hook_event_name": "SessionStart",
                 "source": "startup"}),
     );
     assert!(
-        r.stdout.contains(&format!("Open items: {busy} Busy")),
+        r.stdout.contains(&format!(
+            "Open items: {busy} Busy (development); {newer} Newer (development); "
+        )),
         "{}",
         r.stdout
     );
@@ -566,8 +578,7 @@ fn the_start_reply_says_what_to_build() {
 #[cfg(unix)]
 mod stacked {
     use super::*;
-    use crate::c_support::{append, hallmarked_item};
-    use crate::common::commit_file;
+    use crate::c_support::{append, hallmarked_item_with};
     use hallmark::event::Body;
 
     const URL: &str = "https://github.com/acme/app/pull/1";
@@ -579,7 +590,7 @@ mod stacked {
         let gh = dir.join("gh");
         let d = p(&dir);
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{d}/calls'\ncase \"$1\" in api) echo '[]' ;; *) cat '{d}/pr.json' ;; esac\n"
+            "#!/bin/sh\necho \"$*\" >> '{d}/calls'\nf='{d}/pr-'\"${{3##*/}}\".json\n[ -f \"$f\" ] || f='{d}/pr.json'\ncase \"$1\" in api) echo '[]' ;; *) cat \"$f\" ;; esac\n"
         );
         std::fs::write(&gh, script).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -591,6 +602,19 @@ mod stacked {
                        "title": "t", "body": "", "state": state, "headRefName": "x",
                        "baseRefName": base, "reviews": [], "comments": []});
         std::fs::write(gh.parent().unwrap().join("pr.json"), v.to_string()).unwrap();
+    }
+
+    /// PR `n` alone, as GitHub has it; a merged one landed as `merged_as`.
+    fn pr_n(gh: &Path, n: u32, state: &str, base: &str, oid: &str, merged_as: &str) {
+        let merge = (!merged_as.is_empty()).then(|| json!({"oid": merged_as}));
+        let v = json!({"headRefOid": oid, "number": n, "url": url(n), "title": "t",
+                       "state": state, "baseRefName": base, "mergeCommit": merge});
+        let file = gh.parent().unwrap().join(format!("pr-{n}.json"));
+        std::fs::write(file, v.to_string()).unwrap();
+    }
+
+    fn url(n: u32) -> String {
+        format!("https://github.com/acme/app/pull/{n}")
     }
 
     fn gh_run(env: &Env, gh: &Path, args: &[&str]) -> Value {
@@ -605,10 +629,15 @@ mod stacked {
     }
 
     fn shipped(env: &Env) -> (String, String) {
-        let (id, _wt, sha) = hallmarked_item(env, "Below");
+        ship(env, "Below", URL)
+    }
+
+    fn ship(env: &Env, title: &str, url: &str) -> (String, String) {
+        // Its own message: the same commit in the same second is the same SHA.
+        let (id, _wt, sha) = hallmarked_item_with(env, title, Some(title));
         let body = Body::Shipped {
             sha: sha.clone(),
-            pr_url: Some(URL.into()),
+            pr_url: Some(url.into()),
         };
         append(env, &id, "shipper", body);
         (id, sha)
@@ -714,5 +743,93 @@ mod stacked {
         assert_eq!(r["waiting"].as_array().unwrap().len(), 2, "{r}");
         let calls = std::fs::read_to_string(gh.parent().unwrap().join("calls")).unwrap();
         assert_eq!(calls.matches("pr view").count(), 1, "{calls}");
+    }
+
+    fn branch_of(env: &Env, id: &str) -> String {
+        env.journal(id)[0]["branch"].as_str().unwrap().to_string()
+    }
+
+    /// Ships H-0002, cut from a main that took H-0001's branch with `how` and
+    /// then removed its file, so H-0002 can add it again. Main is put back
+    /// unless `keep`.
+    fn ship_on(env: &Env, how: &[&str], keep: bool) -> (String, String) {
+        let main = git(&env.repo, &["rev-parse", "main"]);
+        git(&env.repo, how);
+        git(&env.repo, &["rm", "-q", "retry.rs"]);
+        git(&env.repo, &["commit", "-q", "-m", "drop"]);
+        let upper = ship(env, "Upper", &url(2));
+        if !keep {
+            git(&env.repo, &["reset", "-q", "--hard", &main]);
+        }
+        upper
+    }
+
+    #[test]
+    fn of_two_stacked_prs_it_starts_from_the_upper_one() {
+        let env = Env::initialized();
+        let gh = fake_gh(&env);
+        let (low, low_sha) = shipped(&env);
+        let below = branch_of(&env, &low);
+        let (top, top_sha) = ship_on(&env, &["merge", "-q", "--ff-only", &below], false);
+        let id = add(&env, "Third", &["--after", &format!("{low},{top}")]);
+        pr_n(&gh, 1, "OPEN", "main", &low_sha, "");
+        pr_n(&gh, 2, "OPEN", "main", &top_sha, "");
+        let r = gh_run(&env, &gh, &["start", &id]);
+        assert_eq!(r["stacked_on"], top.as_str(), "{r}");
+        assert_eq!(r["base"], branch_of(&env, &top).as_str());
+    }
+
+    /// H-0001 is squash-merged; H-0002's PR is open; H-0003 waits for both.
+    #[test]
+    fn after_a_merge_it_stacks_only_on_a_branch_with_the_merged_work() {
+        for cut_after in [false, true] {
+            let env = Env::initialized();
+            let gh = fake_gh(&env);
+            let (low, low_sha) = shipped(&env);
+            let below = branch_of(&env, &low);
+            let before = (!cut_after).then(|| ship(&env, "Upper", &url(2)));
+            git(&env.repo, &["merge", "-q", "--squash", &below]);
+            git(&env.repo, &["commit", "-q", "-m", "squashed"]);
+            let squashed = git(&env.repo, &["rev-parse", "HEAD"]);
+            // Already on the squashed main: only the file is in the way.
+            let (top, top_sha) = before
+                .unwrap_or_else(|| ship_on(&env, &["reset", "-q", "--hard", &squashed], true));
+            let body = Body::Delivered {
+                pr_url: URL.into(),
+                outcome: "merged".into(),
+            };
+            append(&env, &low, "delivery", body);
+            let id = add(&env, "Third", &["--after", &format!("{low},{top}")]);
+            pr_n(&gh, 1, "MERGED", "main", &low_sha, &squashed);
+            pr_n(&gh, 2, "OPEN", "main", &top_sha, "");
+            let r = gh_run(&env, &gh, &["start", &id]);
+            if cut_after {
+                assert_eq!(r["stacked_on"], top.as_str(), "{r}");
+            } else {
+                assert_eq!(r["error"]["code"], "WAITING", "{r}");
+                let why = r["error"]["message"].as_str().unwrap();
+                assert!(why.contains(&format!("{top} (its PR")), "{why}");
+                assert!(why.contains(&format!("{low} is merged")), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pr_merged_into_the_branch_below_waits_for_that_item() {
+        let env = Env::initialized();
+        let gh = fake_gh(&env);
+        let (low, low_sha) = shipped(&env);
+        let below = branch_of(&env, &low);
+        let (top, top_sha) = ship_on(&env, &["merge", "-q", "--ff-only", &below], false);
+        let id = add(&env, "Third", &["--after", &top]);
+        pr_n(&gh, 1, "OPEN", "main", &low_sha, "");
+        pr_n(&gh, 2, "MERGED", &below, &top_sha, "");
+        let r = gh_run(&env, &gh, &["start", &id]);
+        assert_eq!(r["error"]["code"], "WAITING", "{r}");
+        let why = r["error"]["message"].as_str().unwrap();
+        assert!(why.contains(&format!("{low} isn't merged yet")), "{why}");
+        pr_n(&gh, 1, "MERGED", "main", &low_sha, "");
+        let r = gh_run(&env, &gh, &["start", &id]);
+        assert_eq!(r["base"], "main", "{r}");
     }
 }

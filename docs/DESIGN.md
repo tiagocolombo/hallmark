@@ -829,9 +829,12 @@ decides where the branch begins when it is made, from the journal and the PRs
 as GitHub has them then, never from the plan: an open PR still at its
 hallmarked commit is stacked on (with several, only one whose branch holds the
 others), and anything over (merged, dropped, closed, pointed elsewhere) counts
-as done. The network calls come before the repo lock; the state and the limit
-are checked again under it. `prioritized { by }` keeps your priority over a
-plan's in the fold. The daemon never starts a backlog item.
+as done. Next to an open PR, something merged means that PR's branch must have
+its hallmarked commit or the commit it merged as, else the start is refused. A
+PR merged into the branch below it counts as merged once that branch's item is.
+The network calls come before the repo lock; the state and the limit are checked
+again under it. `prioritized { by }` keeps your priority over a plan's in the
+fold. The daemon never starts a backlog item.
 
 `hall plan` plans a list (`intake::plan_list`): the same two roles, one run
 each over the whole list, on `schemas/stories.json` and

@@ -1746,6 +1746,7 @@ mod tests {
             base: "main".into(),
             head_oid: String::new(),
             cross_repo: false,
+            merge_commit: None,
             number: 12,
             title: "Retry webhooks".into(),
             body: "Adds retries.".into(),
