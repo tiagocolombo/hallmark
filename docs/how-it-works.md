@@ -324,7 +324,10 @@ nothing goes stale while it waits.
 - At most three items are in progress at once (`[plan] wip`), so work gets
   finished before more is opened. `--force` passes the limit once.
 
-`hall status` and the Kanban view in `hall web` show the backlog. The daemon
+`hall status` and the Kanban view in `hall web` show the backlog. Opening an
+item there shows its story: the request, the acceptance criteria, the
+estimate and what it waits for (each with its state), with buttons to start it
+and set its priority. The daemon
 never starts an item from it.
 
 ## Parallel parts
