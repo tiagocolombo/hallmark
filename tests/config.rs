@@ -600,7 +600,9 @@ fn the_catalog_is_read_from_dot_claude_in_home_by_default() {
 
     let check = models_check(&run(&["doctor"]));
     let detail = check["detail"].as_str().unwrap();
-    assert!(detail.contains("account.json"), "{detail}");
+    assert!(detail.contains("this account's"), "{detail}");
+    // The real file name holds an account ID, and people paste doctor's output.
+    assert!(!detail.contains("account.json"), "{detail}");
 }
 
 #[test]
@@ -615,5 +617,6 @@ fn doctor_says_where_the_model_list_comes_from() {
     write_catalog(&dir, "published.json", published("claude-opus-8"));
     let check = models_check(&env.hall(&env.repo, &["doctor"]));
     let detail = check["detail"].as_str().unwrap();
-    assert!(detail.contains("published.json"), "{detail}");
+    assert!(detail.contains("published"), "{detail}");
+    assert!(!detail.contains("published.json"), "{detail}");
 }

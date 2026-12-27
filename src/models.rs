@@ -31,12 +31,16 @@ pub fn claude_code() -> Vec<String> {
     aliases.iter().map(|m| m.to_string()).chain(ids).collect()
 }
 
-/// Where the model list comes from: the catalog file used, or, as the error,
-/// the directory that had no usable catalog (so the list is the built-in one).
-pub fn source() -> Result<PathBuf, PathBuf> {
-    catalog()
-        .map(|(path, _)| path)
-        .ok_or_else(|| catalog_dir().unwrap_or_default())
+/// Where the model list comes from, for `hall doctor`. It leaves out the
+/// catalog's file name, which holds an account ID.
+pub fn source() -> String {
+    let dir = catalog_dir().unwrap_or_default();
+    let dir = dir.display();
+    match catalog() {
+        Some((true, _)) => format!("this account's Claude Code catalog in {dir}"),
+        Some((false, _)) => format!("Claude Code's published catalog in {dir}"),
+        None => format!("built-in list: no usable catalog in {dir}"),
+    }
 }
 
 fn catalog_dir() -> Option<PathBuf> {
@@ -47,10 +51,10 @@ fn catalog_dir() -> Option<PathBuf> {
     )
 }
 
-/// The file and the IDs in the model catalog Claude Code caches and
-/// refreshes. The cache is undocumented, so anything unexpected in it means
-/// no catalog.
-fn catalog() -> Option<(PathBuf, Vec<String>)> {
+/// The IDs in the model catalog Claude Code caches and refreshes, and whether
+/// it's the account's own. The cache is undocumented, so anything unexpected
+/// in it means no catalog.
+fn catalog() -> Option<(bool, Vec<String>)> {
     if cfg!(test) {
         return None; // unit tests don't depend on this machine's Claude Code
     }
@@ -65,10 +69,10 @@ fn catalog() -> Option<(PathBuf, Vec<String>)> {
             let models = account
                 .or_else(|| v.pointer("/document/surfaces/cc/model_selector_config/0/models"))?;
             let ids = ids(models);
-            (!ids.is_empty()).then_some((account.is_some(), modified, f.path(), ids))
+            (!ids.is_empty()).then_some((account.is_some(), modified, ids))
         })
         .max()
-        .map(|(_, _, path, ids)| (path, ids))
+        .map(|(account, _, ids)| (account, ids))
 }
 
 fn ids(models: &Value) -> Vec<String> {
