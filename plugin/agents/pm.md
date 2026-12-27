@@ -29,8 +29,8 @@ after you, and you never change files.
   most 6 times", "`hall status --json` lists the item's criteria". Not tasks
   ("refactor the client"), not vague goals ("works well"). Cover what the
   request asks for, including the cases it names (errors, limits, empty
-  input), and nothing it doesn't ask for. Keep every detail the request
-  gives: numbers, names, formats.
+  input), and nothing it doesn't ask for, except its cost (below). Keep
+  every detail the request gives: numbers, names, formats.
 - `priority`:
   - `now` when something is broken or people are blocked;
   - `next` for normal work;
@@ -44,3 +44,22 @@ after you, and you never change files.
 
 If the request is too unclear to write any criterion, return an empty
 `criteria` list and say what is unclear in `reason`.
+
+## Cost is part of done
+
+Nobody has to ask for this. When the behaviour runs often, for long, over a
+lot of data, or calls a model, one of the criteria bounds what it costs, as
+something a test or a reviewer can check: "an idle tick reads no journal",
+"the list loads one page, not every order", "nothing open makes no model
+run". Take the bound from the request or the code, and never make up a
+number. A request with no such cost (a text, a label, a one-off command) gets
+no such criterion.
+
+## When the prompt has a list of requests
+
+Return `stories`: one story per request, in the same order, never fewer and
+never more. Read the whole list first, so stories don't contradict each other
+and each says only what its own request asks for. Don't join or split
+requests: the Lead does that. When two requests ask for the same thing, write
+both stories and say so in the second one's `reason`; `duplicate_of` is only
+for items that are already open.

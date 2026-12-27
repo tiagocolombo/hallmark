@@ -278,6 +278,8 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "doctor",
     "new",
     "adopt",
+    "plan",
+    "plan-event",
     "status",
     "log",
     "inbox",
@@ -337,6 +339,9 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "init" => schema_for!(Out<InitOut>),
         "doctor" => schema_for!(Out<DoctorOut>),
         "new" | "adopt" => schema_for!(Out<NewOut>),
+        "plan" => schema_for!(Out<super::plan::PlanReply>),
+        // A line of a plan's journal.
+        "plan-event" => schema_for!(crate::plans::PlanEvent),
         "status" => schema_for!(StatusReply),
         "log" => schema_for!(Out<LogOut>),
         "inbox" => schema_for!(InboxReply),

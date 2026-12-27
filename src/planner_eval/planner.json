@@ -462,7 +462,8 @@
           "after id",
           "after the order id",
           "before the total",
-          "before total"
+          "before total",
+          "id, customer, total"
         ]
       ],
       "unclear": false

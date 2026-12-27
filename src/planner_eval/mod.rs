@@ -396,6 +396,7 @@ fn plan(repo: &Repo, project: &Path, case: &Case) -> Outcome {
     let known = |id: ItemId| case.board.iter().any(|o| o.id == id);
     let on = Against {
         root: project,
+        project: "acme-orders",
         max_lines: Config::default().intake.max_item_lines as u64,
         security: &[],
         exists: &known,

@@ -645,3 +645,9 @@ under `tests/fixtures/antigravity/`, with paths sanitized.
   Hallmark and never names the project it plans for.
 - One run a case, so a difference of one or two later may be noise: run a
   changed case again before reading anything into it.
+- **After the prompts changed (H-0127, 2026-12-27):** the project is named, and
+  both roles weigh tokens, simple code, CPU and memory. Every check stayed
+  right except one detail, worded in a way its label didn't list (added
+  since). No answer speaks of Hallmark any more. Criteria went from 144 to
+  153 over the 40 cases: a search or an export got one that bounds its work,
+  and a typo got none. The run cost $0.64, against $0.48.

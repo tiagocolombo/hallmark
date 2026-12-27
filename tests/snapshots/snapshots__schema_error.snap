@@ -75,6 +75,11 @@ expression: "env.hall(&env.root, &[\"schema\", \"error\"]).json"
             "type": "string"
           },
           {
+            "const": "PLAN_NOT_FOUND",
+            "description": "No plan with that ID (`hall plan`).",
+            "type": "string"
+          },
+          {
             "const": "WRONG_STATE",
             "description": "The action is not allowed in the item's current state.",
             "type": "string"
