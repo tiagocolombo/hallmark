@@ -1051,7 +1051,7 @@ Two outside tools fit at the edges:
    - the hooks and both gates
    - the plugin skeleton with the `hallmark` skill
    - integration tests
-   - CI on macOS, Linux and Windows
+   - CI on Linux and Windows, and on macOS after the merge (ADR 0094)
 2. **The review loop** (done)
    - the daemon: checks, review, fixer, shipper and watchman
    - the principal-engineer and fixer agents, the verdict schema, and hallmarks

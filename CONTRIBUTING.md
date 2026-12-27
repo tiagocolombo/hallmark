@@ -37,8 +37,8 @@ isn't required: a standard `rustup` toolchain works.
 
 ## Checks
 
-Every pull request must pass the same checks as CI, on Linux, macOS and
-Windows:
+Every pull request must pass these checks. CI runs them on Linux and Windows,
+and again on main with macOS as well:
 
 | What | Command |
 | --- | --- |
@@ -46,7 +46,9 @@ Windows:
 | Lint | `cargo clippy --all-targets -- -D warnings` |
 | Test | `cargo test --all-targets` |
 
-Run all three before you open a pull request.
+Run all three before you open a pull request. When only documentation changed,
+CI runs the tests that read it and skips the rest
+([ADR 0094](docs/decisions/0094-ci-runs-what-a-change-can-break.md)).
 
 ## Conventions
 
