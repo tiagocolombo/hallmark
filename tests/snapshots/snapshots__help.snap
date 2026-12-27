@@ -1,6 +1,5 @@
 ---
 source: tests/snapshots.rs
-assertion_line: 168
 expression: v
 ---
 {
@@ -132,11 +131,134 @@ expression: v
           "required": false,
           "syntax": "--branch <branch>",
           "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Put the item in the backlog: planned, with no branch or worktree until `hall start`",
+          "name": "backlog",
+          "required": false,
+          "syntax": "--backlog",
+          "takes_value": false
+        },
+        {
+          "help": "With --backlog: the items this one waits for (H-0001,H-0002)",
+          "name": "after",
+          "required": false,
+          "syntax": "--after <after>",
+          "takes_value": true
         }
       ],
       "name": "new",
       "schema": "hall schema new",
       "usage": "hall new [OPTIONS] [REQUEST]"
+    },
+    {
+      "about": "Plan a list of requests together, or show a plan. Creates no items (spends usage)",
+      "args": [
+        {
+          "help": "The requests, one per argument; or one plan's ID (P-3) to show it",
+          "name": "requests",
+          "required": false,
+          "syntax": "<requests>",
+          "takes_value": true
+        },
+        {
+          "help": "Read the requests from this file, one per paragraph (`-` for stdin)",
+          "name": "file",
+          "required": false,
+          "syntax": "--file <file>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "List the plans that aren't applied",
+          "name": "open",
+          "required": false,
+          "syntax": "--open",
+          "takes_value": false
+        }
+      ],
+      "name": "plan",
+      "schema": "hall schema plan",
+      "usage": "hall plan [OPTIONS] [REQUESTS]...\n       hall plan <COMMAND>"
+    },
+    {
+      "about": "Make the plan's items, all in the backlog. Uses no model, and can be run again after it was interrupted",
+      "args": [
+        {
+          "help": "The plan (P-3)",
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        }
+      ],
+      "name": "plan apply",
+      "schema": "hall schema plan",
+      "usage": "hall plan apply [OPTIONS] <ID>"
+    },
+    {
+      "about": "Plan the stories you answered questions about again, now (spends usage). The daemon does it by itself once every question has an answer",
+      "args": [
+        {
+          "help": "The plan (P-3)",
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        }
+      ],
+      "name": "plan again",
+      "schema": "hall schema plan",
+      "usage": "hall plan again [OPTIONS] <ID>"
+    },
+    {
+      "about": "Set an open item's priority; a plan never changes yours",
+      "args": [
+        {
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        },
+        {
+          "name": "priority",
+          "required": true,
+          "syntax": "<priority>",
+          "takes_value": true,
+          "values": [
+            "now",
+            "next",
+            "later"
+          ]
+        }
+      ],
+      "name": "plan prioritize",
+      "schema": "hall schema plan",
+      "usage": "hall plan prioritize [OPTIONS] <ID> <PRIORITY>"
+    },
+    {
+      "about": "Start a backlog item: make its branch and worktree",
+      "args": [
+        {
+          "help": "The backlog item",
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Start it even when `[plan] wip` items are in progress",
+          "name": "force",
+          "required": false,
+          "syntax": "--force",
+          "takes_value": false
+        }
+      ],
+      "name": "start",
+      "schema": "hall schema start",
+      "usage": "hall start [OPTIONS] <ID>"
     },
     {
       "about": "Turn the current branch, or an open PR, into an item; reopens a shipped one",
@@ -182,6 +304,14 @@ expression: v
           "name": "all",
           "required": false,
           "syntax": "--all",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "List the open items, even inside an item's worktree",
+          "name": "open",
+          "required": false,
+          "syntax": "--open",
           "takes_value": false
         }
       ],
@@ -997,7 +1127,7 @@ expression: v
           "takes_value": false
         },
         {
-          "help": "Only these workers (comma-separated): watchman, resume, assayer, fixer, shipper, delivery, delivery-watch, ci, sweeper, librarian, notify",
+          "help": "Only these workers (comma-separated): watchman, resume, planner, assayer, fixer, shipper, delivery, delivery-watch, merger, ci, sweeper, reverts, librarian, notify",
           "name": "only",
           "required": false,
           "syntax": "--only <only>",
@@ -1016,11 +1146,162 @@ expression: v
       "usage": "hall daemon run [OPTIONS]"
     },
     {
+      "about": "Projects: make one from nothing, add a repository you have, or list, remove and rename them (ADR 0080)",
+      "args": [],
+      "name": "project",
+      "schema": "hall schema project",
+      "usage": "hall project [OPTIONS] <COMMAND>"
+    },
+    {
+      "about": "Make a project from nothing: a folder under the projects root (`projects.root`, default ~/hallmark), git, `hall init` and a first commit, with your brief kept verbatim",
+      "args": [
+        {
+          "help": "One folder name, such as recipe-box",
+          "name": "name",
+          "required": true,
+          "syntax": "<name>",
+          "takes_value": true
+        },
+        {
+          "help": "Make it here instead of `<projects root>/<name>`. It must be empty or not exist",
+          "name": "path",
+          "required": false,
+          "syntax": "--path <path>",
+          "takes_value": true
+        },
+        {
+          "help": "What you want to build, in your words",
+          "name": "brief",
+          "required": false,
+          "syntax": "--brief <brief>",
+          "takes_value": true
+        },
+        {
+          "help": "The brief, from a file",
+          "name": "brief_file",
+          "required": false,
+          "syntax": "--brief-file <brief_file>",
+          "takes_value": true
+        },
+        {
+          "help": "Who starts items, says \"ready\" and merges. Default: autopilot",
+          "name": "autopilot",
+          "required": false,
+          "syntax": "--autopilot <autopilot>",
+          "takes_value": true,
+          "values": [
+            "manual",
+            "assisted",
+            "autopilot"
+          ]
+        },
+        {
+          "help": "Where the project memory is kept. Default: local",
+          "name": "memory",
+          "required": false,
+          "syntax": "--memory <memory>",
+          "takes_value": true,
+          "values": [
+            "local",
+            "repo"
+          ]
+        }
+      ],
+      "name": "project new",
+      "schema": "hall schema project",
+      "usage": "hall project new [OPTIONS] <NAME>"
+    },
+    {
+      "about": "Register a repository you already have, running `hall init` there when it isn't set up",
+      "args": [
+        {
+          "name": "path",
+          "required": true,
+          "syntax": "<path>",
+          "takes_value": true
+        },
+        {
+          "help": "The name to register it under. Default: its folder's name",
+          "name": "name",
+          "required": false,
+          "syntax": "--name <name>",
+          "takes_value": true
+        },
+        {
+          "help": "Default: assisted",
+          "name": "autopilot",
+          "required": false,
+          "syntax": "--autopilot <autopilot>",
+          "takes_value": true,
+          "values": [
+            "manual",
+            "assisted",
+            "autopilot"
+          ]
+        },
+        {
+          "help": "Default: local",
+          "name": "memory",
+          "required": false,
+          "syntax": "--memory <memory>",
+          "takes_value": true,
+          "values": [
+            "local",
+            "repo"
+          ]
+        }
+      ],
+      "name": "project add",
+      "schema": "hall schema project",
+      "usage": "hall project add [OPTIONS] <PATH>"
+    },
+    {
+      "about": "Every registered project, and whether its folder is still there",
+      "args": [],
+      "name": "project list",
+      "schema": "hall schema project",
+      "usage": "hall project list [OPTIONS]"
+    },
+    {
+      "about": "Unregister a project. Its files are never deleted",
+      "args": [
+        {
+          "name": "name",
+          "required": true,
+          "syntax": "<name>",
+          "takes_value": true
+        }
+      ],
+      "name": "project remove",
+      "schema": "hall schema project",
+      "usage": "hall project remove [OPTIONS] <NAME>"
+    },
+    {
+      "about": "Change a project's registered name",
+      "args": [
+        {
+          "name": "name",
+          "required": true,
+          "syntax": "<name>",
+          "takes_value": true
+        },
+        {
+          "name": "new",
+          "required": true,
+          "syntax": "<new>",
+          "takes_value": true
+        }
+      ],
+      "name": "project rename",
+      "schema": "hall schema project",
+      "usage": "hall project rename [OPTIONS] <NAME> <NEW>"
+    },
+    {
       "about": "Claim the next piece of work for a role, with a lease (agents)",
       "args": [
         {
           "name": "role",
-          "required": true,
+          "required": false,
           "syntax": "--role <role>",
           "takes_value": true,
           "values": [
@@ -1028,6 +1309,14 @@ expression: v
             "fixer",
             "shipper"
           ]
+        },
+        {
+          "default": "false",
+          "help": "Start the next backlog item: the first that waits for nothing, by priority, then age",
+          "name": "start",
+          "required": false,
+          "syntax": "--start",
+          "takes_value": false
         },
         {
           "help": "Claim this item rather than the next one",
@@ -1062,7 +1351,7 @@ expression: v
       ],
       "name": "next",
       "schema": "hall schema next",
-      "usage": "hall next [OPTIONS] --role <ROLE>"
+      "usage": "hall next [OPTIONS]"
     },
     {
       "about": "Open findings and failing checks for an item (fixer)",
@@ -1240,14 +1529,26 @@ expression: v
       "usage": "hall stats [OPTIONS]"
     },
     {
-      "about": "Replay today's reviewer on the items whose merged PR was reverted, scored against what the revert touched, then and now (spends usage)",
+      "about": "Replay today's reviewer on the items whose merged PR was reverted, scored against what the revert touched, then and now; or, with `--role pm`, the planners on labelled requests (spends usage)",
       "args": [
         {
-          "help": "The items to replay (default: every reverted item, newest first)",
+          "help": "The items to replay (default: every reverted item, newest first). With `--role pm`, the names of the cases to run (default: all)",
           "name": "ids",
           "required": false,
           "syntax": "<ids>",
           "takes_value": true
+        },
+        {
+          "default": "reviewer",
+          "help": "Whose work to score: the reviewer on reverted changes, or the planners (the Product Manager and the Lead) on labelled requests",
+          "name": "role",
+          "required": false,
+          "syntax": "--role <role>",
+          "takes_value": true,
+          "values": [
+            "reviewer",
+            "pm"
+          ]
         },
         {
           "help": "Only items reverted within this long, such as 90d",
@@ -1257,10 +1558,25 @@ expression: v
           "takes_value": true
         },
         {
-          "help": "How many cases at most (default 10)",
+          "help": "How many cases at most (default 10; every case with `--role pm`)",
           "name": "limit",
           "required": false,
           "syntax": "--limit <limit>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "With `--role pm`: plan each case as `hall plan` does, where the planners may ask or slice, and score the method they used too",
+          "name": "list",
+          "required": false,
+          "syntax": "--list",
+          "takes_value": false
+        },
+        {
+          "help": "With `--role pm`: how many cases run at once (default 4)",
+          "name": "jobs",
+          "required": false,
+          "syntax": "--jobs <jobs>",
           "takes_value": true
         },
         {
@@ -1861,7 +2177,23 @@ expression: v
       "exit": 3
     },
     {
+      "code": "PROJECT_NOT_FOUND",
+      "exit": 3
+    },
+    {
+      "code": "PLAN_NOT_FOUND",
+      "exit": 3
+    },
+    {
       "code": "WRONG_STATE",
+      "exit": 4
+    },
+    {
+      "code": "WAITING",
+      "exit": 4
+    },
+    {
+      "code": "WIP_FULL",
       "exit": 4
     },
     {
@@ -1936,7 +2268,7 @@ expression: v
     },
     {
       "code": 3,
-      "meaning": "not found (repo, item, question)"
+      "meaning": "not found (repo, project, item, plan, question)"
     },
     {
       "code": 4,

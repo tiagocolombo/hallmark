@@ -1,7 +1,7 @@
 # 0070. Threads: the agents' conversations, read like a Q&A site
 
 Date: 2026-11-25
-Status: Accepted
+Status: Accepted. Amended by 0076 and 0086.
 
 ## Context
 

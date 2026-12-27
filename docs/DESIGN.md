@@ -78,7 +78,7 @@ The docs and the terminal app describe Hallmark as a building.
 
 | Room | What happens there | State(s) |
 | --- | --- | --- |
-| Front Desk | Intake: `hall new`, `hall new --issue`, `hall adopt` | (creation) |
+| Front Desk | Intake: `hall new`, `hall new --issue`, `hall adopt`; the backlog: `hall start` | `backlog` |
 | Workshop | Development; each bench is a worktree | Development |
 | Your Office | The inbox, escalations only: questions, "ready?", escalations, holds, CI that never ran | Awaiting you, Escalated |
 | Post Room | Every handoff passes here; a copy goes to Records | (all transitions) |
@@ -104,6 +104,7 @@ States are written in snake_case in JSON.
 
 | State | Who acts | Room |
 | --- | --- | --- |
+| `backlog` | nobody yet: no branch or worktree | Front Desk |
 | `development` | you and the dev agent | Workshop |
 | `awaiting_you` | you | Your Office |
 | `checks` | the assayer's gates (a script) | Assay Office |
@@ -118,6 +119,7 @@ Transitions:
 
 | From | Action | To |
 | --- | --- | --- |
+| backlog | `start` (`started`: the branch and worktree are made, stacked on the open PR it waits for or from the latest base) | development |
 | development | `propose-ready` (agent thinks it's done), nothing left to confirm (`auto_ready`) | checks (`proposed_ready`, then `ready`) |
 | development | `propose-ready --ask`, or something left to confirm | awaiting_you |
 | development, awaiting_you | `ready` (freeze SHA, queue) | checks |
@@ -164,6 +166,9 @@ $(git rev-parse --git-common-dir)/hallmark/   shared by every worktree, never co
 │  ├─ item.json           cached snapshot (title, branch, worktree, state)
 │  └─ runs/               each headless run, streamed as it happens:
 │                         <stamp>-<role>.jsonl, plus .lock, .stderr and prompts
+├─ plans/P-0001/
+│  ├─ events.jsonl        a plan's journal, append-only
+│  └─ runs/               the Product Manager's and Lead's runs behind it
 ├─ events.jsonl           repo-level events: prompts and notifications from
 │                         sessions with no item, gate denials
 ├─ sessions/<id>.json     session → item binding, transcript byte offset
@@ -311,7 +316,7 @@ Each hook runs `hall hook <event>`, never a shell script, so Windows works.
 | `SessionStart` | Injects context: the item, its state and `next`, the inbox count, or how to start an item. While the item is in development or waiting for you, it adds what you said since the last agent run (ADR 0044). |
 | `UserPromptSubmit` | Records the prompt. If the item is in the review loop, it adds a note that offers `pull-back`. While it is in development or waiting for you, it adds what you said since the last agent run, once (ADR 0044). |
 | `PreToolUse` | Runs the edit gate and the push gate. |
-| `PostToolUse` | Records commits. It binds the session to the item when `hall new`, `hall adopt` or `hall ask` run, by reading their JSON output. |
+| `PostToolUse` | Records commits. It binds the session to the item when `hall new`, `hall adopt`, `hall start`, `hall next --start` or `hall ask` run (not to an item left in the backlog), by reading their JSON output. |
 | `Stop` | Records the turn summary (`last_assistant_message`). It reads new transcript usage from the stored offset, deduplicated by `requestId`. |
 | `Notification` | Files "session waiting" as a notice, under the session's item. |
 
@@ -347,8 +352,8 @@ Agents are the primary users of `hall`, so the command line is an API.
 | 0 | done | — |
 | 1 | internal error | `INTERNAL`, `COMMAND_FAILED`, `GH_UNAVAILABLE`, `RUN_FAILED` |
 | 2 | bad arguments | `USAGE`, `INVALID_VERDICT` |
-| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND` |
-| 4 | wrong state | `WRONG_STATE`, `ITEM_IN_REVIEW`, `DIRTY_WORKTREE`, `ALREADY_ANSWERED`, `CHILDREN_OPEN`, `MERGE_CONFLICT`, `BUDGET_EXCEEDED` |
+| 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND`, `PROJECT_NOT_FOUND`, `PLAN_NOT_FOUND` |
+| 4 | wrong state | `WRONG_STATE`, `WAITING`, `WIP_FULL`, `ITEM_IN_REVIEW`, `DIRTY_WORKTREE`, `ALREADY_ANSWERED`, `CHILDREN_OPEN`, `MERGE_CONFLICT`, `BUDGET_EXCEEDED` |
 | 5 | gate denied | `GATE_DENIED` |
 | 6 | checks failed | `CHECKS_FAILED` |
 | 7 | claimed by another agent | `CLAIMED` |
@@ -373,7 +378,7 @@ $ echo $?
 | `hall setup claude [--dry-run]` | Installs the Claude Code plugin at user level. |
 | `hall new [<request>] [--title] [--issue <n>] [--open] [--branch]` | Creates an item, its branch and its worktree. `--open` starts Claude there. |
 | `hall adopt [--title] [--pr] [--base]` | Turns the current branch and worktree, or an open PR (`--pr`, Hallmark's or not), into an item that updates that PR. On the branch of a shipped item whose PR is still open, reopens the item (`closed → development`). `--base` stacks it on another branch (ADR 0029). |
-| `hall status [<id>] [--all]` | Lists items by state, or shows one item in detail. |
+| `hall status [<id>] [--all\|--open]` | Lists items by state, or shows one item in detail. |
 | `hall log [<id>] [--kind] [--limit]` | Prints the item's journal. |
 | `hall inbox` | Lists the escalations waiting for you, oldest first. `<n> --dismiss` hides one entry and `--clear` hides them all, until each changes; `--all` shows them. `--notices` lists what the loop handles on its own. |
 | `hall ready [<id>] [--note]` | Freezes HEAD and queues the item. A dirty worktree is refused, and so is a branch the Delivery office was asked to rebase that isn't on its base yet (`WRONG_STATE`, ADR 0043). |
@@ -396,13 +401,18 @@ $ echo $?
 | `hall merge [<child>]` | your session | Merges a parallel part into its parent's branch and closes it. |
 | `hall daemon start\|stop\|status\|run [--at-login]` | you | The review loop for every registered repo (ADR 0014, 0017). |
 | `hall next --role assayer\|fixer\|shipper` | agents | Claims work with a lease (exit 7 `CLAIMED`). |
+| `hall new … --backlog [--after <ids>]`, `hall start <id> [--force]`, `hall next --start`, `hall plan prioritize <id> <priority>` | you, your session | The backlog: adds an item with no branch, starts one within `[plan] wip`, orders it. |
 | `hall findings [<id>]` | fixer | Open findings and failing checks. |
 | `hall fixed <ids> [--dispute <id> --reason]` | fixer | Records what the commit fixes, resubmits. |
 | `hall verdict --file <json>` | assayer, you | Records a schema-checked verdict. Refused to agents (`GATE_DENIED`); yours is a human override, named as one in the report, the note and the PR comment. |
 | `hall history [--rejected] [--lens] [--since]` | you | Closed and dropped items, and why things were rejected. |
 | `hall stats [--since] [--all]` | you | How the loop is doing: reviews to approval, what became of each finding, the reviewer's noise by lens, disputes (ADR 0056). |
+| `hall plan "<request>"… \| --file <path> \| P-<n> \| --open` | you, your session | Plans a list of requests together and records the plan (`P-0001`); shows one, or lists the ones not applied. Creates no items; spends usage (ADR 0068). |
+| `hall plan again P-<n>` | you, your session | Plans a plan's held stories again with your answers, when the daemon hasn't. Spends usage. |
+| `hall plan apply P-<n>` | you, your session | Makes the plan's items in the backlog, adds a merge's scope to its item. Once, however often it runs; no model. |
 | `hall threads [<id>\|<thread>] [--kind] [--status] [--limit]` | you | The agents' conversations as Q&A threads folded from the journal: findings with their checks, answers and rulings, refuted findings, planning, questions (ADR 0070). |
 | `hall eval [<id>…] [--since] [--limit] [--dry-run]` | you | The reviewer eval: today's reviewer replayed on the reverted changes, scored against the revert then and now; spends usage, never run by the daemon (ADR 0065). |
+| `hall eval --role pm [<case>…] [--list] [--limit] [--jobs] [--dry-run]` | you | The planner eval: today's Product Manager and Lead on an embedded set of labelled requests, scored by code; creates nothing, spends the review budget ([ADR 0087](decisions/0087-measured-quality.md)). |
 | `hall export [<id>]` | you, shipper | The whole record as Markdown, with what each model run did, step by step. |
 | `hall budget [--set k=v] [--grant [<tokens>]]` | you | The caps and today's spend. `--grant` lets the loop go past the daily cap for today (default: another `daily`) and lifts the budget pause; the cap is unchanged. |
 | `hall notify test` | you | A test notification on every channel. |
@@ -421,6 +431,7 @@ an item can't loosen its own gate from its worktree (ADR 0012).
 ```toml
 base        = "main"            # hall init detects origin/HEAD
 worktree    = "git worktree add ../{repo}-{id} -b {branch}"
+assay_dir   = ".."              # where the Assay Office keeps its checkouts
 branch      = "hm/{id}-{slug}"
 ship        = "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body_file}"
 review_comment = "gh pr comment {pr} --body-file {review_file}"   # each review is a PR comment
@@ -432,6 +443,7 @@ claude_args = []                # extra arguments for every headless run
 max_rejects = 3
 max_check_failures = 3          # failed checks in a row before a `checks` hold
 stuck_after = "30m"
+sweep_branches = false          # true: finished items' branches move to refs/hallmark/items/<id>
 lenses      = "all"
 rules       = ["CLAUDE.md", "AGENTS.md"]
 
@@ -453,7 +465,10 @@ needs_person  = "hold"          # or "note": the reviewer's request is noted, no
 [intake]
 split          = "auto"         # the Front Desk plans requests; or "off"
 max_parts      = 4
-max_item_lines = 400            # the most a merge may grow an item to (ADR 0068)
+max_item_lines = 400            # the most a merge may grow an item to; more is sliced (ADR 0068)
+
+[plan]
+wip = 3                         # items in progress before `hall start` refuses another; 0 for no limit
 
 [budget]                        # runs are capped by default too (per-run max_usd)
 daily           = "4M"          # default caps; "none" turns one off
@@ -547,7 +562,7 @@ claude -p --plugin-dir "$PLUGIN" --agent principal-engineer \
 | Security & tenancy | Authorization, isolation, secrets, injection |
 | Data & migrations | Reversible and safe on live data? |
 | Evidence | Do the tests prove it? Did the test count drop? |
-| Operability | Can someone on call see it fail and recover? |
+| Operability | Can someone on call see it fail and recover? Does it waste CPU, memory or model runs? |
 | Repo rules | CLAUDE.md, AGENTS.md and the rule files they list |
 
 **Severities.**
@@ -598,10 +613,12 @@ gets `--settings` from `runner::confinement`:
   credential paths in `deny_read`;
 - its commands run in Claude Code's sandbox (macOS, Linux, WSL2). They write
   only the run's directory, the temp dir and the worktree's git directory,
-  never its hooks or config. They reach only the repo's `domains` and
+  never its hooks or config. They also start programs, and read the caches,
+  under `allow_read` (ADR 0088: toolchains in the home directory, never
+  writable, never overlapping `deny_read`). They reach only the repo's `domains` and
   `unix_sockets`, can't skip `--allowedTools`, and can't retry unsandboxed.
 
-The one widening (ADR 0071): a fixer run after failed checks also reads the
+The widenings: `allow_read` above, and (ADR 0071) a fixer run after failed checks also reads the
 item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`). `Edit` and
 `Write` deny rules keep it read-only, and without a deny list to extend it
 isn't added.
@@ -663,7 +680,12 @@ system prompt.
 | Daily total | `daily` | The daemon pauses. Your session isn't blocked. |
 | Plan limit (usage, session, weekly) | Claude | The daemon pauses until the limit resets and retries by itself; `hall daemon resume` retries now. |
 
-**Views.** `hall usage` totals by item, room, role, model or day.
+**Views.** `hall usage` totals by item, room, role, model or day. Planning
+runs come before their item, so their `usage` stays in the repo's journal; the
+item gets a `planning_cost { cost_usd, plan? }` event with its share, folded
+into `planning_usd` and shown beside its own usage, never added to it. A plan's
+decisions share its cost equally; planning again (failed tries too) splits
+what no applied decision has taken equally over the others.
 
 ## The inbox
 
@@ -674,7 +696,8 @@ changes (ADR 0030).
 
 | Kind | Comes from | What waits |
 | --- | --- | --- |
-| question | `hall ask` without an answer | that item |
+| question | `hall ask` without an answer, or the Product Manager's question about a plan's story (ADR 0068) | that item; for a plan's, that story and what comes after it |
+| replan_failed | planning a plan's answered stories again failed twice | those stories, until `hall plan again` |
 | escalated | the item is `escalated`; the entry carries the escalating verdict's summary | that item |
 | ready? | the item is `awaiting_you` | nothing |
 | budget, run_failed, checks, ship_failed, conflict, feedback, ci_failed | a hold: a per-item cap, two failed runs in a row, `max_check_failures` failed checks in a row, a failed ship, a rebase the Delivery office couldn't finish, PR comments or failing CI its dev run didn't act on | that item, until `hall retry` (which, for a budget hold, grants the item more tokens); a `ci_failed` hold also clears when a re-run of the PR's checks passes (ADR 0047) |
@@ -808,6 +831,60 @@ item whose request names its target, and `planned { decision, target }`
 records it. A duplicate creates nothing. Anything refused, or any failure,
 makes one new item with the reason.
 
+The backlog (`src/backlog.rs`, `src/commands/start.rs`) holds items whose
+`created` event has `backlog { priority, estimate_lines, after }`. `hall start`
+decides where the branch begins when it is made, from the journal and the PRs
+as GitHub has them then, never from the plan: an open PR still at its
+hallmarked commit is stacked on (with several, only one whose branch holds the
+others), and anything over (merged, dropped, closed, pointed elsewhere) counts
+as done. Next to an open PR, something merged means that PR's branch must have
+its hallmarked commit or the commit it merged as, else the start is refused. A
+PR merged into the branch below it counts as merged once that branch's item is.
+The network calls come before the repo lock; the state and the limit are checked
+again under it. `prioritized { by }` keeps your priority over a plan's in the
+fold. The daemon never starts a backlog item.
+
+`hall plan` plans a list (`intake::plan_list`): the same two roles, one run
+each over the whole list, on `schemas/stories.json` and
+`schemas/decisions.json`. `plans::check` puts every story in exactly one
+decision, runs each decision through the rules above (`intake::check`; merges
+into one item add up), keeps a group under the line limit and on one side of
+`security_review`, and breaks circles in `after`. What fails becomes one new
+item per story, and `changed` says why. A `new` or `follow_up` still estimated
+over the line limit is sliced (`src/slices.rs`): one more run of the Lead, on
+`schemas/slices.json`, with only those decisions in its prompt.
+`slices::cut` checks the answer (two or more, each under the limit with
+criteria of its own, every criterion covered, none mixing a `security_review`
+path with paths outside them) and puts the slices in place,
+each `after` the one before. Hallmark picks this method from the estimate, so
+a plan in which everything fits pays nothing for it. The plan is a journal of its own,
+`plans/P-0001/events.jsonl` (`stories`, `planned`, then one `applied`
+per decision carried out), folded by `plans::fold`;
+it isn't in the SQLite index. Nothing falls back here: a run that fails or
+is blocked is an error, and records nothing.
+
+`hall plan apply` (`src/commands/apply.rs`) carries the decisions out under
+the repo lock, a decision after those it waits for. A merge goes through
+`intake::check` again, against its target's diff as it is now. What it writes
+to an item (`created.backlog.plan`, `scope_added.plan`) names the plan and
+the decision, so an apply that stopped before recording `applied` finds its
+own work and goes on from there.
+
+A story in `stories.json` may carry a `question` (with `options` and a
+`default`), at most five per plan. Recording the plan files each one as an
+ordinary repo-level `question`, and `plans::set_aside` puts the story alone
+in a decision. `plans::fold` works out what is `held`: that decision and all
+that come after it. Without a clear story the Lead doesn't run. The `planner`
+worker (`src/replan.rs`) looks only at plans with a `waiting` file, so an
+idle tick reads no journal. Once every question has an answer it runs both
+roles over the held stories alone, with the answers in their requests, and
+records `replanned`: the new stories and decisions replace the old ones, and
+what waited for an old decision waits for the new one, except that a merge
+which would now wait for itself becomes a new item. A lock file keeps the
+daemon and `hall plan again` from planning at once. A failure is recorded
+(`replan_failed`) and tried once more, after which the inbox says so; a cap or
+a usage limit isn't one.
+
 ## Parallel parts (Stage 2, ADR 0024)
 
 For a `new` decision, the Lead also decides whether the request splits into
@@ -829,7 +906,7 @@ paths) and fails open: any doubt makes one item.
 
 One process (`hall daemon start`, optionally at login) runs passes over every
 registered repo; every repo, worker and slot is scheduled on its own (ADR
-0026): watchman, resume, assayer, fixer, shipper, delivery, delivery-watch,
+0026): watchman, resume, planner, assayer, fixer, shipper, delivery, delivery-watch,
 merger, ci, sweeper, reverts, librarian, notify. Leases
 keep one worker per item and count per phase against `[parallel]` (checks,
 review, fix, ship), not one assayer per repo. A rate limit or the daily budget
@@ -887,7 +964,12 @@ Delivery office. It runs `git worktree remove` without `--force`, so a dirty
 worktree is kept and said once in the live log. It never touches the main
 checkout, a worktree on another branch, or one a live item still uses. It
 records `worktree_removed`, and the branch and journal stay. `hall drop` and
-`hall merge` remove their own worktrees, unless `--keep-worktree`.
+`hall merge` remove their own worktrees, unless `--keep-worktree`. With
+`sweep_branches = true` it also moves the branch of each item that is over,
+dropped items and merged parts too, to `refs/hallmark/items/<id>`, one per
+pass, and records `branch_swept` (ADR 0091). Only branches Hallmark made, never
+one a worktree has checked out or that an open item uses as its branch or
+base. The diff views and the librarian read that ref when the branch is gone.
 
 **What an item is doing now.** `hall status <id>`, `hall watch`, the inbox,
 the hooks, the HUD and the terminal app read one derived **now** block: the

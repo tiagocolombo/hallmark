@@ -34,6 +34,10 @@ impl Hall {
     pub fn items_dir(&self) -> PathBuf {
         self.root.join("items")
     }
+    /// Plans (ADR 0068), one directory each.
+    pub fn plans_dir(&self) -> PathBuf {
+        self.root.join("plans")
+    }
     pub fn item_dir(&self, id: ItemId) -> PathBuf {
         self.items_dir().join(id.to_string())
     }
@@ -196,19 +200,23 @@ impl Hall {
 
     /// Allocates `Q-<n>`. Takes the repo lock itself.
     pub fn next_question_id(&self) -> Result<String> {
-        self.with_repo_lock(|| {
-            let path = self.root.join("counters.json");
-            let mut c: Counters = match fs::read_to_string(&path) {
-                Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-                Err(_) => Counters::default(),
-            };
-            c.question += 1;
-            fs::write(&path, serde_json::to_string(&c)?)?;
-            Ok(format!("Q-{}", c.question))
-        })
+        self.with_repo_lock(|| self.next_question_id_locked())
     }
 
-    pub fn append(&self, path: &Path, event: &Event) -> Result<()> {
+    /// Allocates `Q-<n>`. Call under the repo lock.
+    pub fn next_question_id_locked(&self) -> Result<String> {
+        let path = self.root.join("counters.json");
+        let mut c: Counters = match fs::read_to_string(&path) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Err(_) => Counters::default(),
+        };
+        c.question += 1;
+        fs::write(&path, serde_json::to_string(&c)?)?;
+        Ok(format!("Q-{}", c.question))
+    }
+
+    /// Appends one line, under the journal's lock.
+    pub fn append<E: Serialize>(&self, path: &Path, event: &E) -> Result<()> {
         let f = open_journal(path)?;
         FileExt::lock(&f)?;
         let r = write_line(&f, event);
@@ -449,7 +457,7 @@ pub fn read_locked(path: &Path, offset: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn write_line(mut f: &File, e: &Event) -> Result<()> {
+fn write_line<E: Serialize>(mut f: &File, e: &E) -> Result<()> {
     let mut line = serde_json::to_string(e)?;
     line.push('\n');
     f.write_all(line.as_bytes())?;

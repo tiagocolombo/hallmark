@@ -68,7 +68,8 @@ pub struct InboxEntry {
     /// Escalations: question, escalated, ready, budget, run_failed,
     /// ship_failed, conflict, feedback, checks, ci_failed (after the Delivery
     /// office's fixes), merge_failed, lit, ci_down, base_red, reverted (a merged PR undone on its base), paused
-    /// (Claude's limit), daemon_stopped.
+    /// (Claude's limit), daemon_stopped, replan_failed (a plan's answered
+    /// stories couldn't be planned again).
     /// Notices: stuck, session_waiting, ci_failed (merged, or being fixed),
     /// learnings.
     pub kind: String,
@@ -458,6 +459,19 @@ impl Index {
         Ok(out)
     }
 
+    /// One item, whatever its state.
+    pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json FROM items WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
     pub fn counts(&self) -> Result<Vec<(String, u64)>> {
         let mut stmt = self
             .conn
@@ -547,7 +561,9 @@ impl Index {
                 answer_with: vec![format!(
                     "hall answer {} {}",
                     q.qid,
-                    q.default.clone().unwrap_or_else(|| "<answer>".into())
+                    q.default
+                        .as_deref()
+                        .map_or_else(|| "<answer>".into(), crate::commands::new::shell_quote)
                 )],
                 qid: Some(q.qid),
                 text: q.text,
@@ -555,6 +571,20 @@ impl Index {
                 default: q.default,
                 session: q.session,
                 since: q.asked_at,
+                notice: false,
+            });
+        }
+        for (id, reason, since) in crate::plans::gave_up(&self.root) {
+            out.push(InboxEntry {
+                kind: "replan_failed".into(),
+                item: None,
+                qid: None,
+                text: format!("{id} couldn't be planned again with your answers: {reason}"),
+                options: Vec::new(),
+                default: None,
+                session: None,
+                since,
+                answer_with: vec![format!("hall plan again {id}")],
                 notice: false,
             });
         }

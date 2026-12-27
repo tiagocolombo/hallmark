@@ -20,6 +20,7 @@ expression: "scrub(&env, &m.json)"
     "branch": "hm/H-0001-add-retries-to-the-api-client-and-a",
     "created_at": "[time]",
     "id": "H-0001",
+    "planning_usd": 0.002,
     "rejects": 0,
     "room": "Workshop",
     "round": 0,

@@ -77,8 +77,10 @@ fn http(
     }
     req.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
     s.write_all(req.as_bytes()).unwrap();
-    let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
+    // A large body comes chunked, and a chunk may end inside a character.
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let out = String::from_utf8_lossy(&out);
     let status = out
         .split_whitespace()
         .nth(1)
@@ -206,6 +208,52 @@ fn it_runs_hall_commands_in_a_repo_as_you() {
     assert_eq!(code, 200);
     assert_eq!(r["exit"], 3);
     assert_eq!(r["reply"]["error"]["code"], "ITEM_NOT_FOUND");
+}
+
+/// An item adopted in the main checkout makes a bare `hall status` there
+/// mean that item; the page still lists every open one.
+#[test]
+fn the_page_lists_every_open_item_when_the_main_checkout_is_one() {
+    let env = Env::initialized();
+    let (other, _) = env.new_item("Retry webhooks");
+    let (dropped, _) = env.new_item("Not this one");
+    let r = env.hall(&env.repo, &["drop", &dropped, "--reason", "not needed"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    let web = start(&env);
+    let listed = || {
+        let (code, r) = web.run(&path(&env), &["status", "--open"]);
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(r["exit"], 0, "{r}");
+        let mut ids: Vec<String> = r["reply"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no items list: {r}"))
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(listed(), std::slice::from_ref(&other));
+
+    common::git(&env.repo, &["checkout", "-q", "-b", "side"]);
+    let r = env.hall(&env.repo, &["adopt", "--title", "Adopted here"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let here = r.json["id"].as_str().unwrap().to_string();
+    let mut both = vec![other, here.clone()];
+    both.sort();
+    assert_eq!(listed(), both);
+
+    // Without the flag, `hall status` there is still its item.
+    let r = env.hall(&env.repo, &["status"]);
+    assert_eq!(r.json["id"], here.as_str());
+    assert!(r.json.get("items").is_none(), "{}", r.stdout);
+
+    // The page has no JS harness: pin the call that fills the rail, the
+    // floor and the counts.
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("hall(['status', '--open'])"));
+    assert!(!js.contains("hall(['status'])"));
 }
 
 #[test]
@@ -338,6 +386,268 @@ fn the_diff_is_the_items_branch_against_its_base() {
     assert!(lines.contains(&"+retry 6 times"), "{lines:?}");
 }
 
+/// An origin whose `main` is one commit (`theirs.txt`) ahead of the local one.
+fn origin_ahead(env: &Env) {
+    let behind = common::git(&env.repo, &["rev-parse", "HEAD"]);
+    let origin = common::p(&env.root.join("origin.git"));
+    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    commit_file(&env.repo, "theirs.txt", "someone else's work\n");
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+}
+
+/// The `/api/diff` reply for an item.
+fn diff_of(env: &Env, id: &str) -> Value {
+    let web = start(env);
+    let repo = path(env)
+        .replace('/', "%2F")
+        .replace(':', "%3A")
+        .replace('\\', "%5C");
+    let (code, d) = web.get(&format!("/api/diff?repo={repo}&id={id}"));
+    assert_eq!(code, 200, "{d}");
+    d
+}
+
+#[test]
+fn a_backlog_item_has_an_empty_diff() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["new", "--title", "Later", "--backlog"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // With the main checkout on another branch, `main...` would show its work.
+    common::git(&env.repo, &["switch", "-q", "-c", "other"]);
+    commit_file(&env.repo, "other.txt", "not the item's\n");
+    let d = diff_of(&env, r.json["id"].as_str().unwrap());
+    assert_eq!(d["lines"], serde_json::json!([]), "{d}");
+    assert_eq!(d["range"], "main");
+}
+
+#[test]
+fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    // The item starts from origin/main, one commit ahead of the local main.
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let d = diff_of(&env, &id);
+    assert_eq!(d["range"], format!("origin/main...hm/{id}-diffed").as_str());
+    let text = d["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+/// Lands the item on origin's `main` with `how`, leaving the local one behind,
+/// and returns its diff.
+fn landed_diff(how: &str) -> String {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    let branch = format!("hm/{id}-landed");
+    common::git(&env.repo, &["merge", "-q", "--no-edit", how, &branch]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    diff_of(&env, &id)["lines"].to_string()
+}
+
+#[test]
+fn an_item_merged_into_origin_still_shows_its_changes() {
+    let text = landed_diff("--no-ff");
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+#[test]
+fn an_item_fast_forwarded_into_origin_still_shows_its_changes() {
+    let text = landed_diff("--ff-only");
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+/// Commits `name` on origin's `main`, leaving the local one where it was.
+fn origin_moves(env: &Env, name: &str) {
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    commit_file(&env.repo, name, "someone else's work\n");
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+}
+
+/// Merges `branch` into origin's `main` with `how`, leaving the local one where
+/// it was.
+fn land(env: &Env, how: &str, branch: &str) {
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    common::git(&env.repo, &["merge", "-q", "--no-edit", how, branch]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+}
+
+/// Without a reflog (the sweeper deletes it with the branch), only the merge
+/// commit says where the item landed: the first one, not a later one.
+#[test]
+fn a_merged_items_diff_needs_no_reflog_and_ignores_later_merges() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let branch = format!("hm/{id}-landed");
+    land(&env, "--no-ff", &branch);
+    common::git(&env.repo, &["branch", "later", "origin/main"]);
+    common::git(&env.repo, &["switch", "-q", "later"]);
+    commit_file(&env.repo, "later.txt", "merged after the item\n");
+    common::git(&env.repo, &["switch", "-q", "main"]);
+    land(&env, "--no-ff", "later");
+    let full = format!("refs/heads/{branch}");
+    common::git(&env.repo, &["reflog", "expire", "--expire=all", &full]);
+    assert_eq!(common::git(&env.repo, &["reflog", "show", &full]), "");
+    let text = diff_of(&env, &id)["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+    assert!(!text.contains("later.txt"), "{text}");
+}
+
+/// Rebases the item with `how` onto a newer origin `main`, then fast-forwards
+/// origin to it, and returns its diff.
+fn rebased_diff(how: &[&str]) -> String {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    origin_moves(&env, "newer.txt");
+    common::git(&wt, how);
+    land(&env, "--ff-only", &format!("hm/{id}-landed"));
+    diff_of(&env, &id)["lines"].to_string()
+}
+
+#[test]
+fn a_rebased_items_diff_starts_where_it_was_rebased_to() {
+    for how in [
+        &["rebase", "-q", "origin/main"][..],
+        &["pull", "-q", "--rebase", "origin", "main"][..],
+    ] {
+        let text = rebased_diff(how);
+        assert!(text.contains("+retry 6 times"), "{how:?}: {text}");
+        assert!(!text.contains("newer.txt"), "{how:?}: {text}");
+    }
+}
+
+#[test]
+fn a_branch_reset_to_a_newer_base_has_no_changes_of_its_own() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Restarted");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    origin_moves(&env, "newer.txt");
+    common::git(&wt, &["reset", "-q", "--hard", "origin/main"]);
+    assert_eq!(diff_of(&env, &id)["lines"], serde_json::json!([]));
+}
+
+/// Dropping a commit of the item's own is not starting over.
+#[test]
+fn a_reset_that_drops_the_last_commit_keeps_the_earlier_ones() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Trimmed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    commit_file(&wt, "dropped.txt", "not wanted\n");
+    common::git(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+    land(&env, "--ff-only", &format!("hm/{id}-trimmed"));
+    let text = diff_of(&env, &id)["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+#[test]
+fn a_new_item_with_no_commits_shows_no_changes() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, _) = env.new_item("Empty");
+    assert_eq!(diff_of(&env, &id)["lines"], serde_json::json!([]));
+}
+
+#[test]
+fn unpushed_commits_on_the_local_base_are_not_the_items() {
+    let env = Env::initialized();
+    let origin = common::p(&env.root.join("origin.git"));
+    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    commit_file(&env.repo, "unpushed.txt", "not on origin yet\n");
+    let (id, wt) = env.new_item("Local");
+    // Start the item from the local main, as adopting such a branch would.
+    common::git(&wt, &["reset", "-q", "--hard", "main"]);
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let d = diff_of(&env, &id);
+    assert_eq!(d["range"], format!("main...hm/{id}-local").as_str());
+    let text = d["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("unpushed.txt"), "{text}");
+}
+
+/// No JS harness: pin that the timer leaves an open diff alone, since a
+/// redraw loses the reader's scroll position.
+#[test]
+fn an_open_diff_is_not_redrawn_by_the_timer() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("(tab === 'gazette' || tab === 'diff')) return refreshShell();"));
+}
+
+/// The floor's loop card counts this repo's items, so its caption is about
+/// them too, not every worker the daemon has in every repo.
+#[test]
+fn the_loop_card_says_where_its_items_are() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("esc(stages || 'nothing running')"));
+    assert!(!js.contains("esc(d.hud.daemon"));
+}
+
+/// The Usage tab says what planning cost under the table, or nothing.
+#[test]
+fn an_items_usage_tab_says_what_planning_cost() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("const planning = r.reply.planning_usd;"));
+    assert!(js.contains(
+        "+ (planning ? `<p class=\"small muted\">Planning it cost ${usd(planning)} more, booked \
+         to the Front Desk.</p>` : '');"
+    ));
+}
+
+#[test]
+fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let r = env.hall(&env.repo, &["drop", &id, "--reason", "not needed"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // `sweep_branches` moves the dropped item's branch (ADR 0091). It never
+    // went to review, so it has no frozen commit to fall back on.
+    let r = env.hall(&env.repo, &["config", "set", "sweep_branches", "true"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let r = env.hall(&env.repo, &["daemon", "run", "--once", "--only", "sweeper"]);
+    assert_eq!(r.json["steps"][0]["progress"], "worked", "{}", r.stdout);
+    let web = start(&env);
+    let repo = path(&env)
+        .replace('/', "%2F")
+        .replace(':', "%3A")
+        .replace('\\', "%5C");
+    let (code, d) = web.get(&format!("/api/diff?repo={repo}&id={id}"));
+    assert_eq!(code, 200, "{d}");
+    assert_eq!(
+        d["range"],
+        format!("main...refs/hallmark/items/{id}").as_str()
+    );
+    let lines: Vec<&str> = d["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(lines.contains(&"+retry 6 times"), "{lines:?}");
+}
+
 #[test]
 fn a_taken_port_is_an_error_when_you_asked_for_it() {
     let env = Env::initialized();
@@ -386,10 +696,22 @@ fn its_start_line_and_reply_have_schemas() {
 
 /// The page has no JS harness: pin the Kanban board's stage mapping and its
 /// remembered switch in the shipped script.
+/// The server runs `plan prioritize` alone, so `plan again` gets no button.
+#[test]
+fn the_page_offers_no_button_for_a_plan_command_the_server_refuses() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("if (a[1] === 'plan' && a[2] !== 'prioritize') return false;"));
+    let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<String>>();
+    assert!(hallmark::cli::allowed_on_web(&args("plan again P-0001")).is_err());
+}
+
 #[test]
 fn the_kanban_board_maps_states_to_stages() {
     let js = include_str!("../src/web/assets/app.js");
     for needle in [
+        "['Backlog', 'Front desk · by priority', 'var(--clerk)', (i) => i.state === 'backlog']",
+        // The column keeps the order `hall status` gives, not the filter's.
+        "name === 'Backlog' ? S.data.items.filter((i) => keep(i) && all.includes(i)) : all.filter(keep)",
         "i.state === 'development' || i.state === 'awaiting_you'",
         "i.state === 'fixing' || i.state === 'escalated'",
         "i.state === 'closed' && i.watched",
@@ -401,4 +723,109 @@ fn the_kanban_board_maps_states_to_stages() {
     }
     // Only the Delivery office's watched PRs count as shipped and open.
     assert!(!js.contains("i.state === 'closed' && !i.delivered"));
+}
+
+/// The page reads an item's story from its journal: every request and
+/// criterion it shows comes from these two events.
+#[test]
+fn an_items_story_is_in_its_journal_and_on_its_page() {
+    let env = Env::initialized();
+    let script = env.script(serde_json::json!([
+        {"role": "pm", "structured": {"title": "Retry webhooks", "criteria": ["Stops after 6"],
+            "priority": "now", "duplicate_of": "", "reason": "broken"}},
+        {"role": "intake", "structured": {"decision": "new", "target": "", "parallel": false,
+            "reason": "alone", "parts": [], "paths": ["a.rs"], "estimate_lines": 90}},
+    ]));
+    let r = env.hall_fake(&env.repo, &script, &["new", "Retry them", "--backlog"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // What the Lead writes when it folds another request in (ADR 0068).
+    let journal = env.repo.join(".git/hallmark/items/H-0001/events.jsonl");
+    let added = serde_json::json!({
+        "v": 1, "t": jiff::Timestamp::now().to_string(), "actor": "you", "item": "H-0001",
+        "event": "scope_added", "request": "Log each retry", "criteria": ["Each retry is logged"]
+    });
+    let mut text = std::fs::read_to_string(&journal).unwrap();
+    text.push_str(&format!("{added}\n"));
+    std::fs::write(&journal, text).unwrap();
+    let log = env.hall(
+        &env.repo,
+        &[
+            "log",
+            "H-0001",
+            "--kind",
+            "created",
+            "--kind",
+            "scope_added",
+        ],
+    );
+    let events = log.json["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2, "{}", log.stdout);
+    assert_eq!(events[0]["request"], "Retry them");
+    assert_eq!(events[0]["criteria"], serde_json::json!(["Stops after 6"]));
+    assert_eq!(events[1]["event"], "scope_added");
+    assert_eq!(events[1]["request"], "Log each retry");
+    assert_eq!(
+        events[1]["criteria"],
+        serde_json::json!(["Each retry is logged"])
+    );
+
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        "['log', id, '--kind', 'created', '--kind', 'scope_added']",
+        // A backlog item opens on it.
+        "asked || (i.state === 'backlog' ? 'story' : 'journal')",
+        "`hall plan prioritize ${id} ${p}`",
+        "await ({ story, journal,",
+        // The request, the added scope and every criterion.
+        "const requests = events.filter((e) => e.request)",
+        "e.event === 'scope_added' ? 'Added scope' : 'Request'",
+        "<h2>${h}</h2><div class=\"prose\">${esc(text)}</div>",
+        "events.flatMap((e) => e.criteria || [])",
+        "<h2>Acceptance criteria</h2>",
+        "criteria.map((c) => `<li>${esc(c)}</li>`)",
+        "'<div class=\"empty\">None were written.</div>'",
+        "'<div class=\"empty\">No request was written down for this item.</div>'",
+        // The estimate and what it waits for, or none.
+        "const none = '<span class=\"muted\">none</span>';",
+        "<dt>Estimate</dt><dd>${i.estimate_lines ? `about ${esc(i.estimate_lines)} lines` : none}</dd>",
+        "<dt>Waits for</dt><dd>${after.join('<br>') || none}</dd>",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+}
+
+/// An item's page shows each dependency's own state, whatever state the item
+/// is in: a dropped one must not read as finished.
+#[test]
+fn an_items_page_shows_each_dependencys_state() {
+    let env = Env::initialized();
+    let run = |args: &[&str]| {
+        let r = env.hall(&env.repo, args);
+        assert_eq!(r.code, 0, "{args:?}: {}", r.stdout);
+        r
+    };
+    run(&["new", "--title", "First", "--backlog"]);
+    run(&["new", "--title", "Second", "--backlog", "--after", "H-0001"]);
+    run(&["drop", "H-0001", "--reason", "not wanted"]);
+    run(&["start", "H-0002", "--force"]);
+    // What the page reads: the started item still names what it was after,
+    // and that item's state is in the full list.
+    let list = run(&["status", "--all"]);
+    let items = list.json["items"].as_array().unwrap();
+    let item = |id: &str| items.iter().find(|i| i["id"] == id).unwrap();
+    assert_eq!(item("H-0001")["state"], "dropped", "{}", list.stdout);
+    assert_eq!(item("H-0002")["state"], "development", "{}", list.stdout);
+    assert_eq!(item("H-0002")["after"], serde_json::json!(["H-0001"]));
+
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        "await hall(['status', '--all'])",
+        "const d = others.find((o) => o.id === x);",
+        "d ? ` ${pill(d.state)}",
+        "d.delivered ?",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+    // Not waited for is not the same as finished.
+    assert!(!js.contains(">finished<"));
 }

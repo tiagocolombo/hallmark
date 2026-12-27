@@ -6,6 +6,7 @@
 //! documented exit codes.
 
 pub mod assayer;
+pub mod backlog;
 pub mod board;
 pub mod budget;
 pub mod ci;
@@ -39,8 +40,11 @@ pub mod notify;
 pub mod now;
 pub mod output;
 pub mod paths;
+pub mod planner_eval;
+pub mod plans;
 pub mod plugin;
 pub mod process;
+pub mod replan;
 pub mod repo;
 pub mod resume;
 pub mod reverts;
@@ -48,6 +52,7 @@ pub mod runner;
 pub mod settings;
 pub mod shipper;
 pub mod skills;
+pub mod slices;
 pub mod stamp;
 pub mod state;
 pub mod sweeper;

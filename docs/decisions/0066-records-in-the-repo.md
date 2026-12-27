@@ -1,6 +1,6 @@
 # 0066. Records in the repo: the Library and the Gazette, through records items
 
-Status: Accepted, 2026-10-30. Supersedes the parts of
+Status: Accepted, 2026-10-30. Amended by 0077. Supersedes the parts of
 [ADR 0027](0027-the-library-stays-local.md) and
 [ADR 0053](0053-the-gazette.md) that say learnings and Gazette pages are
 never committed, for repositories that opt in.

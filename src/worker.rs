@@ -57,6 +57,7 @@ pub type Tick = fn(&WorkerCtx) -> Result<Progress>;
 pub const ORDER: &[(&str, Tick)] = &[
     ("watchman", crate::watchman::tick),
     ("resume", crate::resume::tick),
+    ("planner", crate::replan::tick),
     ("assayer", crate::assayer::tick),
     ("fixer", crate::fixer::tick),
     ("shipper", crate::shipper::tick),

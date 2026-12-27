@@ -1,6 +1,5 @@
 ---
 source: tests/snapshots.rs
-assertion_line: 174
 expression: "env.hall(&env.root, &[\"schema\", \"error\"]).json"
 ---
 {
@@ -71,8 +70,28 @@ expression: "env.hall(&env.root, &[\"schema\", \"error\"]).json"
             "type": "string"
           },
           {
+            "const": "PROJECT_NOT_FOUND",
+            "description": "No registered project by that name (`hall project`).",
+            "type": "string"
+          },
+          {
+            "const": "PLAN_NOT_FOUND",
+            "description": "No plan with that ID (`hall plan`).",
+            "type": "string"
+          },
+          {
             "const": "WRONG_STATE",
             "description": "The action is not allowed in the item's current state.",
+            "type": "string"
+          },
+          {
+            "const": "WAITING",
+            "description": "The backlog item waits for one that isn't finished (`hall start`).",
+            "type": "string"
+          },
+          {
+            "const": "WIP_FULL",
+            "description": "`[plan] wip` items are already in progress (`hall start`).",
             "type": "string"
           },
           {

@@ -1,6 +1,7 @@
 //! One module per group of commands. Each returns a [`Response`] whose data
 //! type is also registered in `meta::schema`.
 
+pub mod apply;
 pub mod ask;
 pub mod budget;
 pub mod config;
@@ -19,11 +20,14 @@ pub mod meta;
 pub mod new;
 pub mod next;
 pub mod notify;
+pub mod plan;
+pub mod project;
 pub mod ps;
 pub mod queue;
 pub mod record;
 pub mod review;
 pub mod setup;
+pub mod start;
 pub mod stats;
 pub mod status;
 pub mod threads;
@@ -49,6 +53,11 @@ pub struct ItemView {
     /// The room this state happens in.
     pub room: String,
     pub branch: String,
+    /// Where the sweeper moved the branch once the item was over
+    /// (`sweep_branches`, ADR 0091): `git branch <branch> <branch_ref>`
+    /// brings it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_ref: Option<String>,
     pub worktree: String,
     pub base: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +103,22 @@ pub struct ItemView {
     /// (ADR 0063).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_person: Option<String>,
+    /// now, next or later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// The Lead's estimate of the changed lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate_lines: Option<u64>,
+    /// Its share of what planning cost, at list prices. Not in `usage`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning_usd: Option<f64>,
+    /// The items this one starts after.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<ItemId>,
+    /// Of `after`, the ones not finished yet (`hall status` fills it in for
+    /// a backlog item).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits_for: Vec<ItemId>,
     pub created_at: Timestamp,
     pub state_since: Timestamp,
 }
@@ -106,6 +131,7 @@ impl From<&Item> for ItemView {
             state: i.state,
             room: i.state.room().into(),
             branch: i.branch.clone(),
+            branch_ref: i.branch_ref.clone(),
             worktree: i.worktree.clone(),
             base: i.base.clone(),
             issue: i.issue.clone(),
@@ -125,10 +151,21 @@ impl From<&Item> for ItemView {
             escalation: i.escalation.clone(),
             reverted: i.reverted.clone(),
             needs_person: i.needs_person.clone(),
+            priority: i.priority.clone(),
+            estimate_lines: i.estimate_lines,
+            planning_usd: i.planning_usd,
+            after: i.after.clone(),
+            waits_for: Vec::new(),
             created_at: i.created_at,
             state_since: i.state_since,
         }
     }
+}
+
+/// `H-0001, H-0002`.
+pub fn id_list(ids: &[ItemId]) -> String {
+    let v: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+    v.join(", ")
 }
 
 impl Render for ItemView {
@@ -151,8 +188,22 @@ impl Render for ItemView {
         if let Some(h) = &self.hallmark {
             s.push_str(&format!("  hallmark  {}\n", short(h)));
         }
-        s.push_str(&format!("  branch    {}\n", self.branch));
-        s.push_str(&format!("  worktree  {}\n", self.worktree));
+        if let Some(p) = &self.priority {
+            s.push_str(&format!("  priority  {p}\n"));
+        }
+        if let Some(n) = self.estimate_lines {
+            s.push_str(&format!("  estimate  {n} lines\n"));
+        }
+        if let Some(usd) = self.planning_usd {
+            s.push_str(&format!("  planning  {}\n", crate::usage::fmt_usd(usd)));
+        }
+        if !self.after.is_empty() {
+            s.push_str(&format!("  after     {}\n", id_list(&self.after)));
+        }
+        if !self.branch.is_empty() {
+            s.push_str(&format!("  branch    {}\n", self.branch));
+            s.push_str(&format!("  worktree  {}\n", self.worktree));
+        }
         if let Some(i) = &self.issue {
             s.push_str(&format!("  issue     #{}\n", i.number));
         }
@@ -187,6 +238,11 @@ pub fn next_for(item: &Item) -> Vec<String> {
     let child = merge::child_next(item);
     let mut n: Vec<String> = match item.state {
         _ if child.is_some() => child.unwrap_or_default(),
+        State::Backlog => vec![
+            format!("hall start {id}"),
+            format!("hall plan prioritize {id} now|next|later"),
+            format!("hall drop {id} --reason \"<why>\""),
+        ],
         State::Development => vec![
             propose_ready_hint(item),
             format!("hall ready {id}"),

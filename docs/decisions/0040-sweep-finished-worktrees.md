@@ -1,6 +1,7 @@
 # 0040. The sweeper removes the worktrees of finished items
 
-Status: Accepted, 2026-10-13
+Status: Accepted, 2026-10-13. Amended by 0091: with `sweep_branches`, the
+branch moves to `refs/hallmark/items/<id>`.
 
 ## Context
 

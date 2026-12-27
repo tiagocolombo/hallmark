@@ -1,5 +1,5 @@
 //! `hall eval`: replays today's reviewer on the changes the loop got wrong
-//! (ADR 0065).
+//! (ADR 0065). `--role pm` scores the planners instead ([`crate::planner_eval`]).
 //!
 //! The cases are the items whose merged PR was reverted (ADR 0061): each
 //! is a change the loop approved and a person had to undo. For each one
@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::assayer::{self, review};
-use crate::cli::EvalArgs;
+use crate::cli::{EvalArgs, EvalRole};
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{Body, Event, VerdictKind, short};
 use crate::findings::{ModelVerdict, Severity};
@@ -169,7 +169,25 @@ fn verdict_line(v: &Scored) -> String {
     )
 }
 
+/// What `hall eval` returns: the reviewer's eval, or the planners'
+/// (`--role pm`).
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum EvalReply {
+    Reviewer(EvalOut),
+    Planner(crate::planner_eval::PlannerOut),
+}
+
 pub fn eval(cwd: &Path, a: EvalArgs) -> Result<Response> {
+    if a.role == EvalRole::Pm {
+        return crate::planner_eval::eval(cwd, a);
+    }
+    if a.jobs.is_some() {
+        return Err(HallError::usage("--jobs goes with --role pm"));
+    }
+    if a.list {
+        return Err(HallError::usage("--list goes with --role pm"));
+    }
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
     let since = match a.since.as_deref() {
@@ -439,12 +457,7 @@ fn replay(repo: &Repo, runner_: &dyn Runner, item: &Item, events: &[Event], case
     let model = outcome
         .result
         .as_ref()
-        .and_then(|r| {
-            r.model_usage
-                .iter()
-                .max_by(|a, b| a.1.cost_usd.total_cmp(&b.1.cost_usd))
-                .map(|(m, _)| m.clone())
-        })
+        .and_then(|r| r.main_model())
         .or(req.model.clone());
     let cost = outcome.result.as_ref().and_then(|r| r.total_cost_usd);
     let mv = match ModelVerdict::parse(&outcome.structured().cloned().unwrap_or_default()) {

@@ -1,6 +1,6 @@
 # 0045. The gate verifies the note
 
-Status: Accepted, 2026-10-15. Partly supersedes 0004.
+Status: Accepted, 2026-10-15. Partly supersedes 0004. Amended by 0083.
 
 ## Context
 

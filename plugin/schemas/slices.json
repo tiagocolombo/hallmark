@@ -1,0 +1,61 @@
+{
+  "title": "Hallmark slices",
+  "type": "object",
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "description": "One entry for each decision in the prompt.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "type": "integer",
+            "description": "The decision's number: 2 for D2."
+          },
+          "slices": {
+            "type": "array",
+            "description": "In the order to build them: each one builds on the one before.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "Short and imperative, at most 60 characters."
+                },
+                "criteria": {
+                  "type": "array",
+                  "description": "What this slice makes true, as statements a reviewer can check when it is merged alone.",
+                  "items": { "type": "string" }
+                },
+                "covers": {
+                  "type": "array",
+                  "description": "The numbers of the decision's criteria that hold, whole or in part, because of this slice.",
+                  "items": { "type": "integer" }
+                },
+                "paths": {
+                  "type": "array",
+                  "description": "Repository-relative files, directories or globs it will land in.",
+                  "items": { "type": "string" }
+                },
+                "estimate_lines": {
+                  "type": "integer",
+                  "description": "Lines added plus removed by this slice, tests included."
+                },
+                "approach": {
+                  "type": "string",
+                  "description": "For whoever builds it, 1 to 3 sentences: the simplest way in, what to reuse, the cost to avoid."
+                }
+              },
+              "required": ["title", "criteria", "covers", "paths", "estimate_lines", "approach"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["decision", "slices"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["decisions"],
+  "additionalProperties": false
+}

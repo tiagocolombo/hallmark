@@ -7,6 +7,132 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.54](https://github.com/tiagocolombo/hallmark/compare/v0.3.53...v0.3.54) - 2026-12-27
+
+### Other
+
+- update Cargo.lock dependencies
+
+## [0.3.53](https://github.com/tiagocolombo/hallmark/compare/v0.3.52...v0.3.53) - 2026-12-27
+
+### Fixed
+
+- Plan against the base branch, not the main checkout ([#254](https://github.com/tiagocolombo/hallmark/pull/254))
+
+## [0.3.52](https://github.com/tiagocolombo/hallmark/compare/v0.3.51...v0.3.52) - 2026-12-27
+
+### Added
+
+- score the planning method in the PM eval ([#252](https://github.com/tiagocolombo/hallmark/pull/252))
+
+## [0.3.51](https://github.com/tiagocolombo/hallmark/compare/v0.3.50...v0.3.51) - 2026-12-27
+
+### Added
+
+- Show what planning cost on each item. When hall new or hall plan apply … ([#250](https://github.com/tiagocolombo/hallmark/pull/250))
+
+## [0.3.50](https://github.com/tiagocolombo/hallmark/compare/v0.3.49...v0.3.50) - 2026-12-27
+
+### Added
+
+- Plan a story that is too large for one review as slices. When the Lead'… ([#248](https://github.com/tiagocolombo/hallmark/pull/248))
+
+## [0.3.49](https://github.com/tiagocolombo/hallmark/compare/v0.3.48...v0.3.49) - 2026-12-27
+
+### Added
+
+- Let the PM ask the person before it writes criteria, ADR 0068 step 4 (g… ([#246](https://github.com/tiagocolombo/hallmark/pull/246))
+
+## [0.3.48](https://github.com/tiagocolombo/hallmark/compare/v0.3.47...v0.3.48) - 2026-12-27
+
+### Added
+
+- Show a planned item's details in hall web. Opening any item from the Ka… ([#242](https://github.com/tiagocolombo/hallmark/pull/242))
+
+## [0.3.47](https://github.com/tiagocolombo/hallmark/compare/v0.3.46...v0.3.47) - 2026-12-27
+
+### Added
+
+- Add `hall plan apply` to create a plan's items ([#243](https://github.com/tiagocolombo/hallmark/pull/243))
+
+## [0.3.46](https://github.com/tiagocolombo/hallmark/compare/v0.3.45...v0.3.46) - 2026-12-27
+
+### Added
+
+- Add the backlog, with hall start and a WIP limit ([#240](https://github.com/tiagocolombo/hallmark/pull/240))
+
+## [0.3.45](https://github.com/tiagocolombo/hallmark/compare/v0.3.44...v0.3.45) - 2026-12-27
+
+### Added
+
+- Add `hall plan` to make and show a plan for many requests ([#236](https://github.com/tiagocolombo/hallmark/pull/236))
+
+## [0.3.44](https://github.com/tiagocolombo/hallmark/compare/v0.3.43...v0.3.44) - 2026-12-27
+
+### Added
+
+- the reviewer looks for wasted CPU, memory and model runs ([#234](https://github.com/tiagocolombo/hallmark/pull/234))
+
+## [0.3.43](https://github.com/tiagocolombo/hallmark/compare/v0.3.42...v0.3.43) - 2026-12-27
+
+### Fixed
+
+- Web diff tab: only the item's changes, and keep the scroll position ([#231](https://github.com/tiagocolombo/hallmark/pull/231))
+
+## [0.3.42](https://github.com/tiagocolombo/hallmark/compare/v0.3.41...v0.3.42) - 2026-12-27
+
+### Other
+
+- Docs: 0.4 plans grooming before M1 ([#230](https://github.com/tiagocolombo/hallmark/pull/230))
+
+## [0.3.41](https://github.com/tiagocolombo/hallmark/compare/v0.3.40...v0.3.41) - 2026-12-27
+
+### Added
+
+- hall eval --role pm: score the planner on labelled requests ([#229](https://github.com/tiagocolombo/hallmark/pull/229))
+
+## [0.3.40](https://github.com/tiagocolombo/hallmark/compare/v0.3.39...v0.3.40) - 2026-12-26
+
+### Other
+
+- Docs: the 0.4 plan, ADRs 0076-0087 and 0092, and spikes ([#224](https://github.com/tiagocolombo/hallmark/pull/224))
+
+## [0.3.39](https://github.com/tiagocolombo/hallmark/compare/v0.3.38...v0.3.39) - 2026-12-26
+
+### Fixed
+
+- hall web lists every open item when the main checkout is one (hall status --open) ([#225](https://github.com/tiagocolombo/hallmark/pull/225))
+
+## [0.3.38](https://github.com/tiagocolombo/hallmark/compare/v0.3.37...v0.3.38) - 2026-12-25
+
+### Other
+
+- update Rust dependencies ([#222](https://github.com/tiagocolombo/hallmark/pull/222))
+
+## [0.3.37](https://github.com/tiagocolombo/hallmark/compare/v0.3.36...v0.3.37) - 2026-12-23
+
+### Added
+
+- sweep_branches moves a finished item's branch to refs/hallmark/items/<id> ([#207](https://github.com/tiagocolombo/hallmark/pull/207))
+
+## [0.3.36](https://github.com/tiagocolombo/hallmark/compare/v0.3.35...v0.3.36) - 2026-12-22
+
+### Added
+
+- assay_dir sets where the Assay Office keeps its check and review checkouts ([#205](https://github.com/tiagocolombo/hallmark/pull/205))
+
+## [0.3.35](https://github.com/tiagocolombo/hallmark/compare/v0.3.34...v0.3.35) - 2026-12-11
+
+### Fixed
+
+- Headless runs can run toolchains installed under the home directory ([#210](https://github.com/tiagocolombo/hallmark/pull/210))
+
+## [0.3.34](https://github.com/tiagocolombo/hallmark/compare/v0.3.33...v0.3.34) - 2026-12-11
+
+### Added
+
+- Projects: a registry hall can create and add (hall project) ([#208](https://github.com/tiagocolombo/hallmark/pull/208))
+
 ## [0.3.33](https://github.com/tiagocolombo/hallmark/compare/v0.3.32...v0.3.33) - 2026-12-11
 
 ### Other

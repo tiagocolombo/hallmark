@@ -191,6 +191,7 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Worktrees and shipping",
         &[
             ("worktree", ""),
+            ("assay_dir", ""),
             ("branch", ""),
             ("ship", ""),
             ("update", ""),
@@ -215,6 +216,7 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("max_check_failures", ""),
             ("auto_ready", ""),
             ("stuck_after", ""),
+            ("sweep_branches", ""),
             ("lenses", ""),
             (
                 "security_review",
@@ -267,7 +269,11 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("intake.max_parts", ""),
             (
                 "intake.max_item_lines",
-                "Fold a request into an open item only below this many lines",
+                "Fold a request into an open item only below this many lines; a plan slices a larger story (one more run)",
+            ),
+            (
+                "plan.wip",
+                "Items in progress before `hall start` refuses another (0: no limit)",
             ),
         ],
     ),
@@ -331,6 +337,7 @@ const REPO_SECTIONS_AFTER: &[(&str, &[(&str, &str)])] = &[
                 "Confine headless runs (auto · required: fail where there is no sandbox · off)",
             ),
             ("sandbox.allow_write", ""),
+            ("sandbox.allow_read", ""),
             ("sandbox.deny_read", ""),
             ("sandbox.domains", ""),
             ("sandbox.unix_sockets", ""),
@@ -469,6 +476,11 @@ pub fn run<R: BufRead, W: Write>(ctx: &Context, ask: Ask, input: R, out: W) -> R
         for t in crate::config::Tool::ALL {
             w.tool(t.name())?;
         }
+        w.ask(
+            Scope::User,
+            "projects.root",
+            Some("Where `hall project new` makes projects; empty for ~/hallmark"),
+        )?;
     }
 
     if wanted(notify_scope, "notify.desktop") {
@@ -1335,12 +1347,13 @@ mod tests {
             "",                // gates_timeout
             "",                // rules
             "",                // worktree
+            "",                // assay_dir
             "feat/{slug}",     // branch
             "rig submit --pr", // ship
             "",                // update
             "",                // review_comment
         ];
-        answers.extend([""; 15]); // the loop: fixer … parallel.ship
+        answers.extend([""; 16]); // the loop: fixer … parallel.ship
         answers.extend([
             "2", // capture: ask
             "",  // capture.free
@@ -1348,7 +1361,7 @@ mod tests {
             "",  // push_allow
         ]);
         answers.extend([""; 8]); // merging
-        answers.extend([""; 3]); // the Front Desk
+        answers.extend([""; 4]); // the Front Desk
         answers.extend([
             "",     // review model
             "",     // fix model
@@ -1362,8 +1375,9 @@ mod tests {
         answers.extend([""; 24]); // the four role tables
         answers.push("y"); // Matt Pocock's skills
         answers.extend([""; 8]); // the Library
-        answers.extend([""; 7]); // the sandbox
+        answers.extend([""; 8]); // the sandbox
         answers.extend([""; 4]); // claude, gh, qmd, cargo
+        answers.push(""); // projects.root
         answers.extend([
             "n", // desktop
             "3", // phone: none (quiet hours not asked)

@@ -86,3 +86,41 @@ other; documentation in one directory and an independent tool in another.
 - `paths` and `estimate_lines` for the request as a whole.
 - `reason`: one or two sentences: why this decision; for a split, why the
   parts are independent.
+
+## Plan for the cheapest good result
+
+Nobody has to ask for this. It decides between plans that all do the job:
+
+- **Tokens.** Every item costs a context load, a review, a CI run and maybe a
+  rebase. Plan the fewest items that one review each can hold well. Too big is
+  the expensive mistake: a rejected review costs more than a second item.
+- **Simple code.** Prefer extending what the repository has over a new
+  mechanism, and the smallest change that meets the criteria.
+- **CPU and memory.** Look at what the work adds to anything that runs often
+  or holds a lot: loops, polling, whole files or tables in memory, repeated
+  child processes or queries.
+
+## When the prompt has numbered stories
+
+You plan the whole list at once and return `decisions`, in the order to build
+them. The rules above for `merge`, `follow_up`, `duplicate` and `new` hold for
+each one; there are no parallel parts in a list.
+
+- **Every story is in exactly one decision.** `stories` has its number.
+- **Group** stories in one decision when they change the same files for a
+  compatible reason, or ask for the same thing, and one review can hold them:
+  the estimate for the group stays under the line limit in the prompt. Don't
+  group stories only because they are small.
+- **Order.** `after` names what a decision can't be built without: another
+  decision of this list by its place (`D1` is the first), or an open item
+  (`H-0042`). Leave it empty when the work can start now. Never make a circle.
+- `paths` and `estimate_lines` are for the decision as a whole.
+- `approach` is for whoever builds it, in one to three sentences: the simplest
+  way in, what to reuse (name the file or function you saw), and the cost to
+  avoid, when there is one. Guidance, not a design: leave out what you didn't
+  check.
+- `reason` says why this decision, and for a group why these stories belong
+  together.
+- A story marked `waiting for an answer` isn't settled yet. Put it alone in a
+  `new` decision with its best estimate. Another decision still names it in
+  `after` when it can't be built without it.

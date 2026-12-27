@@ -9,7 +9,7 @@ use super::budget::BudgetOut;
 use super::config::ConfigOut;
 use super::daemon::DaemonOut;
 use super::doctor::DoctorOut;
-use super::eval::EvalOut;
+use super::eval::EvalReply;
 use super::fix::FixedOut;
 use super::flow::FlowOut;
 use super::hud::HudOut;
@@ -17,7 +17,7 @@ use super::init::InitOut;
 use super::library::LibraryOut;
 use super::merge::MergeOut;
 use super::new::NewOut;
-use super::next::NextOut;
+use super::next::NextReply;
 use super::notify::{NotifyOut, StatuslineOut};
 use super::record::{ExportOut, HistoryOut};
 use super::review::{FindingsOut, VerdictOut};
@@ -278,6 +278,8 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "doctor",
     "new",
     "adopt",
+    "plan",
+    "plan-event",
     "status",
     "log",
     "inbox",
@@ -314,6 +316,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "hud",
     "web",
     "web-line",
+    "project",
     "ps",
     "kill",
     "threads",
@@ -336,6 +339,9 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "init" => schema_for!(Out<InitOut>),
         "doctor" => schema_for!(Out<DoctorOut>),
         "new" | "adopt" => schema_for!(Out<NewOut>),
+        "plan" => schema_for!(Out<super::plan::PlanReply>),
+        // A line of a plan's journal.
+        "plan-event" => schema_for!(crate::plans::PlanEvent),
         "status" => schema_for!(StatusReply),
         "log" => schema_for!(Out<LogOut>),
         "inbox" => schema_for!(InboxReply),
@@ -361,14 +367,15 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "update" => schema_for!(Out<UpdateOut>),
         "hook" => schema_for!(HookOutput),
         "daemon" => schema_for!(Out<DaemonOut>),
-        "next" => schema_for!(Out<NextOut>),
+        "next" => schema_for!(Out<NextReply>),
+        "start" => schema_for!(Out<super::start::StartReply>),
         "findings" => schema_for!(Out<FindingsOut>),
         "fixed" => schema_for!(Out<FixedOut>),
         "verdict" => schema_for!(Out<VerdictOut>),
         "merge" => schema_for!(Out<MergeOut>),
         "history" => schema_for!(Out<HistoryOut>),
         "stats" => schema_for!(Out<StatsOut>),
-        "eval" => schema_for!(Out<EvalOut>),
+        "eval" => schema_for!(Out<EvalReply>),
         "queue" => schema_for!(Out<super::queue::QueueOut>),
         "export" => schema_for!(Out<ExportOut>),
         "budget" => schema_for!(Out<BudgetOut>),
@@ -379,6 +386,7 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "hud" => schema_for!(Out<HudOut>),
         // Runs until stopped, or -d's reply; -l and --kill are ps's and kill's.
         "web" => schema_for!(WebReply),
+        "project" => schema_for!(Out<super::project::ProjectOut>),
         "ps" => schema_for!(Out<super::ps::PsOut>),
         "kill" => schema_for!(Out<super::ps::KillOut>),
         "threads" => schema_for!(super::threads::ThreadsReply),

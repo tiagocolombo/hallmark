@@ -1,6 +1,6 @@
 # 0020. Notifications, resuming on an answer, and what budgets count
 
-Status: Accepted, 2026-10-09
+Status: Accepted, 2026-10-09. Amended by 0086.
 
 ## Context
 

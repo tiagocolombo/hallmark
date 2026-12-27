@@ -179,7 +179,7 @@ pub struct GhComment {
     pub commit: Option<GhCommit>,
 }
 
-/// The commit a review was left on.
+/// A commit: the one a review was left on, or a PR merged as.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GhCommit {
     #[serde(default)]
@@ -220,6 +220,9 @@ pub struct GhPr {
     /// The commit the PR's head is at on GitHub.
     #[serde(default, rename = "headRefOid")]
     pub head_oid: String,
+    /// The commit a merged PR landed on its base as.
+    #[serde(default, rename = "mergeCommit")]
+    pub merge_commit: Option<GhCommit>,
     /// The PR comes from a fork.
     #[serde(default, rename = "isCrossRepository")]
     pub cross_repo: bool,
@@ -238,7 +241,7 @@ pub fn pr(dir: &Path, pr: &str) -> Result<GhPr> {
             "view",
             pr,
             "--json",
-            "number,url,title,body,reviews,comments,state,headRefName,baseRefName,headRefOid,isCrossRepository",
+            "number,url,title,body,reviews,comments,state,headRefName,baseRefName,headRefOid,isCrossRepository,mergeCommit",
         ])
         .output()?;
     if !out.status.success() {

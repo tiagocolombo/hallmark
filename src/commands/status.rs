@@ -29,10 +29,19 @@ impl Render for StatusList {
         if self.items.is_empty() {
             return format!("{}: no open items. Inbox: {}.\n", self.repo, self.inbox);
         }
+        let backlog = self
+            .items
+            .iter()
+            .filter(|i| i.state == State::Backlog)
+            .count();
         let mut s = format!(
-            "{} · {} open · inbox {}\n\n",
+            "{} · {} open{} · inbox {}\n\n",
             self.repo,
-            self.items.len(),
+            self.items.len() - backlog,
+            match backlog {
+                0 => String::new(),
+                n => format!(" · {n} in the backlog"),
+            },
             self.inbox
         );
         for st in State::ALL {
@@ -42,7 +51,13 @@ impl Render for StatusList {
             }
             s.push_str(&format!("{} ({})\n", st.label().to_uppercase(), rows.len()));
             for i in rows {
-                let round = if i.round > 0 {
+                let round = if st == State::Backlog {
+                    let waits = match i.waits_for.as_slice() {
+                        [] => String::new(),
+                        ids => format!(" · waits for {}", super::id_list(ids)),
+                    };
+                    format!(" · {}{waits}", i.priority.as_deref().unwrap_or("next"))
+                } else if i.round > 0 {
                     format!(" r{}", i.round)
                 } else {
                     String::new()
@@ -96,14 +111,15 @@ impl Render for StatusItem {
     }
 }
 
-pub fn status(cwd: &Path, id: Option<&str>, all: bool, bare: bool) -> Result<Response> {
+pub fn status(cwd: &Path, id: Option<&str>, all: bool, open: bool, bare: bool) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
     let ix = repo.index()?;
-    // In a worktree, `hall status` means this item.
+    // In a worktree, `hall status` means this item. The main checkout can be
+    // one too (`hall adopt`), so a caller that needs the list says so.
     let target = match id {
         Some(id) => Some(repo.resolve(Some(id))?),
-        None if !all => repo.current_item(),
+        None if !all && !open => repo.current_item(),
         None => None,
     };
     if let Some(item) = target {
@@ -118,14 +134,20 @@ pub fn status(cwd: &Path, id: Option<&str>, all: bool, bare: bool) -> Result<Res
         let now = crate::now::now(&repo, &item, &live, &events);
         let next: Vec<String> = now.actions.iter().map(|a| a.command.clone()).collect();
         let out = StatusItem {
-            item: ItemView::from(&item),
+            item: view(&ix, &item),
             usage,
             recent,
             now,
         };
         return Ok(Response::new(out, next));
     }
-    let items: Vec<ItemView> = ix.items(all)?.iter().map(ItemView::from).collect();
+    let all_items = ix.items(all)?;
+    // The backlog first, in the order it starts.
+    let items: Vec<ItemView> = crate::backlog::ordered(&all_items)
+        .into_iter()
+        .chain(all_items.iter().filter(|i| i.state != State::Backlog))
+        .map(|i| view(&ix, i))
+        .collect();
     let inbox = ix.inbox()?.len();
     let mut next = vec!["hall new \"<request>\"".to_string(), "hall inbox".into()];
     if bare {
@@ -142,6 +164,15 @@ pub fn status(cwd: &Path, id: Option<&str>, all: bool, bare: bool) -> Result<Res
         },
         next,
     ))
+}
+
+/// The item, with what it still waits for when it is in the backlog.
+fn view(ix: &Index, item: &crate::item::Item) -> ItemView {
+    let mut v = ItemView::from(item);
+    if item.state == State::Backlog {
+        v.waits_for = crate::backlog::waits_for(ix, item);
+    }
+    v
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -541,6 +572,11 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
         "question" => {
             let qid = entry.qid.clone().unwrap_or_default();
             let q = ix.question(&qid)?;
+            let plan = crate::plans::asker(&repo.hall, &qid);
+            let then = match plan {
+                Some(_) => "its story is planned again once the plan's questions are answered",
+                None => "the asking agent resumes with it",
+            };
             let mut ev = vec![format!("question: {}", entry.text)];
             let mut acts = Vec::new();
             for (i, o) in entry.options.iter().enumerate() {
@@ -548,27 +584,33 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                 ev.push(format!("[{letter}] {o}"));
                 acts.push(act(
                     &format!("hall answer {qid} {letter}"),
-                    &format!("answer \"{o}\"; the asking agent resumes with it"),
+                    &format!("answer \"{o}\"; {then}"),
                 ));
             }
             if acts.is_empty() {
                 acts.push(act(
                     &format!("hall answer {qid} \"<answer>\""),
-                    "answer in your words; the asking agent resumes with it",
+                    &format!("answer in your words; {then}"),
                 ));
             }
             if let Some(d) = &entry.default {
-                let when = q
-                    .and_then(|q| q.deadline)
-                    .map(|t| format!(" at {}", t.strftime("%H:%M UTC")))
-                    .unwrap_or_default();
-                ev.push(format!("default: {d}, used if nobody answers{when}"));
+                // Only a question with a deadline ever takes its default.
+                ev.push(match q.as_ref().and_then(|q| q.deadline) {
+                    Some(t) => format!(
+                        "default: {d}, used if nobody answers at {}",
+                        t.strftime("%H:%M UTC")
+                    ),
+                    None => format!("default: {d}, recommended; nothing is used until you answer"),
+                });
             }
-            (
-                    "An agent asked you this and waits for the answer; its session resumes once you answer.".into(),
-                    ev,
-                    acts,
-                )
+            let why = match plan {
+                Some((id, title)) => format!(
+                    "The Product Manager asked before writing criteria: {id}'s story \"{title}\" \
+                     waits for your answer, and so does what comes after it."
+                ),
+                None => "An agent asked you this and waits for the answer; its session resumes once you answer.".into(),
+            };
+            (why, ev, acts)
         }
         "session_waiting" => (
             "A Claude Code session waits for you: a permission prompt, or a reply.".into(),
@@ -627,6 +669,17 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                 ));
                 acts
             },
+        ),
+        "replan_failed" => (
+            "Your questions are answered, but planning the held stories again failed twice, so \
+             the daemon stopped trying. The answers are kept."
+                .into(),
+            vec![entry.text.clone()],
+            entry
+                .answer_with
+                .iter()
+                .map(|c| act(c, "plan the held stories again now"))
+                .collect(),
         ),
         "reverted" => {
             let mut ev = Vec::new();
@@ -745,6 +798,10 @@ pub struct UsageOut {
     pub since: Option<Timestamp>,
     pub rows: Vec<UsageRow>,
     pub total: UsageRow,
+    /// With `--item`: its share of what planning cost, which is in no row
+    /// and not in `total`. The planners' own rows have no item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning_usd: Option<f64>,
     /// Costs are API list-price equivalents, not a bill.
     pub cost_basis: String,
 }
@@ -765,6 +822,12 @@ impl Render for UsageOut {
                 r.records,
                 fmt_tokens(r.tokens),
                 crate::usage::fmt_usd(r.cost_usd).trim_start_matches('$')
+            ));
+        }
+        if let Some(usd) = self.planning_usd {
+            s.push_str(&format!(
+                "\nPlanning it cost {} more, booked to the Front Desk.\n",
+                crate::usage::fmt_usd(usd)
             ));
         }
         s.push_str("\nCosts are API list-price equivalents, not a bill.\n");
@@ -788,6 +851,21 @@ pub fn usage(cwd: &Path, a: UsageArgs) -> Result<Response> {
         None => None,
     };
     let item = a.item.as_deref().map(str::parse).transpose()?;
+    let planning_usd = match (item, since) {
+        (Some(id), None) => repo.hall.load_item(id).ok().and_then(|i| i.planning_usd),
+        // Only what was booked in the window, like the rows.
+        (Some(id), Some(since)) => repo
+            .hall
+            .read_item(id)?
+            .iter()
+            .filter(|e| e.t >= since)
+            .filter_map(|e| match e.body {
+                crate::event::Body::PlanningCost { cost_usd, .. } => Some(cost_usd),
+                _ => None,
+            })
+            .reduce(|a, b| a + b),
+        (None, _) => None,
+    };
     let ix = repo.index()?;
     let rows = ix.usage(a.by, since, item)?;
     let mut total = UsageRow {
@@ -809,6 +887,7 @@ pub fn usage(cwd: &Path, a: UsageArgs) -> Result<Response> {
         since,
         rows,
         total,
+        planning_usd,
         cost_basis: "list".into(),
     };
     Ok(Response::new(

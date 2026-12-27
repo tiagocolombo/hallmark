@@ -969,6 +969,7 @@ mod tests {
                 request: "Cap retries at 6".into(),
                 criteria: vec!["stops after 6 attempts".into()],
                 reason: None,
+                plan: None,
             },
         )];
         let r = request(&events).unwrap();

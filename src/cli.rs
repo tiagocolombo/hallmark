@@ -43,6 +43,11 @@ pub enum Cmd {
     Doctor,
     /// Create an item and its worktree.
     New(NewArgs),
+    /// Plan a list of requests together, or show a plan. Creates no items
+    /// (spends usage).
+    Plan(PlanArgs),
+    /// Start a backlog item: make its branch and worktree.
+    Start(StartArgs),
     /// Turn the current branch, or an open PR, into an item; reopens a shipped one.
     Adopt(AdoptArgs),
     /// Items by state, or one item in detail.
@@ -96,6 +101,9 @@ pub enum Cmd {
     Update(UpdateArgs),
     /// Run the review loop in the background for every registered repo.
     Daemon(DaemonArgs),
+    /// Projects: make one from nothing, add a repository you have, or list,
+    /// remove and rename them (ADR 0080).
+    Project(ProjectArgs),
     /// Claim the next piece of work for a role, with a lease (agents).
     Next(NextArgs),
     /// Open findings and failing checks for an item (fixer).
@@ -112,7 +120,8 @@ pub enum Cmd {
     /// each finding, the reviewer's noise, disputes.
     Stats(StatsArgs),
     /// Replay today's reviewer on the items whose merged PR was reverted,
-    /// scored against what the revert touched, then and now (spends usage).
+    /// scored against what the revert touched, then and now; or, with
+    /// `--role pm`, the planners on labelled requests (spends usage).
     Eval(EvalArgs),
     /// The merge queue: every open shipped PR in the order the merger
     /// merges them, and why each one waits.
@@ -208,6 +217,22 @@ pub struct NewArgs {
     /// Override the branch name.
     #[arg(long)]
     pub branch: Option<String>,
+    /// Put the item in the backlog: planned, with no branch or worktree
+    /// until `hall start`.
+    #[arg(long, conflicts_with_all = ["parent", "follow_up", "open", "branch"])]
+    pub backlog: bool,
+    /// With --backlog: the items this one waits for (H-0001,H-0002).
+    #[arg(long, value_delimiter = ',', requires = "backlog")]
+    pub after: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct StartArgs {
+    /// The backlog item.
+    pub id: String,
+    /// Start it even when `[plan] wip` items are in progress.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -232,6 +257,9 @@ pub struct StatusArgs {
     /// Include closed and dropped items.
     #[arg(long)]
     pub all: bool,
+    /// List the open items, even inside an item's worktree.
+    #[arg(long, conflicts_with_all = ["id", "all"])]
+    pub open: bool,
 }
 
 #[derive(Debug, Args)]
@@ -583,9 +611,9 @@ pub enum DaemonAction {
         /// One pass over the repos, then exit.
         #[arg(long)]
         once: bool,
-        /// Only these workers (comma-separated): watchman, resume, assayer,
-        /// fixer, shipper, delivery, delivery-watch, ci, sweeper, librarian,
-        /// notify.
+        /// Only these workers (comma-separated): watchman, resume, planner,
+        /// assayer, fixer, shipper, delivery, delivery-watch, merger, ci,
+        /// sweeper, reverts, librarian, notify.
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         /// Only this repository (default: every registered repo; with
@@ -617,8 +645,12 @@ impl WorkRole {
 
 #[derive(Debug, Args)]
 pub struct NextArgs {
-    #[arg(long, value_enum)]
-    pub role: WorkRole,
+    #[arg(long, value_enum, required_unless_present = "start")]
+    pub role: Option<WorkRole>,
+    /// Start the next backlog item: the first that waits for nothing, by
+    /// priority, then age.
+    #[arg(long, conflicts_with_all = ["role", "item", "holder", "release"])]
+    pub start: bool,
     /// Claim this item rather than the next one.
     #[arg(long)]
     pub item: Option<String>,
@@ -704,19 +736,95 @@ pub struct StatsArgs {
     pub all: bool,
 }
 
+/// `hall plan prioritize`.
+#[derive(Debug, Subcommand)]
+pub enum PlanAction {
+    /// Make the plan's items, all in the backlog. Uses no model, and can be
+    /// run again after it was interrupted.
+    Apply {
+        /// The plan (P-3).
+        id: String,
+    },
+    /// Plan the stories you answered questions about again, now (spends
+    /// usage). The daemon does it by itself once every question has an answer.
+    Again {
+        /// The plan (P-3).
+        id: String,
+    },
+    /// Set an open item's priority; a plan never changes yours.
+    Prioritize {
+        id: String,
+        #[arg(value_enum)]
+        priority: Priority,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Priority {
+    Now,
+    Next,
+    Later,
+}
+
+impl Priority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Now => "now",
+            Priority::Next => "next",
+            Priority::Later => "later",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct PlanArgs {
+    #[command(subcommand)]
+    pub action: Option<PlanAction>,
+    /// The requests, one per argument; or one plan's ID (P-3) to show it.
+    #[arg(conflicts_with_all = ["file", "open"])]
+    pub requests: Vec<String>,
+    /// Read the requests from this file, one per paragraph (`-` for stdin).
+    #[arg(long, conflicts_with = "open")]
+    pub file: Option<std::path::PathBuf>,
+    /// List the plans that aren't applied.
+    #[arg(long)]
+    pub open: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct EvalArgs {
     /// The items to replay (default: every reverted item, newest first).
+    /// With `--role pm`, the names of the cases to run (default: all).
     pub ids: Vec<String>,
+    /// Whose work to score: the reviewer on reverted changes, or the
+    /// planners (the Product Manager and the Lead) on labelled requests.
+    #[arg(long, value_enum, default_value_t)]
+    pub role: EvalRole,
     /// Only items reverted within this long, such as 90d.
     #[arg(long)]
     pub since: Option<String>,
-    /// How many cases at most (default 10).
+    /// How many cases at most (default 10; every case with `--role pm`).
     #[arg(long)]
     pub limit: Option<usize>,
+    /// With `--role pm`: plan each case as `hall plan` does, where the
+    /// planners may ask or slice, and score the method they used too.
+    #[arg(long)]
+    pub list: bool,
+    /// With `--role pm`: how many cases run at once (default 4).
+    #[arg(long)]
+    pub jobs: Option<usize>,
     /// List the cases and the scores of the time without running a model.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// Whose work `hall eval` scores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum EvalRole {
+    #[default]
+    Reviewer,
+    Pm,
 }
 
 #[derive(Debug, Args)]
@@ -854,6 +962,59 @@ pub enum NotifyAction {
         #[arg(long)]
         channel: Option<String>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    pub action: ProjectAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectAction {
+    /// Make a project from nothing: a folder under the projects root
+    /// (`projects.root`, default ~/hallmark), git, `hall init` and a first
+    /// commit, with your brief kept verbatim.
+    New {
+        /// One folder name, such as recipe-box.
+        name: String,
+        /// Make it here instead of `<projects root>/<name>`. It must be empty
+        /// or not exist.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// What you want to build, in your words.
+        #[arg(long)]
+        brief: Option<String>,
+        /// The brief, from a file.
+        #[arg(long)]
+        brief_file: Option<PathBuf>,
+        /// Who starts items, says "ready" and merges. Default: autopilot.
+        #[arg(long, value_enum)]
+        autopilot: Option<crate::commands::init::Autopilot>,
+        /// Where the project memory is kept. Default: local.
+        #[arg(long, value_enum)]
+        memory: Option<crate::commands::init::MemoryPlace>,
+    },
+    /// Register a repository you already have, running `hall init` there
+    /// when it isn't set up.
+    Add {
+        path: PathBuf,
+        /// The name to register it under. Default: its folder's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Default: assisted.
+        #[arg(long, value_enum)]
+        autopilot: Option<crate::commands::init::Autopilot>,
+        /// Default: local.
+        #[arg(long, value_enum)]
+        memory: Option<crate::commands::init::MemoryPlace>,
+    },
+    /// Every registered project, and whether its folder is still there.
+    List,
+    /// Unregister a project. Its files are never deleted.
+    Remove { name: String },
+    /// Change a project's registered name.
+    Rename { name: String, new: String },
 }
 
 #[derive(Debug, Args)]
@@ -1034,6 +1195,7 @@ pub fn run_in_app(args: &[String], cwd: &std::path::Path) -> Result<Response> {
             | Cmd::Threads(_)
             | Cmd::Queue
             | Cmd::Export(_)
+            | Cmd::Start(_)
             | Cmd::Usage(_),
         ) => true,
         Some(Cmd::New(a)) => a.follow_up.is_some() && !a.open,
@@ -1105,8 +1267,10 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Notify(_)
             | Cmd::Library(_)
             | Cmd::Extensions(_)
+            | Cmd::Start(_)
             | Cmd::Hud(_),
         ) => true,
+        Some(Cmd::Plan(a)) => matches!(a.action, Some(PlanAction::Prioritize { .. })),
         Some(Cmd::Gazette(a)) => !a.open,
         Some(Cmd::New(a)) => !a.open,
         Some(Cmd::Adopt(a)) => a.pr.is_some(),
@@ -1129,12 +1293,14 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
     use commands::*;
     match cmd {
         None if mode == Mode::Text => crate::tui::run(cwd),
-        None => status::status(cwd, None, false, true),
+        None => status::status(cwd, None, false, false, true),
         Some(Cmd::Init(a)) => init::init(cwd, a, mode),
         Some(Cmd::Doctor) => doctor::doctor(cwd),
         Some(Cmd::New(a)) => new::new(cwd, a, mode),
+        Some(Cmd::Plan(a)) => plan::plan(cwd, a),
+        Some(Cmd::Start(a)) => start::start(cwd, a),
         Some(Cmd::Adopt(a)) => new::adopt(cwd, a),
-        Some(Cmd::Status(a)) => status::status(cwd, a.id.as_deref(), a.all, false),
+        Some(Cmd::Status(a)) => status::status(cwd, a.id.as_deref(), a.all, a.open, false),
         Some(Cmd::Log(a)) => status::log(cwd, a),
         Some(Cmd::Inbox(a)) => status::inbox(cwd, a),
         Some(Cmd::Watch(a)) => watch::watch(cwd, a, mode),
@@ -1156,6 +1322,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Config(a)) => config::config(cwd, a),
         Some(Cmd::Update(a)) => update::update(cwd, a),
         Some(Cmd::Daemon(a)) => daemon::daemon(cwd, a),
+        Some(Cmd::Project(a)) => project::project(cwd, a),
         Some(Cmd::Next(a)) => next::next(cwd, a),
         Some(Cmd::Findings(a)) => review::findings(cwd, a),
         Some(Cmd::Fixed(a)) => fix::fixed(cwd, a),
@@ -1199,6 +1366,20 @@ mod web_tests {
         assert!(ok(&["update", "--check"]));
         assert!(ok(&["adopt", "--pr", "7"]));
         assert!(ok(&["new", "x"]));
+    }
+
+    #[test]
+    fn the_web_starts_and_orders_the_backlog_but_plans_nothing() {
+        assert!(ok(&["start", "H-0001"]));
+        assert!(ok(&["plan", "prioritize", "H-0001", "now"]));
+        assert!(!ok(&["plan", "x"]));
+        assert!(!ok(&["plan", "apply", "P-1"]));
+        assert!(!ok(&["plan", "--open"]));
+        let dir = std::env::temp_dir();
+        let args = ["start".to_string(), "H-0001".to_string()];
+        if let Err(e) = super::run_in_app(&args, &dir) {
+            assert_ne!(e.code, crate::error::ErrorCode::Usage, "{}", e.message);
+        }
     }
 
     #[test]

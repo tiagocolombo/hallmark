@@ -23,8 +23,16 @@ pub enum ErrorCode {
     QuestionNotFound,
     /// No thread with that ID (`hall threads`).
     ThreadNotFound,
+    /// No registered project by that name (`hall project`).
+    ProjectNotFound,
+    /// No plan with that ID (`hall plan`).
+    PlanNotFound,
     /// The action is not allowed in the item's current state.
     WrongState,
+    /// The backlog item waits for one that isn't finished (`hall start`).
+    Waiting,
+    /// `[plan] wip` items are already in progress (`hall start`).
+    WipFull,
     /// The item is in the review loop at a different commit.
     ItemInReview,
     /// The worktree has uncommitted changes.
@@ -56,7 +64,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 22] = [
+    pub const ALL: [ErrorCode; 26] = [
         ErrorCode::Usage,
         ErrorCode::NotARepo,
         ErrorCode::NotInitialized,
@@ -64,7 +72,11 @@ impl ErrorCode {
         ErrorCode::NoItem,
         ErrorCode::QuestionNotFound,
         ErrorCode::ThreadNotFound,
+        ErrorCode::ProjectNotFound,
+        ErrorCode::PlanNotFound,
         ErrorCode::WrongState,
+        ErrorCode::Waiting,
+        ErrorCode::WipFull,
         ErrorCode::ItemInReview,
         ErrorCode::DirtyWorktree,
         ErrorCode::AlreadyAnswered,
@@ -94,8 +106,12 @@ impl ErrorCode {
             | ErrorCode::ItemNotFound
             | ErrorCode::NoItem
             | ErrorCode::QuestionNotFound
-            | ErrorCode::ThreadNotFound => 3,
+            | ErrorCode::ThreadNotFound
+            | ErrorCode::ProjectNotFound
+            | ErrorCode::PlanNotFound => 3,
             ErrorCode::WrongState
+            | ErrorCode::Waiting
+            | ErrorCode::WipFull
             | ErrorCode::ItemInReview
             | ErrorCode::DirtyWorktree
             | ErrorCode::AlreadyAnswered
@@ -121,7 +137,7 @@ pub const EXIT_CODES: [(i32, &str); 8] = [
     (0, "ok"),
     (1, "internal error or a failed external command"),
     (2, "bad arguments"),
-    (3, "not found (repo, item, question)"),
+    (3, "not found (repo, project, item, plan, question)"),
     (4, "not allowed in the item's current state"),
     (5, "denied by the gate"),
     (6, "checks failed"),

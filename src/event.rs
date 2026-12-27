@@ -104,6 +104,14 @@ impl Usage {
     }
 }
 
+/// Who set an item's priority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrioritizedBy {
+    You,
+    Plan,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Body {
@@ -145,6 +153,26 @@ pub enum Body {
         /// request (ADR 0068): what done means.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         criteria: Vec<String>,
+        /// Made in the backlog: no branch or worktree until `started`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backlog: Option<crate::item::Backlogged>,
+    },
+    /// A backlog item was started: its branch and worktree were made.
+    Started {
+        branch: String,
+        worktree: String,
+        base: String,
+        /// The item whose open PR the branch stacks on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stacked_on: Option<ItemId>,
+        /// Where the branch starts, and why.
+        reason: String,
+    },
+    /// The item's priority changed: now, next or later. Yours is never
+    /// changed by a plan.
+    Prioritized {
+        priority: String,
+        by: PrioritizedBy,
     },
     /// The Lead folded another request into this item's scope (ADR 0068).
     /// State doesn't change; everything that reads the item's request reads
@@ -156,6 +184,9 @@ pub enum Body {
         /// The Lead's reason for folding it in.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The plan's decision it came from (`hall plan apply`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::item::PlanStep>,
     },
     /// A shipped item came back to development through its open PR
     /// (`hall adopt`), to rebase it, resolve conflicts or change it. When it
@@ -438,6 +469,15 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<ItemId>,
     },
+    /// What planning this item, or scope added to it, cost at list prices:
+    /// its share of the Product Manager's and the Lead's runs. Those runs'
+    /// own `usage` is in the repo's journal, so no total counts this.
+    PlanningCost {
+        cost_usd: f64,
+        /// The plan's decision it is the share of (`hall plan apply`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::item::PlanStep>,
+    },
     /// This child item was merged into its parent's branch (it closes).
     Merged {
         into: ItemId,
@@ -533,6 +573,14 @@ pub enum Body {
     WorktreeRemoved {
         path: String,
     },
+    /// With `sweep_branches`, the sweeper moved the branch of an item that
+    /// is over out of `refs/heads/` (ADR 0091): `to` holds `sha`, the commit
+    /// the branch was at.
+    BranchSwept {
+        branch: String,
+        to: String,
+        sha: String,
+    },
     /// You dismissed inbox entries (`hall inbox --dismiss`, `--clear`):
     /// each stays hidden until it changes. Kept in its own journal file.
     InboxDismissed {
@@ -600,6 +648,8 @@ impl Body {
     pub fn name(&self) -> &'static str {
         match self {
             Body::Created { .. } => "created",
+            Body::Started { .. } => "started",
+            Body::Prioritized { .. } => "prioritized",
             Body::Prompt { .. } => "prompt",
             Body::Turn { .. } => "turn",
             Body::Commit { .. } => "commit",
@@ -635,6 +685,7 @@ impl Body {
             Body::Notified { .. } => "notified",
             Body::Distilled { .. } => "distilled",
             Body::Planned { .. } => "planned",
+            Body::PlanningCost { .. } => "planning_cost",
             Body::ScopeAdded { .. } => "scope_added",
             Body::Merged { .. } => "merged",
             Body::Reopened { .. } => "reopened",
@@ -650,6 +701,7 @@ impl Body {
             Body::Delivered { .. } => "delivered",
             Body::Reverted { .. } => "reverted",
             Body::WorktreeRemoved { .. } => "worktree_removed",
+            Body::BranchSwept { .. } => "branch_swept",
             Body::Attached { .. } => "attached",
             Body::FeedbackRequested { .. } => "feedback_requested",
         }
@@ -658,6 +710,7 @@ impl Body {
     /// The state-machine action this event records, if any.
     pub fn action(&self) -> Option<Action> {
         Some(match self {
+            Body::Started { .. } => Action::Start,
             Body::ProposedReady { .. } => Action::ProposeReady,
             Body::Ready { .. } => Action::Ready,
             Body::PulledBack { .. } => Action::PullBack,
@@ -705,14 +758,24 @@ impl Body {
                 title,
                 adopted,
                 issue,
+                backlog,
                 ..
             } => {
-                let how = if *adopted { "adopted" } else { "created" };
+                let how = match backlog {
+                    Some(_) => "added to the backlog",
+                    None if *adopted => "adopted",
+                    None => "created",
+                };
                 match issue {
                     Some(i) => format!("{how} from #{} · \"{}\"", i.number, c(title, 60)),
                     None => format!("{how} · \"{}\"", c(title, 60)),
                 }
             }
+            Body::Started { reason, .. } => format!("started · {}", c(reason, 80)),
+            Body::Prioritized { priority, by } => match by {
+                PrioritizedBy::You => format!("priority {priority} · set by you"),
+                PrioritizedBy::Plan => format!("priority {priority} · set by a plan"),
+            },
             Body::Prompt { text } => format!("prompt · \"{}\"", c(text, 70)),
             Body::Turn { summary } => format!("turn · {}", c(summary, 70)),
             Body::Commit {
@@ -907,6 +970,9 @@ impl Body {
                     "planned as one item".into()
                 }
             }
+            Body::PlanningCost { cost_usd, .. } => {
+                format!("planning cost {}", crate::usage::fmt_usd(*cost_usd))
+            }
             Body::ScopeAdded { request, .. } => format!("scope added · \"{}\"", c(request, 70)),
             Body::Merged { into, sha } => format!("merged into {into} at {}", short(sha)),
             Body::Reopened { pr_url, base, .. } => {
@@ -980,6 +1046,7 @@ impl Body {
                 c(subject, 50)
             ),
             Body::WorktreeRemoved { path } => format!("worktree removed · {path}"),
+            Body::BranchSwept { branch, to, .. } => format!("branch swept · {branch} → {to}"),
             Body::Attached { path, caption } => match caption {
                 Some(c) => format!("attached {path}: {c}"),
                 None => format!("attached {path}"),
@@ -1109,6 +1176,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         pr_url,
         pr_head,
         own_worktree,
+        backlog,
         ..
     } = &first.body
     else {
@@ -1119,7 +1187,10 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
     let mut item = Item {
         id,
         title: title.clone(),
-        state: State::Development,
+        state: match backlog {
+            Some(_) => State::Backlog,
+            None => State::Development,
+        },
         branch: branch.clone(),
         worktree: worktree.clone(),
         base: base.clone(),
@@ -1159,7 +1230,16 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         needs_person: None,
         own_worktree: own_worktree.unwrap_or(!*adopted),
         swept: false,
+        branch_ref: None,
         has_criteria: criteria_of(events).iter().any(|c| !c.trim().is_empty()),
+        priority: backlog.as_ref().and_then(|b| b.priority.clone()),
+        priority_by_you: false,
+        estimate_lines: backlog.as_ref().and_then(|b| b.estimate_lines),
+        planning_usd: None,
+        after: backlog
+            .as_ref()
+            .map(|b| b.after.clone())
+            .unwrap_or_default(),
     };
     let mut ledger = Ledger::default();
     for e in it {
@@ -1186,11 +1266,33 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         // The watchman's flag lasts until something else happens.
         match &e.body {
             Body::Stuck { since, .. } => item.stuck_since = Some(*since),
-            Body::Notified { .. } | Body::Usage(_) => {}
+            Body::Notified { .. } | Body::Usage(_) | Body::PlanningCost { .. } => {}
             _ => item.stuck_since = None,
         }
         ledger.apply(&e.body);
         match &e.body {
+            Body::Started {
+                branch,
+                worktree,
+                base,
+                ..
+            } => {
+                item.branch = branch.clone();
+                item.worktree = worktree.clone();
+                item.base = base.clone();
+            }
+            // Your call stands, whatever a later plan says.
+            Body::Prioritized {
+                by: PrioritizedBy::Plan,
+                ..
+            } if item.priority_by_you => {}
+            Body::Prioritized { priority, by } => {
+                item.priority = Some(priority.clone());
+                item.priority_by_you = *by == PrioritizedBy::You;
+            }
+            Body::PlanningCost { cost_usd, .. } => {
+                *item.planning_usd.get_or_insert(0.0) += cost_usd;
+            }
             Body::ProposedReady { summary, .. } => item.summary = Some(summary.clone()),
             Body::Ready { sha, round, .. } => {
                 item.frozen_sha = Some(sha.clone());
@@ -1295,6 +1397,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 // again, with its worktree, until it ends again.
                 item.own_worktree &= item.worktree == *worktree;
                 item.swept = false;
+                item.branch_ref = None;
                 item.delivered = None;
                 item.delivered_at = None;
                 item.merged = None;
@@ -1344,6 +1447,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 })
             }
             Body::WorktreeRemoved { .. } => item.swept = true,
+            Body::BranchSwept { to, .. } => item.branch_ref = Some(to.clone()),
             Body::FeedbackRequested { comments, .. } => {
                 item.feedback = Some(crate::item::FeedbackRequest {
                     comments: comments.clone(),
@@ -1388,6 +1492,7 @@ mod tests {
             pr_head: None,
             own_worktree: Some(true),
             criteria: vec![],
+            backlog: None,
         })
     }
 
@@ -1396,6 +1501,7 @@ mod tests {
             request: request.into(),
             criteria: criteria.iter().map(|s| s.to_string()).collect(),
             reason: Some("same module".into()),
+            plan: None,
         })
     }
 
@@ -1847,6 +1953,44 @@ mod tests {
     }
 
     #[test]
+    fn a_swept_branch_is_recorded_and_a_reopening_clears_it() {
+        let url = "https://github.com/acme/app/pull/7";
+        let mut events = vec![created()];
+        events.extend(through_review("aaa", 1, Some(url)));
+        events.push(ev(Body::Delivered {
+            pr_url: url.into(),
+            outcome: "closed".into(),
+        }));
+        let item = fold(ItemId(1), &events).unwrap();
+        assert_eq!(item.branch_ref, None);
+        assert_eq!(item.tip(), item.branch);
+
+        events.push(ev(Body::BranchSwept {
+            branch: item.branch.clone(),
+            to: "refs/hallmark/items/H-0001".into(),
+            sha: "aaa".into(),
+        }));
+        let swept = fold(ItemId(1), &events).unwrap();
+        assert_eq!(
+            swept.branch_ref.as_deref(),
+            Some("refs/hallmark/items/H-0001")
+        );
+        assert_eq!(swept.tip(), "refs/hallmark/items/H-0001");
+        // The branch's name stays: it is what a reopening brings back.
+        assert_eq!(swept.branch, item.branch);
+
+        events.push(ev(Body::Reopened {
+            pr_url: url.into(),
+            pr_head: "aaa".into(),
+            base: "main".into(),
+            worktree: "/tmp/repo-H-0001".into(),
+        }));
+        let item = fold(ItemId(1), &events).unwrap();
+        assert_eq!(item.branch_ref, None);
+        assert_eq!(item.tip(), item.branch);
+    }
+
+    #[test]
     fn holds_and_stuck_flags_clear() {
         let mut events = vec![
             created(),
@@ -1884,6 +2028,29 @@ mod tests {
         assert!(fold(ItemId(1), &events).unwrap().stuck_since.is_some());
         events.push(ev(Body::Prompt { text: "hi".into() }));
         assert!(fold(ItemId(1), &events).unwrap().stuck_since.is_none());
+    }
+
+    #[test]
+    fn a_plan_never_changes_your_priority() {
+        let mut events = vec![created()];
+        if let Body::Created { backlog, .. } = &mut events[0].body {
+            *backlog = Some(crate::item::Backlogged {
+                priority: Some("next".into()),
+                ..Default::default()
+            });
+        }
+        let mut set = |priority: &str, by| {
+            events.push(ev(Body::Prioritized {
+                priority: priority.into(),
+                by,
+            }));
+            let i = fold(ItemId(1), &events).unwrap();
+            (i.priority.unwrap(), i.priority_by_you)
+        };
+        assert_eq!(set("later", PrioritizedBy::Plan), ("later".into(), false));
+        assert_eq!(set("now", PrioritizedBy::You), ("now".into(), true));
+        assert_eq!(set("later", PrioritizedBy::Plan), ("now".into(), true));
+        assert_eq!(set("next", PrioritizedBy::You), ("next".into(), true));
     }
 
     #[test]

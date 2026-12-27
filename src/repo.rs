@@ -33,7 +33,11 @@ impl Repo {
                 ErrorCode::NotARepo,
                 format!("{} is not inside a git repository", paths::display(&cwd)),
             )
-            .next(["git init", "cd <your repository>"])
+            .next([
+                "hall project new <name>",
+                "hall project add <path>",
+                "cd <your repository>",
+            ])
         })?;
         let common_dir = git::common_dir(&cwd)?;
         let main_root = git::worktrees(&cwd)?
@@ -72,7 +76,11 @@ impl Repo {
                 ErrorCode::NotInitialized,
                 format!("{} doesn't use Hallmark yet", self.name),
             )
-            .next(["hall init"]))
+            .next([
+                "hall init",
+                "hall project add <path>",
+                "hall project new <name>",
+            ]))
         }
     }
 
@@ -87,7 +95,9 @@ impl Repo {
         let dir = paths::normalize(dir);
         items
             .iter()
-            .filter(|i| !i.state.is_terminal())
+            // A backlog item has no worktree, and an empty path holds every
+            // directory.
+            .filter(|i| !i.state.is_terminal() && !i.worktree.is_empty())
             .filter(|i| paths::is_within(&dir, &paths::normalize(Path::new(&i.worktree))))
             .max_by_key(|i| i.worktree.len())
             .cloned()

@@ -236,6 +236,7 @@ fn building() -> Env {
             pr_head: None,
             own_worktree: Some(true),
             criteria: vec![],
+            backlog: None,
         },
     );
     add(
@@ -485,6 +486,33 @@ fn select(app: &mut App, id: u32) {
         key(app, KeyCode::Up);
     }
     panic!("H-{id:04} is not on the board");
+}
+
+#[test]
+fn a_backlog_item_has_no_worktree_to_show_and_nothing_to_compare() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["new", "--title", "Later work", "--backlog"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // Another branch in the main checkout: its changes are not the item's.
+    git(&env.repo, &["switch", "-q", "-c", "other"]);
+    commit_file(&env.repo, "other.rs", "fn other() {}\n");
+    let mut app = load(&env, &env.repo);
+    assert_eq!(app.repo().unwrap().data.open_count(), 0);
+    select(&mut app, 1);
+    key(&mut app, KeyCode::Enter);
+    let s = render(&app, 140, 40);
+    assert!(s.contains("no branch or worktree yet"), "{s}");
+    assert!(!s.contains("(gone)"), "{s}");
+    key(&mut app, KeyCode::Char('d'));
+    let s = render(&app, 140, 40);
+    assert!(
+        s.contains("H-0001 hasn't started: nothing to compare."),
+        "{s}"
+    );
+    assert!(!s.contains("fn other"), "{s}");
+    key(&mut app, KeyCode::Char('w'));
+    let s = render(&app, 140, 40);
+    assert!(s.contains("H-0001 has no worktree yet"), "{s}");
 }
 
 #[test]
@@ -963,6 +991,62 @@ fn open_and_diff() {
         e => panic!("{e:?}"),
     }
     assert_eq!(key(&mut app, KeyCode::Char('q')), Effect::Quit);
+}
+
+#[test]
+fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("Abandoned");
+    commit_file(&wt, "webhooks.rs", "fn retry() { dedupe() }\n");
+    assert_eq!(
+        env.hall(&env.repo, &["drop", &id, "--reason", "not needed"])
+            .code,
+        0
+    );
+    // `sweep_branches` moves its branch (ADR 0091); it has no frozen commit.
+    let r = env.hall(&env.repo, &["config", "set", "sweep_branches", "true"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let r = env.hall(&env.repo, &["daemon", "run", "--once", "--only", "sweeper"]);
+    assert_eq!(r.json["steps"][0]["progress"], "worked", "{}", r.stdout);
+
+    let mut app = load(&env, &env.repo);
+    select(&mut app, 1);
+    key(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.view, View::Diff);
+    let d = app.diff.as_ref().unwrap();
+    // The title is clipped; the lines show the diff was read.
+    assert!(
+        d.title.starts_with(&format!("{id} · diff main...refs/")),
+        "{}",
+        d.title
+    );
+    assert!(d.lines.iter().any(|l| l == "+fn retry() { dedupe() }"));
+}
+
+#[test]
+fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
+    let env = Env::initialized();
+    let behind = git(&env.repo, &["rev-parse", "HEAD"]);
+    let origin = p(&env.root.join("origin.git"));
+    git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    git(&env.repo, &["remote", "add", "origin", &origin]);
+    commit_file(&env.repo, "theirs.txt", "someone else's work\n");
+    git(&env.repo, &["push", "-q", "origin", "main"]);
+    git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhooks.rs", "fn retry() { dedupe() }\n");
+
+    let mut app = load(&env, &env.repo);
+    select(&mut app, 1);
+    key(&mut app, KeyCode::Char('d'));
+    let d = app.diff.as_ref().unwrap();
+    assert!(
+        d.title.starts_with(&format!("{id} · diff origin/main...")),
+        "{}",
+        d.title
+    );
+    assert!(d.lines.iter().any(|l| l == "+fn retry() { dedupe() }"));
+    assert!(!d.lines.iter().any(|l| l.contains("theirs.txt")));
 }
 
 #[test]

@@ -7,6 +7,11 @@ use crate::error::{ErrorCode, HallError, Result};
 
 pub const NOTES_REF: &str = "refs/notes/hallmark";
 
+/// Where the sweeper moves the branches of items that are over (ADR 0091):
+/// `refs/hallmark/items/H-0042`. Outside `refs/heads/`, so `git branch` and
+/// `git push --all` don't see them, and the commits stay.
+pub const ITEMS_REF: &str = "refs/hallmark/items/";
+
 fn command(dir: &Path) -> Command {
     let mut c = crate::process::command("git");
     c.arg("-C").arg(dir);
@@ -91,6 +96,38 @@ pub fn branch_exists(dir: &Path, branch: &str) -> bool {
     )
 }
 
+/// Every ref under the `prefixes` (each ending in `/`), with the commit it
+/// names: `refs/heads/main` -> its commit.
+pub fn refs(dir: &Path, prefixes: &[&str]) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+    args.extend_from_slice(prefixes);
+    let s = run(dir, &args)?;
+    Ok(s.lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(sha, name)| (name.to_string(), sha.to_string()))
+        .collect())
+}
+
+/// Moves `branch` to the ref `to`: `to` is set to `tip`, then the branch is
+/// deleted only while it is still at `tip` (a compare-and-swap, so a commit
+/// made since is never lost), then its `branch.<name>` config goes. Unlike
+/// `git branch -d` it works for a squash-merged branch; unlike `git branch
+/// -D` the delete is tied to the commit `to` saved. It doesn't refuse a
+/// branch a worktree has checked out: the caller checks.
+pub fn move_branch(dir: &Path, branch: &str, to: &str, tip: &str) -> Result<()> {
+    run(dir, &["update-ref", to, tip])?;
+    run(
+        dir,
+        &["update-ref", "-d", &format!("refs/heads/{branch}"), tip],
+    )?;
+    // None is fine: not every branch has config.
+    let _ = run(
+        dir,
+        &["config", "--remove-section", &format!("branch.{branch}")],
+    );
+    Ok(())
+}
+
 pub fn is_ignored(dir: &Path, path: &Path) -> bool {
     ok(dir, &["check-ignore", "-q", &path.to_string_lossy()])
 }
@@ -157,6 +194,90 @@ pub fn merge_base(dir: &Path, a: &str, b: &str) -> Option<String> {
     run(dir, &["merge-base", a, b])
         .ok()
         .filter(|s| !s.is_empty())
+}
+
+/// The base to show the changes of an item's `tip` against, as
+/// `git diff <this>...<tip>`: `base`, or `origin/<base>` when `tip` left that
+/// one later. Items start from, and are rebased onto, `origin/<base>`:
+/// against a local `base` that is behind it, other people's merged work would
+/// show as the item's. Once `origin/<base>` contains `tip` (merged or
+/// fast-forwarded), it is the commit the item's `branch` landed on.
+pub fn diff_base(dir: &Path, base: &str, branch: &str, tip: &str) -> String {
+    let origin = format!("refs/remotes/origin/{base}");
+    let Some(theirs) = merge_base(dir, &origin, tip) else {
+        return base.to_string();
+    };
+    if rev(dir, tip).as_ref() == Some(&theirs)
+        && let Some(from) =
+            merged_onto(dir, &origin, &theirs).or_else(|| forked_at(dir, base, branch, &theirs))
+    {
+        return run(dir, &["rev-parse", "--short", &from]).unwrap_or(from);
+    }
+    match merge_base(dir, base, tip) {
+        Some(ours) if ours == theirs || !is_ancestor(dir, &ours, &theirs) => base.to_string(),
+        _ => format!("origin/{base}"),
+    }
+}
+
+/// The first parent of the merge commit on `onto`'s first-parent chain that
+/// brought `sha` in, if a merge did.
+fn merged_onto(dir: &Path, onto: &str, sha: &str) -> Option<String> {
+    let range = format!("{sha}..{onto}");
+    let merges = run(
+        dir,
+        &[
+            "rev-list",
+            "--first-parent",
+            "--merges",
+            "--reverse",
+            &range,
+        ],
+    )
+    .ok()?;
+    let merge = merges.lines().find(|m| is_ancestor(dir, sha, m))?;
+    rev(dir, &format!("{merge}^1")).filter(|first| !is_ancestor(dir, sha, first))
+}
+
+/// Where `branch` started the work that ends at `sha`, by its reflog: what it
+/// was last rebased onto, else where it was last reset to `base`, else where
+/// it was created. None for a branch with no commits of its own since then, or
+/// no reflog.
+fn forked_at(dir: &Path, base: &str, branch: &str, sha: &str) -> Option<String> {
+    let log = run(
+        dir,
+        &[
+            "reflog",
+            "show",
+            "--format=%H%x09%gs",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .ok()?;
+    // Newest first.
+    let mut entries: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once('\t')).collect();
+    // A reset to the base starts over: what came before it isn't counted.
+    let restarts = [
+        base.to_string(),
+        format!("origin/{base}"),
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/origin/{base}"),
+    ];
+    if let Some(at) = entries.iter().position(|(_, what)| {
+        what.strip_prefix("reset: moving to ")
+            .is_some_and(|to| restarts.iter().any(|r| r == to))
+    }) {
+        entries.truncate(at + 1);
+    }
+    if !entries.iter().any(|(_, what)| what.starts_with("commit")) {
+        return None;
+    }
+    let onto = entries
+        .iter()
+        // `git pull --rebase` logs its rebase as `pull --rebase (finish): …`.
+        .filter(|(_, what)| what.starts_with("rebase") || what.starts_with("pull"))
+        .find_map(|(_, what)| what.split_once(" onto ").map(|(_, o)| o.trim()));
+    let from = onto.or_else(|| entries.last().map(|(h, _)| *h))?;
+    (from != sha && is_ancestor(dir, from, sha)).then(|| from.to_string())
 }
 
 /// The stable patch ID of the diff `from..to`: equal for the same change
@@ -323,4 +444,61 @@ pub fn version() -> Option<String> {
             .trim_start_matches("git version ")
             .to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repo on `main` with one commit, and a branch `b` one commit ahead
+    /// with an upstream in its config: (dir, b's tip).
+    fn repo() -> (tempfile::TempDir, PathBuf, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let git = |args: &[&str]| run(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@hallmark.invalid"]);
+        git(&["config", "user.name", "Hallmark Test"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&["switch", "-q", "-c", "b"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "work"]);
+        git(&["switch", "-q", "main"]);
+        git(&["config", "branch.b.remote", "origin"]);
+        git(&["config", "branch.b.merge", "refs/heads/b"]);
+        let tip = git(&["rev-parse", "b"]);
+        (tmp, dir, tip)
+    }
+
+    #[test]
+    fn a_moved_branch_keeps_its_commit_under_the_new_ref() {
+        let (_tmp, dir, tip) = repo();
+        move_branch(&dir, "b", "refs/hallmark/items/H-0001", &tip).unwrap();
+        assert!(!branch_exists(&dir, "b"));
+        let refs = refs(&dir, &["refs/heads/", "refs/hallmark/items/"]).unwrap();
+        assert_eq!(
+            refs.get("refs/hallmark/items/H-0001"),
+            Some(&tip),
+            "{refs:?}"
+        );
+        assert!(!refs.contains_key("refs/heads/b"));
+        assert_eq!(refs.get("refs/heads/main"), rev(&dir, "main").as_ref());
+        // Its upstream config goes with it.
+        assert!(run(&dir, &["config", "--get", "branch.b.remote"]).is_err());
+    }
+
+    #[test]
+    fn a_branch_that_moved_since_its_tip_was_read_is_not_deleted() {
+        let (_tmp, dir, old) = repo();
+        run(&dir, &["switch", "-q", "b"]).unwrap();
+        run(&dir, &["commit", "-q", "--allow-empty", "-m", "more"]).unwrap();
+        run(&dir, &["switch", "-q", "main"]).unwrap();
+        let now = rev(&dir, "b").unwrap();
+
+        assert!(move_branch(&dir, "b", "refs/hallmark/items/H-0001", &old).is_err());
+        assert_eq!(rev(&dir, "b").as_deref(), Some(now.as_str()));
+        assert_eq!(
+            run(&dir, &["config", "--get", "branch.b.remote"]).unwrap(),
+            "origin"
+        );
+    }
 }

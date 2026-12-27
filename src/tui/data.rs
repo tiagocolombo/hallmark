@@ -132,9 +132,12 @@ impl RepoData {
         self.items.iter().find(|i| i.id == id)
     }
 
-    /// Items that are neither closed nor dropped.
+    /// Items under way: not closed or dropped, and not in the backlog.
     pub fn open_count(&self) -> usize {
-        self.items.iter().filter(|i| !i.state.is_terminal()).count()
+        self.items
+            .iter()
+            .filter(|i| !i.state.is_terminal() && i.state != crate::item::State::Backlog)
+            .count()
     }
 }
 

@@ -656,7 +656,9 @@ fn wait(child: &mut std::process::Child, limit: Duration) -> Option<i32> {
 
 /// `GET /api/diff?repo=…&id=…`: `git diff <base>...<commit>` for the item,
 /// as the terminal app's diff view shows it: its frozen commit, else its
-/// branch.
+/// branch, or the ref the sweeper moved it to (ADR 0091). The base is
+/// `origin/<base>` when the local one is behind it, and where the item landed
+/// once `origin/<base>` contains it (`git::diff_base`).
 fn api_diff(ctx: &Ctx, query: &str) -> Result<Value> {
     let param = |k: &str| {
         query
@@ -675,8 +677,15 @@ fn api_diff(ctx: &Ctx, query: &str) -> Result<Value> {
     let base = item["base"].as_str().unwrap_or("main");
     let rev = item["sha"]
         .as_str()
+        .or(item["branch_ref"].as_str())
         .or(item["branch"].as_str())
         .unwrap_or("HEAD");
+    // A backlog item has no branch; `<base>...` would compare with HEAD.
+    if rev.is_empty() {
+        return Ok(json!({ "id": id, "range": base, "lines": [], "more": 0 }));
+    }
+    let branch = item["branch"].as_str().unwrap_or_default();
+    let base = crate::git::diff_base(&dir, base, branch, rev);
     let range = format!("{base}...{rev}");
     let text = crate::git::run(&dir, &["diff", "--no-color", "--no-ext-diff", &range])?;
     let mut lines: Vec<&str> = text.lines().collect();

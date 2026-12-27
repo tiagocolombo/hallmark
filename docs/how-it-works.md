@@ -7,6 +7,28 @@ page, with the animated floor plan, the state map and a step-by-step replay, is
 [`design.html`](design.html). Open it from a clone (`open docs/design.html` on
 macOS, `xdg-open` on Linux, `start` on Windows).
 
+## Projects
+
+Hallmark works in **projects**: folders it builds in, each a git repository
+with Hallmark set up. They're listed in your project registry
+(`<user data dir>/hallmark/repos.json`), which the daemon, the terminal app
+and `hall web` read (ADR 0080).
+
+- `hall project new <name> --brief "<your idea>"` makes one from nothing,
+  under `~/hallmark` (`projects.root`). The brief is kept verbatim as the
+  first entry of the project's memory.
+- `hall project add <path>` registers a repository you have; `hall init` in
+  a repository registers it too.
+- Each project records where finished work goes (`target`: `local`, merged
+  on your machine, or `github`, a pull request), who starts and merges work
+  (`autopilot`: `manual`, `assisted` or `autopilot`), where its memory is
+  kept (`memory`), and whether it was `created` or `added`. Projects
+  registered before 0.4 read as added, `github`, `assisted` and `local`.
+- `hall project list`, `remove` (it never deletes files) and `rename` keep
+  the registry.
+- A `repos.json` that doesn't parse (a hand edit gone wrong) reads as empty,
+  and is kept as `repos.json.bak` when the registry is next written.
+
 ## The rooms
 
 | Room | What happens there | Who works there |
@@ -21,7 +43,7 @@ macOS, `xdg-open` on Linux, `start` on Windows).
 | Repair Shop | A fixer addresses failing checks and findings | the fixer |
 | Stamping Room | The approved commit gets its hallmark, a git note | the assayer |
 | Dispatch Dock | Rebases onto the latest base, then the ship command opens the PR with a What, Why, How, Testing, How to revert and Risk description (ADR 0057, 0063) (or `update` updates an adopted one), posts the review as a PR comment, and the item closes | the shipper |
-| Delivery Office | Watches each PR until it merges. A conflict or new review comments send it back to development, where a headless dev run rebases it or addresses them and sends it to review; a rebase that leaves the approved change as it was keeps its approval, with no review. With the merger on, it merges each ready PR itself, one at a time, in dependency order, and brings each PR up to date only at its turn. Once the PR merges or closes, the item's worktree is removed; its branch and journal stay. For 30 days after a merge, the base is watched for a revert of the PR (not one merged with GitHub's "Rebase and merge", whose commits can't be matched, ADR 0061): one is recorded on the item, lands in your inbox, counts in `hall stats` and sends the item back to the librarian as a miss | the delivery and delivery-watch workers, the merger, the CI watch, the sweeper, the reverts worker |
+| Delivery Office | Watches each PR until it merges. A conflict or new review comments send it back to development, where a headless dev run rebases it or addresses them and sends it to review; a rebase that leaves the approved change as it was keeps its approval, with no review. With the merger on, it merges each ready PR itself, one at a time, in dependency order, and brings each PR up to date only at its turn. Once the PR merges or closes, the item's worktree is removed; its branch and journal stay, or with `sweep_branches` the branch moves to `refs/hallmark/items/<id>`. For 30 days after a merge, the base is watched for a revert of the PR (not one merged with GitHub's "Rebase and merge", whose commits can't be matched, ADR 0061): one is recorded on the item, lands in your inbox, counts in `hall stats` and sends the item back to the librarian as a miss | the delivery and delivery-watch workers, the merger, the CI watch, the sweeper, the reverts worker |
 
 ## An item's states
 
@@ -29,6 +51,9 @@ macOS, `xdg-open` on Linux, `start` on Windows).
 stateDiagram-v2
     direction LR
     [*] --> development: hall new / adopt
+    [*] --> backlog: hall new --backlog
+    backlog --> development: hall start
+    backlog --> dropped: hall drop --reason
     development --> checks: agent - hall propose-ready, nothing to confirm
     development --> awaiting_you: agent - hall propose-ready --ask
     awaiting_you --> development: not yet (hall pull-back)
@@ -117,11 +142,13 @@ From the replay in the design page:
    the merger does once its CI is green and nothing ahead of it in the queue
    is ready ([ADR 0048](decisions/0048-the-merger.md)). The Delivery office
    records it, and the sweeper removes H-0042's worktree. The branch stays
-   ([ADR 0040](decisions/0040-sweep-finished-worktrees.md)). The Gazette is
-   reprinted to say it merged, with no model run. With `[library] commit =
-   true`, the librarian then starts a records item, `Records: Gazette for
-   H-0042; 1 learning`, which carries the page and the accepted learnings to
-   the base through review like any other item
+   ([ADR 0040](decisions/0040-sweep-finished-worktrees.md)), or, with
+   `sweep_branches = true`, moves to `refs/hallmark/items/H-0042`
+   ([ADR 0091](decisions/0091-the-sweeper-moves-finished-branches.md)).
+   The Gazette is reprinted to say it merged, with no model run. With
+   `[library] commit = true`, the librarian then starts a records item,
+   `Records: Gazette for H-0042; 1 learning`, which carries the page and
+   the accepted learnings to the base through review like any other item
    ([ADR 0066](decisions/0066-records-in-the-repo.md)).
 
 Steps 5–9 are the daemon's work. Each model run in them (the review, a fix)
@@ -249,6 +276,13 @@ runs do it, on Sonnet, or on Haiku when no other item is open:
    - `follow_up`: a new item that says which open item it builds on;
    - `duplicate`: an item already covers it, and nothing is created.
 
+Both read the base's latest commit, never the branch or the uncommitted work
+in your main checkout: when that checkout isn't exactly the base, they read
+a copy Hallmark keeps beside it (`<repo>-assay-base`). If the copy can't be
+made they read the main checkout as it is, and the plan says so. It also says
+so when they read an older commit because another planning run was still
+reading that copy, or when your checkout changed while it served as the base.
+
 Hallmark checks the Lead's decision, not the model: one that breaks a rule
 becomes a new item, with the reason. So does any failure: planning never
 blocks `hall new`. `--no-merge` asks for a new item, and so do `--issue`,
@@ -259,6 +293,62 @@ its acceptance criteria. The criteria also reach the developer's session
 context, and `hall propose-ready` refuses an item with criteria until
 `--tested` says how each is met; the PR description lists them as a checklist
 under `## Why`.
+
+`hall plan` plans several requests at once. The Product Manager writes a
+story for each, and the Lead sees them all together: it can group stories
+that belong in one item, order what waits for something else, and use the
+same four decisions against the open items. The result is a plan, `P-0001`,
+that you can read with `hall plan P-1`. Without being asked, both roles
+weigh what the work costs: the fewest items a review can hold well, simple
+code that reuses what is there, and a criterion that bounds the CPU, memory
+or model usage of anything that runs often or handles a lot. It creates nothing yet.
+
+Work too large for one review (over `[intake] max_item_lines`) is cut into
+slices: smaller items built in order, each on the one before, and each
+leaving something that works. Together they cover everything you asked for.
+
+When a request can't be turned into criteria without a decision of yours, the
+Product Manager doesn't guess. It holds the story with a question, usually
+with a few options and the one it recommends. The question is in your inbox,
+and `hall plan P-1` shows it. Answer with an
+option, `hall answer Q-3 b`, or in your own words. The rest of
+the plan can go ahead meanwhile; only the story, and what waits for it, is
+held. Once you have answered every question of the plan, the daemon plans
+those stories again with your answers.
+
+`hall plan apply P-1` turns it into items, all in the backlog and in the
+plan's order, without a model. Each knows what it waits for. A story that
+belongs in open work is added to that item, if it can still take it, and one
+that is already covered creates nothing. The reply says what became of each
+decision. If it is interrupted, run it again: nothing is made twice.
+
+## The backlog
+
+Work you want but won't start now goes to the backlog: `hall new "<request>"
+--backlog`. The item is planned like any other and keeps its criteria,
+priority, estimate and what it waits for, but it has no branch yet, so
+nothing goes stale while it waits.
+
+- `hall start H-0042` starts one, and `hall next --start` the next one that
+  can start: `now` before `next` before `later`, then the oldest.
+  `hall plan prioritize H-0042 now` moves it, and no plan moves it back.
+- Hallmark decides by itself whether the new branch stacks. If the item waits
+  for another whose PR is still open, it starts on that PR's branch, and its
+  own PR targets it. If that work merged meanwhile, or there was none, it
+  starts from the latest base. The reply says which, and why. This is a rule
+  in code: it uses no model.
+- When one thing it waits for has merged and another's PR is still open, it
+  stacks only on a branch that already has the merged work. A stacked PR merged
+  into the branch below it counts once that one has merged too.
+- An item that waits for one not finished can't start.
+- At most three items are in progress at once (`[plan] wip`), so work gets
+  finished before more is opened. `--force` passes the limit once.
+
+`hall status` and the Kanban view in `hall web` show the backlog. Opening an
+item there shows its story: the request, the acceptance criteria, the
+estimate and what it waits for (each with its state), with buttons to start it
+and set its priority. The daemon
+never starts an item from it.
 
 ## Parallel parts
 
@@ -294,7 +384,9 @@ Pocock's skills, for one, with `hall extensions enable mattpocock`
 fit its job:
 
 - **The Front Desk** (planner) reads `to-tickets` while it plans, so it sees
-  the request as tickets with blocking edges; any edge keeps it one item.
+  the request as tickets with blocking edges; any edge between parallel parts
+  keeps it one item. When `hall plan` slices a large story, the same skill
+  guides the cut, and each slice comes after the one before.
 - **Development sessions** (developer) are told which skills are on and when
   each applies (`tdd`, `diagnosing-bugs`, `codebase-design`), and read one
   with `hall extensions show` when the work calls for it.
@@ -333,7 +425,10 @@ once), or a daemon that stopped without being told to (`daemon_stopped`;
 its `daemon.log` usually holds the reason, though a killed process writes nothing, [ADR 0073](decisions/0073-the-daemon-survives-a-file-handle-burst.md)), or a merged PR that was reverted on its base (`reverted`: the loop
 missed something, and the entry asks which layer should have caught it;
 dismiss it or start the follow-up,
-[ADR 0061](decisions/0061-a-revert-is-a-signal.md)). Hallmark tells you in Claude Code (a hook and
+[ADR 0061](decisions/0061-a-revert-is-a-signal.md)), or a plan's answered
+stories that the daemon failed twice to plan again (`replan_failed`;
+`hall plan again P-1` tries once more,
+[ADR 0068](decisions/0068-planning-like-a-team.md)). Hallmark tells you in Claude Code (a hook and
 the status line), in the terminal app and the web app (`hall web`), with a desktop notification, and on
 your phone through [ntfy](https://ntfy.sh), Telegram or Slack, plus an
 optional morning digest.

@@ -172,7 +172,20 @@ pub fn answer(cwd: &Path, a: AnswerArgs) -> Result<Response> {
         )
         .next(["hall inbox"])
     })?;
-    let answer = resolve_answer(&q, &a.answer)?;
+    // The same words again change nothing, even once the plan that asked has
+    // been planned again.
+    if q.answer.as_deref() == Some(a.answer.trim()) {
+        return Ok(answer_reply(&q, a.answer.trim().to_string(), false));
+    }
+    let answer = match resolve_answer(&q, &a.answer) {
+        // A plan's options are suggestions: your own words are as good.
+        Err(_)
+            if a.answer.trim().len() > 1 && crate::plans::asker(&repo.hall, &q.qid).is_some() =>
+        {
+            a.answer.trim().to_string()
+        }
+        r => r?,
+    };
     if let Some(prev) = &q.answer {
         if *prev == answer {
             return Ok(answer_reply(&q, answer, false));
@@ -244,9 +257,10 @@ fn resolve_answer(q: &QuestionRow, given: &str) -> Result<String> {
     }
     Err(
         HallError::usage(format!("answer one of: {}", q.options.join(", "))).next(
-            q.options
-                .iter()
-                .map(|o| format!("hall answer {} {o}", q.qid)),
+            q.options.iter().map(|o| {
+                let o = crate::commands::new::shell_quote(o);
+                format!("hall answer {} {o}", q.qid)
+            }),
         ),
     )
 }
@@ -279,6 +293,14 @@ mod tests {
         assert_eq!(resolve_answer(&q, "Raw").unwrap(), "raw");
         assert!(resolve_answer(&q, "c").is_err());
         assert!(resolve_answer(&q, "maybe").is_err());
+    }
+
+    #[test]
+    fn a_suggested_answer_is_one_argument() {
+        let e = resolve_answer(&q(&["Per customer"]), "z").unwrap_err();
+        let quoted = crate::commands::new::shell_quote("Per customer");
+        assert_ne!(quoted, "Per customer");
+        assert_eq!(e.next, [format!("hall answer Q-1 {quoted}")]);
     }
 
     #[test]

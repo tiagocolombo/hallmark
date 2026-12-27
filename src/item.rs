@@ -74,6 +74,8 @@ impl JsonSchema for ItemId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    /// Planned, with a story but no branch or worktree yet (Front Desk).
+    Backlog,
     /// You and the dev agent are building it (Workshop).
     Development,
     /// The agent thinks it's done and waits for your call (Your Office).
@@ -96,7 +98,8 @@ pub enum State {
 }
 
 impl State {
-    pub const ALL: [State; 9] = [
+    pub const ALL: [State; 10] = [
+        State::Backlog,
         State::Development,
         State::AwaitingYou,
         State::Checks,
@@ -110,6 +113,7 @@ impl State {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            State::Backlog => "backlog",
             State::Development => "development",
             State::AwaitingYou => "awaiting_you",
             State::Checks => "checks",
@@ -124,6 +128,7 @@ impl State {
 
     pub fn label(self) -> &'static str {
         match self {
+            State::Backlog => "Backlog",
             State::Development => "Development",
             State::AwaitingYou => "Awaiting you",
             State::Checks => "Checks",
@@ -139,6 +144,7 @@ impl State {
     /// The room in the building where this state happens.
     pub fn room(self) -> &'static str {
         match self {
+            State::Backlog => "Front Desk",
             State::Development => "Workshop",
             State::AwaitingYou | State::Escalated => "Your Office",
             State::Checks | State::Review => "Assay Office",
@@ -298,10 +304,60 @@ pub struct Item {
     /// The sweeper removed the worktree; cleared when the item reopens.
     #[serde(default, skip_serializing_if = "is_false")]
     pub swept: bool,
+    /// Where the sweeper moved the branch once the item was over
+    /// (`refs/hallmark/items/H-0042`, with `sweep_branches`; ADR 0091).
+    /// Cleared when the item reopens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_ref: Option<String>,
     /// The item carries acceptance criteria (ADR 0068): `propose-ready`
     /// needs `--tested` for it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_criteria: bool,
+    /// now, next or later: the Product Manager's, or yours once you set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// You set the priority: a plan never changes it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub priority_by_you: bool,
+    /// The Lead's estimate of the changed lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_lines: Option<u64>,
+    /// Its share of what planning cost, at list prices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_usd: Option<f64>,
+    /// The items this one starts after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<ItemId>,
+}
+
+/// What an item made in the backlog keeps until it starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Backlogged {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_lines: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<ItemId>,
+    /// The plan's decision that made it (`hall plan apply`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanStep>,
+}
+
+/// One decision of a recorded plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanStep {
+    pub plan: crate::plans::PlanId,
+    /// Its number: 2 for `D2`.
+    pub decision: u32,
+}
+
+impl Item {
+    /// The ref that holds the item's commits: where the sweeper moved its
+    /// branch, else the branch.
+    pub fn tip(&self) -> &str {
+        self.branch_ref.as_deref().unwrap_or(&self.branch)
+    }
 }
 
 fn own_default() -> bool {
