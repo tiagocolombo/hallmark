@@ -153,14 +153,7 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
     }
     let requests = requests(&a)?;
     let made = intake::plan_list(&repo, &requests, true).map_err(|s| s.error)?;
-    let plan = plans::record(
-        &repo.hall,
-        &actor(),
-        made.stories,
-        made.decisions,
-        made.changed,
-        &made.raw,
-    )?;
+    let plan = plans::record(&repo.hall, &actor(), made)?;
     Ok(shown(plan, true))
 }
 
@@ -415,6 +408,7 @@ mod tests {
             created: true,
             plan: Plan {
                 id: PlanId(1),
+                cost_usd: 0.0,
                 applied: vec![],
                 held: vec![],
                 replan_failed: vec![],

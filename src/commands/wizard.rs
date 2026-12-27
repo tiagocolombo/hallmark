@@ -275,14 +275,6 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "plan.wip",
                 "Items in progress before `hall start` refuses another (0: no limit)",
             ),
-            (
-                "plan.wip",
-                "Items in progress before `hall start` refuses another (0: no limit)",
-            ),
-            (
-                "plan.wip",
-                "Items in progress before `hall start` refuses another (0: no limit)",
-            ),
         ],
     ),
     (

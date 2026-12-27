@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::new::{backlogged, follows, scope_into, title_from};
+use super::new::{backlogged, book_planning, follows, scope_into, title_from};
 use crate::board::{self, Card};
 use crate::error::Result;
 use crate::event::Body;
@@ -328,7 +328,10 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
                     .ok_or_else(|| format!("{target} left development")),
             };
             match merged {
-                Ok(_) => return Ok(done(Outcome::Merged, target, reason)),
+                Ok(_) => {
+                    book_planning(repo, target, plan.share_usd())?;
+                    return Ok(done(Outcome::Merged, target, reason));
+                }
                 Err(why) => {
                     reason = format!("{why}; made one new item instead");
                     // While the target is open its work isn't on the base,
@@ -372,6 +375,7 @@ fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Ap
     };
     repo.hall
         .append_item(item.id, &ev(&actor(), Some(item.id), planned))?;
+    book_planning(repo, item.id, plan.share_usd())?;
     Ok(done(Outcome::Created, item.id, reason))
 }
 

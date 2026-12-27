@@ -274,6 +274,10 @@ pub struct Plan {
     /// What Hallmark's checks changed in the Lead's plan, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
+    /// What planning it cost at list prices, every run of it. Each item it
+    /// makes or adds to is booked an equal share.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cost_usd: f64,
     /// What applying it did, one entry per decision carried out.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<Applied>,
@@ -284,6 +288,17 @@ pub struct Plan {
     /// Why planning the answered stories again failed, one entry per try.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replan_failed: Vec<String>,
+}
+
+impl Plan {
+    /// Each decision's share of what planning cost.
+    pub fn share_usd(&self) -> f64 {
+        self.cost_usd / self.decisions.len().max(1) as f64
+    }
+}
+
+fn is_zero(usd: &f64) -> bool {
+    *usd == 0.0
 }
 
 /// One line of a plan's journal.
@@ -308,6 +323,9 @@ pub enum PlanBody {
         decisions: Vec<Step>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
+        /// What its runs cost, at list prices.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        cost_usd: f64,
     },
     /// One decision was carried out.
     Applied(Applied),
@@ -318,6 +336,8 @@ pub enum PlanBody {
         decisions: Vec<Step>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        cost_usd: f64,
     },
     /// Planning them again failed.
     ReplanFailed { reason: String },
@@ -330,18 +350,26 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
     let mut planned = None;
     let mut applied: Vec<Applied> = Vec::new();
     let mut replan_failed: Vec<String> = Vec::new();
+    let mut cost_usd = 0.0;
     for e in events {
         match &e.body {
             PlanBody::Stories { stories: s } => stories = Some((e.t, s.clone())),
-            PlanBody::Planned { decisions, changed } => {
-                planned = Some((decisions.clone(), changed.clone()))
+            PlanBody::Planned {
+                decisions,
+                changed,
+                cost_usd: usd,
+            } => {
+                planned = Some((decisions.clone(), changed.clone()));
+                cost_usd += usd;
             }
             PlanBody::Applied(a) => applied.push(a.clone()),
             PlanBody::Replanned {
                 stories: new,
                 decisions,
                 changed,
+                cost_usd: usd,
             } => {
+                cost_usd += usd;
                 if let (Some((_, s)), Some((d, c))) = (&mut stories, &mut planned) {
                     let refused = replace(s, d, new, decisions, &applied);
                     c.extend(changed.iter().cloned());
@@ -366,6 +394,7 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
         stories,
         decisions,
         changed,
+        cost_usd,
         applied,
         replan_failed,
     })
@@ -605,16 +634,16 @@ fn ids(hall: &Hall) -> Vec<PlanId> {
     v
 }
 
-/// Records a new plan under the next free ID. `runs` are the model runs it
-/// came from (role, text), kept beside its journal.
-pub fn record(
-    hall: &Hall,
-    actor: &str,
-    mut stories: Vec<Planned>,
-    decisions: Vec<Step>,
-    changed: Vec<String>,
-    runs: &[(String, String)],
-) -> Result<Plan> {
+/// Records a new plan under the next free ID, and keeps the model runs it
+/// came from beside its journal.
+pub fn record(hall: &Hall, actor: &str, made: intake::ListOutcome) -> Result<Plan> {
+    let intake::ListOutcome {
+        mut stories,
+        decisions,
+        changed,
+        raw: runs,
+        cost_usd,
+    } = made;
     hall.with_repo_lock(|| {
         let id = PlanId(ids(hall).last().map_or(0, |p| p.0) + 1);
         // Asked first: a plan never names a question that isn't in the inbox.
@@ -636,7 +665,15 @@ pub fn record(
         let asks = stories.iter().any(|s| s.question.is_some());
         let events = [
             event(actor, id, PlanBody::Stories { stories }),
-            event(actor, id, PlanBody::Planned { decisions, changed }),
+            event(
+                actor,
+                id,
+                PlanBody::Planned {
+                    decisions,
+                    changed,
+                    cost_usd,
+                },
+            ),
         ];
         for e in &events {
             hall.append(&journal(hall, id), e)?;
@@ -644,7 +681,7 @@ pub fn record(
         if asks {
             std::fs::write(waiting(hall, id), "")?;
         }
-        save_runs(hall, id, runs);
+        save_runs(hall, id, &runs);
         fold(id, &events).ok_or_else(|| HallError::internal("a new plan doesn't fold"))
     })
 }
@@ -799,6 +836,7 @@ pub fn record_again(
             stories,
             decisions,
             changed,
+            cost_usd: made.cost_usd,
         };
         hall.append(&journal(hall, id), &event(actor, id, body))?;
         save_runs(hall, id, &made.raw);

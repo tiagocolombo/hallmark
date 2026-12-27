@@ -10,6 +10,7 @@ expression: r.json
     "hall plan --open"
   ],
   "plan": {
+    "cost_usd": 0.002,
     "created_at": "[time]",
     "decisions": [
       {

@@ -67,6 +67,7 @@ expression: "scrub(&env, j)"
     "ran": true,
     "reason": "The API client and the web app share no files."
   },
+  "planning_usd": 0.002,
   "rejects": 0,
   "room": "Workshop",
   "round": 0,

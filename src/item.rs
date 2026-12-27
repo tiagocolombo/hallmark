@@ -322,6 +322,9 @@ pub struct Item {
     /// The Lead's estimate of the changed lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_lines: Option<u64>,
+    /// Its share of what planning cost, at list prices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_usd: Option<f64>,
     /// The items this one starts after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<ItemId>,

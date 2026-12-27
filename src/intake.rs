@@ -594,6 +594,8 @@ pub struct ListOutcome {
     pub decisions: Vec<Step>,
     pub changed: Vec<String>,
     pub raw: Vec<(String, String)>,
+    /// What the runs cost, at list prices.
+    pub cost_usd: f64,
 }
 
 /// Plans a list (ADR 0068): the Product Manager once over every request,
@@ -779,6 +781,7 @@ fn list(
             decisions,
             changed,
             raw: out.raw,
+            cost_usd: out.cost_usd,
         });
     }
 
@@ -830,6 +833,7 @@ fn list(
         decisions,
         changed,
         raw: out.raw,
+        cost_usd: out.cost_usd,
     })
 }
 

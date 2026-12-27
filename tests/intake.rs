@@ -1175,8 +1175,14 @@ fn a_target_that_left_development_during_planning_takes_no_scope() {
     let repo = hallmark::repo::Repo::discover(&wt).unwrap();
     let plan = hallmark::intake::Plan::single(true, "merge H-0001");
     let target = "H-0001".parse().unwrap();
-    let added =
-        hallmark::commands::new::add_scope(&repo, target, &plan, &[], "Cap webhook retries at 6");
+    let added = hallmark::commands::new::add_scope(
+        &repo,
+        target,
+        &plan,
+        &[],
+        "Cap webhook retries at 6",
+        0.0,
+    );
     assert!(added.unwrap().is_none(), "the frozen item took the scope");
     assert!(events(&env.journal("H-0001"), "scope_added").is_empty());
 }
