@@ -451,6 +451,100 @@ fn an_item_fast_forwarded_into_origin_still_shows_its_changes() {
     assert!(!text.contains("theirs.txt"), "{text}");
 }
 
+/// Commits `name` on origin's `main`, leaving the local one where it was.
+fn origin_moves(env: &Env, name: &str) {
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    commit_file(&env.repo, name, "someone else's work\n");
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+}
+
+/// Merges `branch` into origin's `main` with `how`, leaving the local one where
+/// it was.
+fn land(env: &Env, how: &str, branch: &str) {
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    common::git(&env.repo, &["merge", "-q", "--no-edit", how, branch]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+}
+
+/// Without a reflog (the sweeper deletes it with the branch), only the merge
+/// commit says where the item landed: the first one, not a later one.
+#[test]
+fn a_merged_items_diff_needs_no_reflog_and_ignores_later_merges() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let branch = format!("hm/{id}-landed");
+    land(&env, "--no-ff", &branch);
+    common::git(&env.repo, &["branch", "later", "origin/main"]);
+    common::git(&env.repo, &["switch", "-q", "later"]);
+    commit_file(&env.repo, "later.txt", "merged after the item\n");
+    common::git(&env.repo, &["switch", "-q", "main"]);
+    land(&env, "--no-ff", "later");
+    let full = format!("refs/heads/{branch}");
+    common::git(&env.repo, &["reflog", "expire", "--expire=all", &full]);
+    assert_eq!(common::git(&env.repo, &["reflog", "show", &full]), "");
+    let text = diff_of(&env, &id)["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+    assert!(!text.contains("later.txt"), "{text}");
+}
+
+/// Rebases the item with `how` onto a newer origin `main`, then fast-forwards
+/// origin to it, and returns its diff.
+fn rebased_diff(how: &[&str]) -> String {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    origin_moves(&env, "newer.txt");
+    common::git(&wt, how);
+    land(&env, "--ff-only", &format!("hm/{id}-landed"));
+    diff_of(&env, &id)["lines"].to_string()
+}
+
+#[test]
+fn a_rebased_items_diff_starts_where_it_was_rebased_to() {
+    for how in [
+        &["rebase", "-q", "origin/main"][..],
+        &["pull", "-q", "--rebase", "origin", "main"][..],
+    ] {
+        let text = rebased_diff(how);
+        assert!(text.contains("+retry 6 times"), "{how:?}: {text}");
+        assert!(!text.contains("newer.txt"), "{how:?}: {text}");
+    }
+}
+
+#[test]
+fn a_branch_reset_to_a_newer_base_has_no_changes_of_its_own() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Restarted");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    origin_moves(&env, "newer.txt");
+    common::git(&wt, &["reset", "-q", "--hard", "origin/main"]);
+    assert_eq!(diff_of(&env, &id)["lines"], serde_json::json!([]));
+}
+
+/// Dropping a commit of the item's own is not starting over.
+#[test]
+fn a_reset_that_drops_the_last_commit_keeps_the_earlier_ones() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Trimmed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    commit_file(&wt, "dropped.txt", "not wanted\n");
+    common::git(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+    land(&env, "--ff-only", &format!("hm/{id}-trimmed"));
+    let text = diff_of(&env, &id)["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
 #[test]
 fn a_new_item_with_no_commits_shows_no_changes() {
     let env = Env::initialized();

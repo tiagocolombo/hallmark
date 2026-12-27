@@ -209,7 +209,7 @@ pub fn diff_base(dir: &Path, base: &str, branch: &str, tip: &str) -> String {
     };
     if rev(dir, tip).as_ref() == Some(&theirs)
         && let Some(from) =
-            merged_onto(dir, &origin, &theirs).or_else(|| forked_at(dir, branch, &theirs))
+            merged_onto(dir, &origin, &theirs).or_else(|| forked_at(dir, base, branch, &theirs))
     {
         return run(dir, &["rev-parse", "--short", &from]).unwrap_or(from);
     }
@@ -239,9 +239,10 @@ fn merged_onto(dir: &Path, onto: &str, sha: &str) -> Option<String> {
 }
 
 /// Where `branch` started the work that ends at `sha`, by its reflog: what it
-/// was last rebased onto, else where it was created. None for a branch with
-/// no commits of its own, or no reflog.
-fn forked_at(dir: &Path, branch: &str, sha: &str) -> Option<String> {
+/// was last rebased onto, else where it was last reset to `base`, else where
+/// it was created. None for a branch with no commits of its own since then, or
+/// no reflog.
+fn forked_at(dir: &Path, base: &str, branch: &str, sha: &str) -> Option<String> {
     let log = run(
         dir,
         &[
@@ -253,13 +254,27 @@ fn forked_at(dir: &Path, branch: &str, sha: &str) -> Option<String> {
     )
     .ok()?;
     // Newest first.
-    let entries: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once('\t')).collect();
+    let mut entries: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once('\t')).collect();
+    // A reset to the base starts over: what came before it isn't counted.
+    let restarts = [
+        base.to_string(),
+        format!("origin/{base}"),
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/origin/{base}"),
+    ];
+    if let Some(at) = entries.iter().position(|(_, what)| {
+        what.strip_prefix("reset: moving to ")
+            .is_some_and(|to| restarts.iter().any(|r| r == to))
+    }) {
+        entries.truncate(at + 1);
+    }
     if !entries.iter().any(|(_, what)| what.starts_with("commit")) {
         return None;
     }
     let onto = entries
         .iter()
-        .filter(|(_, what)| what.starts_with("rebase"))
+        // `git pull --rebase` logs its rebase as `pull --rebase (finish): …`.
+        .filter(|(_, what)| what.starts_with("rebase") || what.starts_with("pull"))
         .find_map(|(_, what)| what.split_once(" onto ").map(|(_, o)| o.trim()));
     let from = onto.or_else(|| entries.last().map(|(h, _)| *h))?;
     (from != sha && is_ancestor(dir, from, sha)).then(|| from.to_string())
