@@ -346,10 +346,8 @@ fn a_plan_needs_requests_and_only_one_source() {
         assert_eq!(r.json["error"]["code"], "USAGE");
     }
     // A plan's ID among several words isn't planned as a request.
-    for args in [&["plan", "P-1", "P-2"][..], &["plan", "apply", "P-1"]] {
-        let r = env.hall_fake(&env.repo, &env.script(three()), args);
-        assert_eq!(r.code, 2, "{args:?}: {}", r.stdout);
-        assert_eq!(r.json["error"]["next"], json!(["hall plan P-0001"]));
-    }
+    let r = env.hall_fake(&env.repo, &env.script(three()), &["plan", "P-1", "P-2"]);
+    assert_eq!(r.code, 2, "{}", r.stdout);
+    assert_eq!(r.json["error"]["next"], json!(["hall plan P-0001"]));
     assert!(env.fake_calls().is_empty());
 }

@@ -111,6 +111,10 @@ When the human wants something recorded for later, not built now, add
 `--backlog`: `hall new "<request>" --backlog` (`--after H-0041` when it needs
 that item first). It has no worktree, so there is nothing to edit yet.
 
+For a list of requests, `hall plan "<request>" "<request>"` plans them
+together. Show the human the plan, and once they agree run
+`hall plan apply P-1`, which puts its items in the backlog.
+
 `hall start <id>` starts one, and `hall next --start` the next one that can
 start. Work in the `worktree` it returns, and build what its `request` says to
 its `criteria`. With `--backlog`, a request the Lead would merge into started

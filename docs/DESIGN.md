@@ -408,6 +408,7 @@ $ echo $?
 | `hall history [--rejected] [--lens] [--since]` | you | Closed and dropped items, and why things were rejected. |
 | `hall stats [--since] [--all]` | you | How the loop is doing: reviews to approval, what became of each finding, the reviewer's noise by lens, disputes (ADR 0056). |
 | `hall plan "<request>"… \| --file <path> \| P-<n> \| --open` | you, your session | Plans a list of requests together and records the plan (`P-0001`); shows one, or lists the ones not applied. Creates no items; spends usage (ADR 0068). |
+| `hall plan apply P-<n>` | you, your session | Makes the plan's items in the backlog, adds a merge's scope to its item. Once, however often it runs; no model. |
 | `hall threads [<id>\|<thread>] [--kind] [--status] [--limit]` | you | The agents' conversations as Q&A threads folded from the journal: findings with their checks, answers and rulings, refuted findings, planning, questions (ADR 0070). |
 | `hall eval [<id>…] [--since] [--limit] [--dry-run]` | you | The reviewer eval: today's reviewer replayed on the reverted changes, scored against the revert then and now; spends usage, never run by the daemon (ADR 0065). |
 | `hall eval --role pm [<case>…] [--limit] [--jobs] [--dry-run]` | you | The planner eval: today's Product Manager and Lead on an embedded set of labelled requests, scored by code; creates nothing, spends the review budget ([ADR 0087](decisions/0087-measured-quality.md)). |
@@ -843,9 +844,17 @@ decision, runs each decision through the rules above (`intake::check`; merges
 into one item add up), keeps a group under the line limit and on one side of
 `security_review`, and breaks circles in `after`. What fails becomes one new
 item per story, and `changed` says why. The plan is a journal of its own,
-`plans/P-0001/events.jsonl` (`stories`, `planned`), folded by `plans::fold`;
+`plans/P-0001/events.jsonl` (`stories`, `planned`, then one `applied`
+per decision carried out), folded by `plans::fold`;
 it isn't in the SQLite index. Nothing falls back here: a run that fails or
-is blocked is an error, and records nothing. Applying a plan isn't built yet.
+is blocked is an error, and records nothing.
+
+`hall plan apply` (`src/commands/apply.rs`) carries the decisions out under
+the repo lock, a decision after those it waits for. A merge goes through
+`intake::check` again, against its target's diff as it is now. What it writes
+to an item (`created.backlog.plan`, `scope_added.plan`) names the plan and
+the decision, so an apply that stopped before recording `applied` finds its
+own work and goes on from there.
 
 ## Parallel parts (Stage 2, ADR 0024)
 

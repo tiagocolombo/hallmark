@@ -5,9 +5,9 @@ expression: r.json
 {
   "created": true,
   "next": [
+    "hall plan apply P-0001",
     "hall plan P-0001",
-    "hall plan --open",
-    "hall new \"<request>\""
+    "hall plan --open"
   ],
   "plan": {
     "created_at": "[time]",

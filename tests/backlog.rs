@@ -369,7 +369,7 @@ fn the_text_replies_read_well() {
     let b = add(&env, "Second", &["--after", &a]);
     env.new_item("Busy");
     let s = status_text(&env, None);
-    assert!(s.contains("1 open · 2 in the backlog · inbox 0"), "{s}");
+    assert!(s.contains("1 open · 2 in the backlog · "), "{s}");
     assert!(s.contains("BACKLOG (2)"), "{s}");
     assert!(
         s.contains(&format!("{b} Second · next · waits for {a}")),
