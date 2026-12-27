@@ -2,8 +2,8 @@
 //! starts the backlog by itself, one item a tick, within `[plan] wip`. A
 //! script: no model run.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,9 @@ pub const ACTOR: &str = "autopilot";
 const AGAIN: Duration = Duration::from_secs(60);
 
 /// When each repository was last looked at in vain.
-static LOOKED: Mutex<Option<HashMap<PathBuf, Instant>>> = Mutex::new(None);
+type Looked = Mutex<BTreeMap<PathBuf, Instant>>;
+
+static LOOKED: Looked = Mutex::new(BTreeMap::new());
 
 /// The project's level, read from the registry each time, so a change needs
 /// no restart. A repository that isn't registered is on `assisted`.
@@ -43,31 +45,73 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let wip = repo.config.plan.wip as usize;
     if (wip > 0 && backlog::in_progress(&items).len() >= wip)
         || !backlog::ordered(&items).iter().any(|i| i.hold.is_none())
-        || looked_lately(repo)
     {
         return Ok(Progress::Idle);
     }
-    let progress = start::on_autopilot(repo)?;
-    if !matches!(&progress, Some((_, true))) {
-        looked(repo);
+    look(&LOOKED, &repo.main_root, Instant::now(), || {
+        start::on_autopilot(repo)
+    })
+}
+
+/// Runs `start` unless a look at `repo` started nothing less than [`AGAIN`]
+/// before `now`. A look that fails started nothing too.
+fn look(
+    looked: &Looked,
+    repo: &Path,
+    now: Instant,
+    start: impl FnOnce() -> Result<Option<(String, bool)>>,
+) -> Result<Progress> {
+    let lately = looked.lock().is_ok_and(|m| {
+        m.get(repo)
+            .is_some_and(|t| now.saturating_duration_since(*t) < AGAIN)
+    });
+    if lately {
+        return Ok(Progress::Idle);
     }
-    Ok(match progress {
+    let found = start();
+    if !matches!(&found, Ok(Some((_, true))))
+        && let Ok(mut m) = looked.lock()
+    {
+        m.insert(repo.to_path_buf(), now);
+    }
+    Ok(match found? {
         Some((what, _)) => Progress::worked(what),
         None => Progress::Idle,
     })
 }
 
-fn looked_lately(repo: &Repo) -> bool {
-    LOOKED.lock().is_ok_and(|m| {
-        m.as_ref()
-            .and_then(|m| m.get(&repo.main_root))
-            .is_some_and(|t| t.elapsed() < AGAIN)
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::{ErrorCode, HallError};
 
-fn looked(repo: &Repo) {
-    if let Ok(mut m) = LOOKED.lock() {
-        m.get_or_insert_default()
-            .insert(repo.main_root.clone(), Instant::now());
+    /// Whether a look `after` the first one, which found `first`, runs.
+    fn looks_again(first: Result<Option<(String, bool)>>, after: Duration) -> bool {
+        let looked = Looked::default();
+        let repo = Path::new("repo");
+        let t = Instant::now();
+        let _ = look(&looked, repo, t, || first);
+        let mut ran = false;
+        look(&looked, repo, t + after, || {
+            ran = true;
+            Ok(None)
+        })
+        .unwrap();
+        ran
+    }
+
+    #[test]
+    fn a_look_that_started_nothing_waits_a_minute() {
+        let soon = Duration::from_millis(59_999);
+        let minute = Duration::from_secs(60);
+        let nothing = || Ok(None);
+        let held = || Ok(Some(("held".to_string(), false)));
+        let failed = || Err(HallError::new(ErrorCode::CommandFailed, "no"));
+        for first in [nothing, held, failed] {
+            assert!(!looks_again(first(), soon));
+            assert!(looks_again(first(), minute));
+        }
+        let started = Ok(Some(("started".to_string(), true)));
+        assert!(looks_again(started, Duration::ZERO));
     }
 }

@@ -890,10 +890,52 @@ fn an_item_that_cannot_start_is_held_and_the_next_one_starts() {
     assert_eq!(state(&env, &stuck), "backlog");
     let step = autopilot(&env);
     assert!(step["what"].as_str().unwrap().contains(&next), "{step}");
+    // It says how to clear it, and offers nothing that refuses it.
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(
+        inbox.contains(&format!("git branch -D {branch}")),
+        "{inbox}"
+    );
+    for reply in [inbox, ok(&env, &["status", &stuck]).json.to_string()] {
+        assert!(reply.contains(&format!("hall start {stuck}")), "{reply}");
+        assert!(reply.contains(&format!("hall drop {stuck}")), "{reply}");
+        assert!(!reply.contains("pull-back"), "{reply}");
+    }
     // Held, it isn't tried again until someone releases it.
     assert_eq!(autopilot(&env)["progress"], "idle");
     git(&env.repo, &["branch", "-D", &branch]);
     ok(&env, &["retry", &stuck, "--reason", "removed the branch"]);
     autopilot(&env);
     assert_eq!(state(&env, &stuck), "development");
+}
+
+#[test]
+fn a_failure_every_item_would_hit_holds_none_of_them() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let a = add(&env, "A", &[]);
+    let b = add(&env, "B", &[]);
+    let f = env.repo.join(".hallmark.toml");
+    let good = std::fs::read_to_string(&f).unwrap_or_default();
+    let broken: Vec<&str> = good
+        .lines()
+        .map(|l| match l.starts_with("worktree =") {
+            true => "worktree = \"exit 1\"",
+            false => l,
+        })
+        .collect();
+    std::fs::write(&f, broken.join("\n")).unwrap();
+
+    for _ in 0..2 {
+        let step = autopilot(&env);
+        assert!(step["error"].is_string(), "{step}");
+    }
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(!inbox.contains("couldn't start"), "{inbox}");
+
+    std::fs::write(&f, good).unwrap();
+    autopilot(&env);
+    autopilot(&env);
+    assert_eq!(state(&env, &a), "development");
+    assert_eq!(state(&env, &b), "development");
 }

@@ -333,9 +333,9 @@ decision. If it is interrupted, run it again: nothing is made twice.
 ## The backlog
 
 Work you want but won't start now goes to the backlog: `hall new "<request>"
---backlog`. The item is planned like any other and keeps its criteria,
-priority, estimate and what it waits for, but it has no branch yet, so
-nothing goes stale while it waits.
+--backlog` (on autopilot the daemon starts it by itself, see below). The item
+is planned like any other and keeps its criteria, priority, estimate and what
+it waits for, but it has no branch yet, so nothing goes stale while it waits.
 
 - `hall start H-0042` starts one, and `hall next --start` the next one that
   can start: `now` before `next` before `later`, then the oldest.
@@ -355,8 +355,10 @@ nothing goes stale while it waits.
   and within the same limit. Projects `hall project new` makes are on
   autopilot; repositories you add are on `assisted`, where nothing starts by
   itself. `hall config set autopilot autopilot` (or `assisted`, `manual`)
-  changes it, with no restart. An item that can't start, such as one whose
-  branch is already there, is held for you, and the next one starts.
+  changes it, with no restart. An item whose branch is already there is held
+  for you, with how to clear it, and the next one starts. After any other
+  failure, such as a broken worktree command, nothing is held: the daemon
+  logs it and tries again a minute later.
 
 `hall status` and the Kanban view in `hall web` show the backlog. Opening an
 item there shows its story: the request, the acceptance criteria, the

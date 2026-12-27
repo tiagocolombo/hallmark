@@ -111,6 +111,12 @@ When the human wants something recorded for later, not built now, add
 `--backlog`: `hall new "<request>" --backlog` (`--after H-0041` when it needs
 that item first). It has no worktree, so there is nothing to edit yet.
 
+On a project whose level is `autopilot` (`hall project new` makes them so),
+the daemon starts backlog items by itself within `[plan] wip`, so one may be
+built soon. `hall config get autopilot` shows the level; say so when you add
+to the backlog there. `hall config set autopilot assisted` keeps items
+waiting: run it only when the human asks.
+
 For a list of requests, `hall plan "<request>" "<request>"` plans them
 together. Show the human the plan, and once they agree run
 `hall plan apply P-1`, which puts its new items in the backlog.

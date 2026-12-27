@@ -156,9 +156,11 @@ pub fn next(repo: &Repo) -> Result<Response> {
 }
 
 /// [`next`] for the daemon (ADR 0084): what it did, and whether an item
-/// started. None when nothing can start. An item that fails to start is
-/// held with the reason, so the ones behind it aren't stuck and nobody
-/// tries it again and again; held items are skipped.
+/// started. None when nothing can start. An item whose branch is already
+/// there is held with the reason and how to clear it, so the ones behind it
+/// aren't stuck; held items are skipped. Any other failure, such as a broken
+/// worktree command, would hit every item: it is returned, and nothing is
+/// held.
 pub fn on_autopilot(repo: &Repo) -> Result<Option<(String, bool)>> {
     let who = crate::autopilot::ACTOR;
     let items = repo.index()?.items(false)?;
@@ -177,14 +179,20 @@ pub fn on_autopilot(repo: &Repo) -> Result<Option<(String, bool)>> {
             // Taken by a session meanwhile: the next one.
             Ok((_, false)) => {}
             Err(e) if e.code == ErrorCode::WipFull => return Ok(None),
-            Err(e) => {
-                let reason = format!("it couldn't start: {}", e.message);
+            // The one failure that is the item's own: see `checkout`.
+            Err(e) if e.code == ErrorCode::WrongState => {
+                let reason = format!(
+                    "it couldn't start: {}. To clear it: {}",
+                    e.message,
+                    e.next.join("; ")
+                );
                 let what = format!("{} held: {reason}", item.id);
                 let kind = HoldKind::Other;
                 let held = ev(who, Some(item.id), Body::Held { kind, reason });
                 repo.hall.append_item(item.id, &held)?;
                 return Ok(Some((what, false)));
             }
+            Err(e) => return Err(e),
         }
     }
     Ok(None)
