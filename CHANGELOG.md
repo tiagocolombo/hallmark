@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.43](https://github.com/tiagocolombo/hallmark/compare/v0.3.42...v0.3.43) - 2026-12-27
+
+### Fixed
+
+- Web diff tab: only the item's changes, and keep the scroll position ([#231](https://github.com/tiagocolombo/hallmark/pull/231))
+
 ## [0.3.42](https://github.com/tiagocolombo/hallmark/compare/v0.3.41...v0.3.42) - 2026-12-27
 
 ### Other
