@@ -70,6 +70,10 @@ pub fn keys(scope: Scope) -> Vec<Key> {
     let defs = schema.get("$defs").cloned().unwrap_or(Value::Null);
     let mut out = Vec::new();
     walk(&schema, &defs, "", None, &mut out);
+    let models = crate::models::claude_code();
+    for k in out.iter_mut().filter(|k| k.kind == Kind::String) {
+        k.values = crate::models::suggested(&k.key, &models);
+    }
     out.sort_by(|a, b| a.key.cmp(&b.key));
     out
 }
@@ -165,10 +169,7 @@ fn walk(node: &Value, defs: &Value, prefix: &str, help: Option<&str>, out: &mut 
         key: prefix.to_string(),
         kind,
         help,
-        values: match kind {
-            Kind::String => crate::models::suggested(prefix),
-            _ => words.unwrap_or(choices),
-        },
+        values: words.unwrap_or(choices),
     });
 }
 

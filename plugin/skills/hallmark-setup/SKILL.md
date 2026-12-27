@@ -83,7 +83,7 @@ are happy with.
    - `budget.review_model`, `budget.fix_model`, `budget.intake_model`,
      `budget.intake_fast_model` (default haiku, used when nothing else is
      open) and `budget.librarian_model`; their `values` are the models
-     Hallmark knows, as suggestions: any ID Claude Code accepts works;
+     Claude Code offers, as suggestions: any ID it accepts works;
    - `budget.daily` and `budget.per_item`: tokens such as `4M` or `800k`, or
      dollars such as `$15`. They default to `4M` and `800k`; `none` turns a
      cap off (unsetting the key brings the default back);

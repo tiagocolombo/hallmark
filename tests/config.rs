@@ -475,3 +475,62 @@ fn the_old_reviewer_key_is_ignored() {
     assert!(props.get("fixer").is_some(), "{}", s.stdout);
     assert!(props.get("reviewer").is_none(), "{}", s.stdout);
 }
+
+#[test]
+fn model_settings_follow_claude_codes_catalog() {
+    let env = Env::initialized();
+    let values = |key: &str| {
+        let r = env.hall(&env.repo, &["config", "list", key]);
+        entry(&r)["values"].clone()
+    };
+    let built_in = serde_json::json!(hallmark::models::CLAUDE_CODE);
+    assert_eq!(values("budget.review_model"), built_in);
+
+    let dir = env.root.join("claude/cache/model-catalog");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, age: u64, v: Value| {
+        let path = dir.join(name);
+        std::fs::write(&path, v.to_string()).unwrap();
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_modified(t).unwrap();
+    };
+    let listed = |ids: &[&str]| {
+        let all = ["fable", "opus", "sonnet", "haiku"].iter().chain(ids);
+        serde_json::json!(all.collect::<Vec<_>>())
+    };
+
+    write("floor.json", 0, serde_json::json!({ "version": 1 }));
+    std::fs::write(dir.join("broken.json"), "{").unwrap();
+    assert_eq!(values("budget.review_model"), built_in);
+
+    write(
+        "published.json",
+        0,
+        serde_json::json!({ "document": { "surfaces": { "cc": { "model_selector_config": [
+            { "models": [{ "id": "claude-opus-8" }] },
+        ] } } } }),
+    );
+    assert_eq!(values("budget.review_model"), listed(&["claude-opus-8"]));
+
+    // The account's own catalog wins over the published one, the newest first.
+    let account =
+        |models: Value| serde_json::json!({ "catalog": { "config": { "models": models } } });
+    write(
+        "new-cc.json",
+        60,
+        account(serde_json::json!([
+            { "id": "claude-opus-9" },
+            { "id": "claude-opus-1", "disabled": true },
+        ])),
+    );
+    write(
+        "old-cc.json",
+        3600,
+        account(serde_json::json!([{ "id": "claude-opus-7" }])),
+    );
+    assert_eq!(values("budget.review_model"), listed(&["claude-opus-9"]));
+    assert_eq!(values("budget.fix.fallback"), listed(&["claude-opus-9"]));
+    assert_eq!(values("verify")[0], "off");
+    assert_eq!(values("verify")[5], "claude-opus-9");
+}
