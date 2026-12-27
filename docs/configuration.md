@@ -123,6 +123,9 @@ wip = 3                   # items in development or waiting for you before `hall
 [plan]
 wip = 3                   # items in development or waiting for you before `hall start` refuses another; 0 for no limit
 
+[plan]
+wip = 3                   # items in development or waiting for you before `hall start` refuses another; 0 for no limit
+
 [budget]                       # runs are capped by default too (per-run max_usd)
 daily           = "4M"     # the whole loop, per UTC day; "none" for no cap
 per_item        = "800k"   # weighted by price (a cache read counts a tenth), or "$15"; "none" for no cap
