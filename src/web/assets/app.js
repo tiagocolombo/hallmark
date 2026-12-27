@@ -114,6 +114,7 @@ function runnable(cmd) {
   const a = split(cmd);
   if (a[0] !== 'hall' || !WEB.has(a[1])) return false;
   if (a.includes('--follow') || (a[1] === 'new' && a.includes('--open'))) return false;
+  if (a[1] === 'plan' && a[2] !== 'prioritize') return false;
   return true;
 }
 
