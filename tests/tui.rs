@@ -996,6 +996,32 @@ fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
 }
 
 #[test]
+fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
+    let env = Env::initialized();
+    let behind = git(&env.repo, &["rev-parse", "HEAD"]);
+    let origin = p(&env.root.join("origin.git"));
+    git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    git(&env.repo, &["remote", "add", "origin", &origin]);
+    commit_file(&env.repo, "theirs.txt", "someone else's work\n");
+    git(&env.repo, &["push", "-q", "origin", "main"]);
+    git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhooks.rs", "fn retry() { dedupe() }\n");
+
+    let mut app = load(&env, &env.repo);
+    select(&mut app, 1);
+    key(&mut app, KeyCode::Char('d'));
+    let d = app.diff.as_ref().unwrap();
+    assert!(
+        d.title.starts_with(&format!("{id} · diff origin/main...")),
+        "{}",
+        d.title
+    );
+    assert!(d.lines.iter().any(|l| l == "+fn retry() { dedupe() }"));
+    assert!(!d.lines.iter().any(|l| l.contains("theirs.txt")));
+}
+
+#[test]
 fn switches_repos_and_survives_odd_ones() {
     let env = building();
     more_repos(&env);

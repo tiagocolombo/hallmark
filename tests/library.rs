@@ -659,6 +659,31 @@ fn the_librarian_distils_a_closed_item_into_the_local_store() {
 }
 
 #[test]
+fn the_librarian_is_told_only_the_items_paths_while_the_local_base_is_behind() {
+    let env = Env::initialized();
+    let behind = git(&env.repo, &["rev-parse", "HEAD"]);
+    let origin = common::p(&env.root.join("origin.git"));
+    git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    git(&env.repo, &["remote", "add", "origin", &origin]);
+    common::commit_file(&env.repo, "theirs.txt", "someone else's work\n");
+    git(&env.repo, &["push", "-q", "origin", "main"]);
+    git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    let id = closed_item(&env, "Retry webhooks");
+    let wt = env.hall(&env.repo, &["status", &id]).json["worktree"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    common::commit_file(Path::new(&wt), "webhook.txt", "retry 6 times\n");
+
+    let script = env.script(json!([librarian_step(json!([]), json!([]))]));
+    let r = env.hall_fake(&env.repo, &script, &["library", "distill", &id]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let prompt = env.fake_calls()[0]["prompt"].as_str().unwrap().to_string();
+    assert!(prompt.contains("- webhook.txt"), "{prompt}");
+    assert!(!prompt.contains("theirs.txt"), "{prompt}");
+}
+
+#[test]
 fn the_librarian_updates_rather_than_duplicates() {
     let env = Env::initialized();
     seed(&env);
