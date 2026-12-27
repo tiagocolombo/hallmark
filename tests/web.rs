@@ -604,6 +604,17 @@ fn the_loop_card_says_where_its_items_are() {
     assert!(!js.contains("esc(d.hud.daemon"));
 }
 
+/// The Usage tab says what planning cost under the table, or nothing.
+#[test]
+fn an_items_usage_tab_says_what_planning_cost() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("const planning = r.reply.planning_usd;"));
+    assert!(js.contains(
+        "+ (planning ? `<p class=\"small muted\">Planning it cost ${usd(planning)} more, booked \
+         to the Front Desk.</p>` : '');"
+    ));
+}
+
 #[test]
 fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
     let env = Env::initialized();
