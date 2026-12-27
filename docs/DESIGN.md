@@ -465,7 +465,7 @@ needs_person  = "hold"          # or "note": the reviewer's request is noted, no
 [intake]
 split          = "auto"         # the Front Desk plans requests; or "off"
 max_parts      = 4
-max_item_lines = 400            # the most a merge may grow an item to (ADR 0068)
+max_item_lines = 400            # the most a merge may grow an item to; more is sliced (ADR 0068)
 
 [plan]
 wip = 3                         # items in progress before `hall start` refuses another; 0 for no limit
@@ -845,7 +845,13 @@ each over the whole list, on `schemas/stories.json` and
 decision, runs each decision through the rules above (`intake::check`; merges
 into one item add up), keeps a group under the line limit and on one side of
 `security_review`, and breaks circles in `after`. What fails becomes one new
-item per story, and `changed` says why. The plan is a journal of its own,
+item per story, and `changed` says why. A `new` or `follow_up` still estimated
+over the line limit is sliced (`src/slices.rs`): one more run of the Lead, on
+`schemas/slices.json`, with only those decisions in its prompt.
+`slices::cut` checks the answer (two or more, each under the limit with
+criteria of its own, every criterion covered) and puts the slices in place,
+each `after` the one before. Hallmark picks this method from the estimate, so
+a plan in which everything fits pays nothing for it. The plan is a journal of its own,
 `plans/P-0001/events.jsonl` (`stories`, `planned`, then one `applied`
 per decision carried out), folded by `plans::fold`;
 it isn't in the SQLite index. Nothing falls back here: a run that fails or

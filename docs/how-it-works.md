@@ -296,6 +296,10 @@ weigh what the work costs: the fewest items a review can hold well, simple
 code that reuses what is there, and a criterion that bounds the CPU, memory
 or model usage of anything that runs often or handles a lot. It creates nothing yet.
 
+Work too large for one review (over `[intake] max_item_lines`) is cut into
+slices: smaller items built in order, each on the one before, and each
+leaving something that works. Together they cover everything you asked for.
+
 When a request can't be turned into criteria without a decision of yours, the
 Product Manager doesn't guess. It holds the story with a question, usually
 with a few options and the one it recommends. The question is in your inbox,
@@ -337,28 +341,6 @@ nothing goes stale while it waits.
 item there shows its story: the request, the acceptance criteria, the
 estimate and what it waits for (each with its state), with buttons to start it
 and set its priority. The daemon
-never starts an item from it.
-
-## The backlog
-
-Work you want but won't start now goes to the backlog: `hall new "<request>"
---backlog`. The item is planned like any other and keeps its criteria,
-priority, estimate and what it waits for, but it has no branch yet, so
-nothing goes stale while it waits.
-
-- `hall start H-0042` starts one, and `hall next --start` the next one that
-  can start: `now` before `next` before `later`, then the oldest.
-  `hall plan prioritize H-0042 now` moves it, and no plan moves it back.
-- Hallmark decides by itself whether the new branch stacks. If the item waits
-  for another whose PR is still open, it starts on that PR's branch, and its
-  own PR targets it. If that work merged meanwhile, or there was none, it
-  starts from the latest base. The reply says which, and why. This is a rule
-  in code: it uses no model.
-- An item that waits for one not finished can't start.
-- At most three items are in progress at once (`[plan] wip`), so work gets
-  finished before more is opened. `--force` passes the limit once.
-
-`hall status` and the Kanban view in `hall web` show the backlog. The daemon
 never starts an item from it.
 
 ## Parallel parts

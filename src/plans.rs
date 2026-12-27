@@ -202,8 +202,8 @@ pub struct Step {
     pub after: Vec<After>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// Lines added plus removed. Absent when Hallmark replaced the Lead's
-    /// decision, which leaves no estimate for this story alone.
+    /// Lines added plus removed. Absent when Hallmark took a group apart,
+    /// which leaves no estimate for each story alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_lines: Option<u64>,
     /// The Lead's advice to whoever builds it: the simplest way in, what to
@@ -212,6 +212,10 @@ pub struct Step {
     pub approach: String,
     /// The Lead's reason, or why Hallmark made it one new item.
     pub reason: String,
+    /// Which part of its stories it builds, when they are too large for one
+    /// review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<crate::slices::Slice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1047,6 +1051,7 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
                 estimate_lines: (r.estimate_lines > 0).then_some(r.estimate_lines),
                 approach: r.approach.trim().to_string(),
                 reason: r.reason.trim().to_string(),
+                slice: None,
             });
             continue;
         };
@@ -1064,10 +1069,15 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
                 format!("stories {}", list(&stories[i]))
             },
         ));
+        // One story keeps its estimate; a group's says nothing of each.
+        let lines = (stories[i].len() == 1 && r.estimate_lines > 0).then_some(r.estimate_lines);
         for s in own {
             let n = steps.len() as u32 + 1;
             placed.insert(s);
-            steps.push(alone(n, s, after[i].clone(), why));
+            steps.push(Step {
+                estimate_lines: lines,
+                ..alone(n, s, after[i].clone(), why)
+            });
         }
     }
     for s in 1..=count {
@@ -1157,6 +1167,7 @@ fn alone(n: u32, s: u32, after: Vec<After>, why: &str) -> Step {
         // The advice was for the decision as a whole.
         approach: String::new(),
         reason: format!("{why}; planned as one new item"),
+        slice: None,
     }
 }
 
@@ -1231,6 +1242,7 @@ mod tests {
             estimate_lines: None,
             approach: String::new(),
             reason: String::new(),
+            slice: None,
         };
         let story = |n| Planned {
             n,

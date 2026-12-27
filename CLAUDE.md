@@ -110,6 +110,7 @@ src/
   watchman.rs, assayer/, fixer.rs, shipper.rs, resume.rs, notify/,
   library/       the workers
   replan.rs      planning held stories again once their questions are answered
+  slices.rs      cutting a planned item too large for one review (ADR 0068)
   intake.rs      the Front Desk's plan: parallel parts (ADR 0024)
   backlog.rs     the backlog: its order, and what a started item stacks on
                  (ADR 0068)

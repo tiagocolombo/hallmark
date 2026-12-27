@@ -760,13 +760,8 @@ fn list(
         });
     }
 
-    let mut prompt = list_prompt(
-        &repo.name,
-        &stories,
-        &repo_map(&repo.main_root, &repo.config.base),
-        &board_text,
-        max_lines,
-    );
+    let map = repo_map(&repo.main_root, &repo.config.base);
+    let mut prompt = list_prompt(&repo.name, &stories, &map, &board_text, max_lines);
     if let Some(x) =
         crate::extensions::prompt(&repo.config.extensions, crate::extensions::Role::Planner)
     {
@@ -780,7 +775,27 @@ fn list(
         )
     })?;
     let raw = crate::plans::set_aside(got.decisions, &held);
-    let (decisions, mut changed) = crate::plans::check(raw, count, &checks);
+    let (mut decisions, mut changed) = crate::plans::check(raw, count, &checks);
+    let large = crate::slices::too_large(&decisions, &stories, max_lines);
+    if !large.is_empty() {
+        let prompt = crate::slices::prompt(
+            &whose(&repo.name),
+            &large,
+            &decisions,
+            &stories,
+            &map,
+            max_lines,
+        );
+        // The plan stands without it: a run that fails leaves them whole.
+        let answer = ask("intake", "schemas/slices.json", prompt)
+            .map_err(|e| e.message)
+            .and_then(|v| {
+                serde_json::from_value(v).map_err(|e| format!("the slices were unreadable ({e})"))
+            });
+        let whole;
+        (decisions, whole) = crate::slices::cut(decisions, &stories, &large, answer, max_lines);
+        changed.extend(whole);
+    }
     changed.extend(dropped);
     Ok(ListOutcome {
         stories,

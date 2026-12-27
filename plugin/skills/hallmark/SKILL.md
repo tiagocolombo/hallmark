@@ -123,11 +123,6 @@ options and the recommended answer, and pass on what they say with
 `hall answer Q-3 <answer>`. Never answer for them. The daemon then plans
 those stories again; `hall plan apply P-1` makes their items.
 
-When the plan has questions (`plan.held`), ask the human each one, with its
-options and the recommended answer, and pass on what they say with
-`hall answer Q-3 <answer>`. Never answer for them. The daemon then plans
-those stories again; `hall plan apply P-1` makes their items.
-
 `hall start <id>` starts one, and `hall next --start` the next one that can
 start. Work in the `worktree` it returns, and build what its `request` says to
 its `criteria`. With `--backlog`, a request the Lead would merge into started
