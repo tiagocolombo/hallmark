@@ -338,7 +338,7 @@ impl Render for PlanOut {
             );
         }
         if !p.changed.is_empty() {
-            s.push_str("\nHallmark changed the Lead's plan:\n");
+            s.push_str("\nHallmark's notes on this plan:\n");
             for c in &p.changed {
                 let _ = writeln!(s, "  - {c}");
             }
