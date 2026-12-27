@@ -242,7 +242,7 @@ impl<'a> Lookup<'a> {
         let Ok(Some(d)) = self.ix.item(id) else {
             return false;
         };
-        d.hallmark_sha.as_deref().is_some_and(&has)
+        d.hallmark_sha.as_deref().is_some_and(has)
             || d.pr_url
                 .as_deref()
                 .and_then(|url| crate::gh::pr(root, url).ok())
