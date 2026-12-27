@@ -279,6 +279,11 @@ fn planning_again_that_fails_is_tried_twice_and_says_so() {
     assert!(r.json["plan"].get("held").is_none());
     let inbox = ok(&env, &["inbox"]).to_string();
     assert!(!inbox.contains("replan_failed"), "{inbox}");
+
+    // A mark left by a run stopped midway goes with the same command.
+    std::fs::write(plan_file(&env, "gave-up"), "it failed").unwrap();
+    run(&env, json!([]), &["plan", "again", "P-1"]);
+    assert!(!plan_file(&env, "gave-up").exists());
 }
 
 fn plan_file(env: &Env, name: &str) -> std::path::PathBuf {
@@ -374,7 +379,9 @@ fn a_cap_or_a_usage_limit_is_not_a_failed_try() {
     ok(&env, &["budget", "--set", "intake.daily=1"]);
     let before = env.fake_calls().len();
     for _ in 0..3 {
-        tick(&env, again());
+        // A spent cap is said, not passed over as nothing to do.
+        let said = tick(&env, again()).stdout.to_lowercase();
+        assert!(said.contains("budget"), "{said}");
     }
     assert_eq!(again_fails("error")["code"], "BUDGET_EXCEEDED");
     assert_eq!(env.fake_calls().len(), before);
@@ -392,7 +399,11 @@ fn a_cap_or_a_usage_limit_is_not_a_failed_try() {
     // The failed cap run above was a real try; a usage limit isn't one.
     let tries = plan(&env)["replan_failed"].as_array().unwrap().len();
     tick(&env, json!([{"role": "pm", "fail": "rate_limit"}]));
-    again_fails("rate_limit");
+    // Only the daemon's waiting plans are planned after a reset, so a run by
+    // hand promises nothing.
+    let e = again_fails("rate_limit");
+    let message = e["message"].as_str().unwrap();
+    assert!(message.contains("run `hall plan again`"), "{message}");
     let p = plan(&env);
     assert_eq!(p["replan_failed"].as_array().unwrap().len(), tries, "{p}");
     assert!(plan_file(&env, "waiting").exists());

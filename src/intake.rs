@@ -657,7 +657,7 @@ fn list(
                         vec![AGAIN, "hall inbox"],
                     ),
                     false => (
-                        "your answers stay, and it is planned again after the reset",
+                        "your answers stay; run `hall plan again` for it after the reset",
                         vec!["hall inbox"],
                     ),
                 };

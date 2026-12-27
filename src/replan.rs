@@ -61,6 +61,8 @@ pub fn now(repo: &Repo, id: &str) -> Result<Plan> {
     let claim = plans::claim(&repo.hall, id)?;
     let plan = plans::load(&repo.hall, id)?;
     if plan.held.is_empty() {
+        // A run stopped midway can leave the marks behind.
+        plans::settled(&repo.hall, id);
         return Ok(plan);
     }
     if claim.is_none() {

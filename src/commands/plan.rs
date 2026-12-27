@@ -509,11 +509,38 @@ mod tests {
         );
         let out = ApplyOut {
             changed: false,
-            plan,
+            plan: plan.clone(),
         };
         assert_eq!(
             out.render(),
             format!("Nothing more of P-0001 can be applied yet.\n\nD1 waits for Q-1\n{failed}")
+        );
+
+        let mut plan = plan;
+        plan.replan_failed.clear();
+        if let Some(q) = plan.stories[0].question.as_mut() {
+            q.answer = Some("Twelve".into());
+        }
+        let out = PlanOut {
+            created: false,
+            plan: plan.clone(),
+        };
+        assert_eq!(
+            out.render(),
+            "P-0001 · 1 story in 1 decision · proposed, nothing is created yet\n\
+             \nD1 new · held for Q-1\n   It waits.\n   1. Cap [next]\n      \
+             Q-1? How many?\n        recommended: Ten\n        answered: Twelve\n\
+             \nEvery question is answered: the daemon plans the held stories again, or run \
+             hall plan again P-0001\n"
+        );
+        let out = ApplyOut {
+            changed: false,
+            plan,
+        };
+        assert_eq!(
+            out.render(),
+            "Nothing more of P-0001 can be applied yet.\n\n\
+             D1 waits to be planned again with your answer to Q-1\n"
         );
     }
 
