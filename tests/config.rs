@@ -546,7 +546,7 @@ fn published(id: &str) -> Value {
     ] } } } })
 }
 
-fn models_check(r: &common::Reply) -> Value {
+fn models_check(r: &crate::common::Reply) -> Value {
     r.json["checks"]
         .as_array()
         .unwrap()
@@ -592,7 +592,7 @@ fn the_catalog_is_read_from_dot_claude_in_home_by_default() {
         c.env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &home)
             .args(args);
-        common::reply(c.output().unwrap())
+        crate::common::reply(c.output().unwrap())
     };
     let r = run(&["config", "list", "budget.review_model"]);
     let values = entry(&r)["values"].as_array().unwrap().clone();
