@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.49](https://github.com/tiagocolombo/hallmark/compare/v0.3.48...v0.3.49) - 2026-12-27
+
+### Added
+
+- Let the PM ask the person before it writes criteria, ADR 0068 step 4 (g… ([#246](https://github.com/tiagocolombo/hallmark/pull/246))
+
 ## [0.3.48](https://github.com/tiagocolombo/hallmark/compare/v0.3.47...v0.3.48) - 2026-12-27
 
 ### Added
