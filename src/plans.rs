@@ -1444,9 +1444,10 @@ mod tests {
             card("H-0001", State::Development, 200),
             card("H-0002", State::Review, 10),
         ];
+        let titles: Vec<String> = (1..=count).map(|n| format!("S{n}")).collect();
         check(
             raws,
-            &vec!["S"; count as usize],
+            &titles.iter().map(String::as_str).collect::<Vec<_>>(),
             &Checks {
                 board: &board,
                 max_lines: 400,
@@ -1682,10 +1683,9 @@ mod tests {
             shape(&steps),
             ["D1 new [1]", "D2 new [2]", "D3 new [3] after D1 after D2"]
         );
-        assert!(
-            changed.last().unwrap().contains("would wait for itself"),
-            "{changed:?}"
-        );
+        let last = changed.last().unwrap();
+        assert!(last.starts_with("\"S1\" no longer waits"), "{changed:?}");
+        assert!(last.contains("would wait for itself"), "{changed:?}");
     }
 
     #[test]
