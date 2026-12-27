@@ -261,8 +261,15 @@ fn a_pause_skips_the_model_workers_until_it_ends() {
     let steps = r.json["steps"].as_array().unwrap();
     assert_eq!(steps.len(), hallmark::worker::ORDER.len());
     for s in steps {
-        let model = ["resume", "planner", "assayer", "fixer", "librarian"]
-            .contains(&s["worker"].as_str().unwrap());
+        let model = [
+            "resume",
+            "planner",
+            "assayer",
+            "fixer",
+            "builder",
+            "librarian",
+        ]
+        .contains(&s["worker"].as_str().unwrap());
         assert_eq!(s["skipped"].is_string(), model, "{s}");
     }
     assert!(

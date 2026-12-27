@@ -202,6 +202,10 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "The loop",
         &[
             ("fixer", ""),
+            (
+                "builder",
+                "Build items nobody works on with headless runs (the Builder)",
+            ),
             ("claude_args", ""),
             ("dev_commands", ""),
             (
@@ -288,6 +292,7 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "Model that plans when nothing else is open",
             ),
             ("budget.librarian_model", "Model that distils learnings"),
+            ("budget.build_model", "Model that builds items"),
             (
                 "budget.daily",
                 "Daily cap for the whole loop: tokens (4M) or dollars ($15), or none",
@@ -306,6 +311,7 @@ const ROLES: &[(&str, &str)] = &[
     ("fix", "fixes"),
     ("intake", "the Front Desk"),
     ("librarian", "the librarian"),
+    ("build", "the Builder"),
 ];
 
 /// Sections asked after the budget.
@@ -1353,7 +1359,7 @@ mod tests {
             "",                // update
             "",                // review_comment
         ];
-        answers.extend([""; 16]); // the loop: fixer … parallel.ship
+        answers.extend([""; 17]); // the loop: fixer … parallel.ship
         answers.extend([
             "2", // capture: ask
             "",  // capture.free
@@ -1368,11 +1374,12 @@ mod tests {
             "",     // intake model
             "",     // intake fast model
             "",     // librarian model
+            "",     // build model
             "lots", // daily: refused
             "2M",   // daily
             "-",    // per item: the default (already)
         ]);
-        answers.extend([""; 24]); // the four role tables
+        answers.extend([""; 30]); // the five role tables
         answers.push("y"); // Matt Pocock's skills
         answers.extend([""; 8]); // the Library
         answers.extend([""; 8]); // the sandbox

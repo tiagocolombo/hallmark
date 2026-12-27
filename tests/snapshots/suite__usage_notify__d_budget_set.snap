@@ -46,6 +46,14 @@ expression: v
       "used_usd": 0.0
     },
     {
+      "key": "budget.build.daily",
+      "level": "room",
+      "reached": false,
+      "room": "build",
+      "used": 0,
+      "used_usd": 0.0
+    },
+    {
       "key": "budget.daily",
       "level": "daily",
       "limit": "4M",
@@ -89,6 +97,13 @@ expression: v
       "model": "haiku",
       "role": "librarian",
       "timeout_secs": 1200
+    },
+    {
+      "key": "build",
+      "max_usd": 5.0,
+      "model": "sonnet",
+      "role": "builder",
+      "timeout_secs": 3600
     }
   ],
   "set": [

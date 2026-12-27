@@ -348,6 +348,9 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
                 format!("hall drop {id} --reason \"<why>\""),
                 "abandon it; the branch and journal stay",
             ));
+            if let Some(l) = lease.as_ref().filter(|l| l.role == crate::builder::ACTOR) {
+                running(repo, item, &mut n, l.acquired, &id, git);
+            }
         }
         State::AwaitingYou => {
             n.status = "waiting_for_you".into();
@@ -717,12 +720,17 @@ fn running(repo: &Repo, item: &Item, n: &mut Now, acquired: Timestamp, id: &str,
                     .unwrap_or_default()
             ));
         }
-        State::Fixing => {
-            let model = b.model(Role::Fixer);
-            n.doing = format!(
-                "Fixing, round {}: {model} is working in {}",
-                item.round, item.worktree
-            );
+        State::Fixing | State::Development => {
+            n.doing = if item.state == State::Fixing {
+                let model = b.model(Role::Fixer);
+                format!(
+                    "Fixing, round {}: {model} is working in {}",
+                    item.round, item.worktree
+                )
+            } else {
+                let model = b.model(Role::Builder);
+                format!("Building: {model} is working in {}", item.worktree)
+            };
             if git
                 && let Ok(last) = crate::git::run(
                     std::path::Path::new(&item.worktree),

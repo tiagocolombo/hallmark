@@ -603,6 +603,7 @@ fn role_name(role: &str) -> (usize, &'static str) {
     match role {
         "intake" => (0, "Front desk"),
         "dev" => (1, "Dev agent"),
+        "builder" => (1, "Builder"),
         "reviewer" => (2, "Principal engineer"),
         "fixer" => (3, "Fixer"),
         "delivery" => (4, "Delivery"),
@@ -629,7 +630,7 @@ fn model_name(model: &str) -> String {
 fn did(role: &str, events: &[Event]) -> String {
     let count = |f: fn(&Body) -> bool| events.iter().filter(|e| f(&e.body)).count();
     match role {
-        "dev" => {
+        "dev" | "builder" => {
             let n = count(|b| matches!(b, Body::Commit { .. }));
             if n > 0 {
                 format!("Built it: {n} commit{}", plural(n))

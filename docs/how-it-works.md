@@ -41,7 +41,7 @@ and `hall web` read (ADR 0080).
 | Room | What happens there | Who works there |
 | --- | --- | --- |
 | Front Desk | A request is planned against the open items: the Product Manager writes what done means, and the Lead makes it a new item (with a branch and a worktree), adds it to an open item, follows one up, or finds it already covered | `hall new`, `hall adopt`; the Product Manager and the Lead |
-| Workshop | You and the dev agent build it; each bench is a worktree | your Claude Code session |
+| Workshop | You and the dev agent build it; each bench is a worktree. With `builder = true`, a headless run builds an item no session works on ([The Builder](configuration.md#the-builder)) | your Claude Code session, or the Builder |
 | Your Office | Questions, "looks done?", escalations: your inbox | you (`hall inbox`) |
 | Post Room | Every handoff passes through and is recorded | the `hall` CLI, the watchman |
 | Records | The journal: every prompt, commit, check, verdict and decision | `hall log` |

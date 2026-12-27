@@ -489,6 +489,7 @@ fn resolve_key(key: &str) -> Option<(Option<&'static str>, &'static str, Kind)> 
         "intake_model" => return Some((None, "intake_model", Kind::Text)),
         "intake_fast_model" => return Some((None, "intake_fast_model", Kind::Text)),
         "librarian_model" => return Some((None, "librarian_model", Kind::Text)),
+        "build_model" => return Some((None, "build_model", Kind::Text)),
         _ => {}
     }
     let (table, field) = key.split_once('.')?;
@@ -510,8 +511,8 @@ fn resolve_key(key: &str) -> Option<(Option<&'static str>, &'static str, Kind)> 
 }
 
 const KEYS: &str = "daily, per_item, <role>.daily, <role>.max_usd, <role>.timeout, <role>.model, \
-                    <role>.effort, review_model, fix_model, intake_model, intake_fast_model, librarian_model \
-                    (roles: review, fix, intake, librarian)";
+                    <role>.effort, review_model, fix_model, intake_model, intake_fast_model, librarian_model, \
+                    build_model (roles: review, fix, intake, librarian, build)";
 
 /// Applies `key=value` settings to `.hallmark.toml` text with toml_edit,
 /// keeping comments and layout. `none` (or `off`) removes a cap, and turns

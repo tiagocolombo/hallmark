@@ -52,7 +52,7 @@ impl Render for PrioritizedOut {
 /// `hall plan prioritize <id> <priority>`: your call, kept over any plan's.
 fn prioritize(repo: &Repo, id: &str, priority: &str) -> Result<Response> {
     let id: ItemId = id.parse()?;
-    crate::repo::deny_fixer("plan prioritize", id)?;
+    crate::repo::deny_worker("plan prioritize", id)?;
     let (item, changed) = repo.hall.transact(id, |item, _| {
         if item.state.is_terminal() {
             return Err(super::flow::wrong_state(

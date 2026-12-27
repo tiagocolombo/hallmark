@@ -370,31 +370,8 @@ fn with_summary(mut reason: String, summary: &str) -> String {
     reason
 }
 
-/// Records a failed fixer attempt the way `run_metered` does: the first
-/// failure in a row is retried on the next tick, the second holds the item.
 fn failed(repo: &Repo, id: ItemId, reason: String) -> Result<Progress> {
-    let attempt = runner::failures_in_a_row(&repo.hall.read_item(id)?, "fixer") + 1;
-    append(
-        repo,
-        id,
-        Body::RunFailed {
-            role: "fixer".into(),
-            reason: reason.clone(),
-            attempt,
-        },
-    )?;
-    repo.hall
-        .live(&format!("{id} fixer failed (attempt {attempt}): {reason}"));
-    if attempt >= 2 {
-        hold(
-            repo,
-            id,
-            HoldKind::RunFailed,
-            format!("the fixer failed twice: {reason}"),
-        )?;
-        return Ok(Progress::worked(format!("{id} held: {reason}")));
-    }
-    Ok(Progress::worked(format!("{id} fixer failed: {reason}")))
+    runner::failed(repo, id, ACTOR, reason)
 }
 
 fn hold(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<()> {

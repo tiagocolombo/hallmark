@@ -359,6 +359,7 @@ pub fn room_label(key: &str) -> &str {
         "repair" => "Repair Shop",
         "front" => "Front Desk",
         "library" => "Library",
+        "build" => "Builder",
         "" => "(none)",
         k => k,
     }
@@ -371,6 +372,7 @@ pub fn room_role(key: &str) -> Option<Role> {
         "repair" => Some(Role::Fixer),
         "front" => Some(Role::Intake),
         "library" => Some(Role::Librarian),
+        "build" => Some(Role::Builder),
         _ => None,
     }
 }

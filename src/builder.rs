@@ -1,0 +1,268 @@
+//! The Builder (ADR 0084): develops an item nobody works on, in its
+//! worktree, with a headless run. Off unless `builder = true`.
+//!
+//! One tick claims one item in development that no session works on and runs
+//! the `builder` plugin agent with the request, the criteria and the Lead's
+//! advice. As with the fixer, **a script decides when it's done**: the item
+//! left development because the run called `hall propose-ready`, or the run
+//! failed. The next tick retries once; the second failure holds the item.
+
+use std::path::{Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::config::Role;
+use crate::error::Result;
+use crate::event::{Body, Event, short};
+use crate::item::{HoldKind, Item, State};
+use crate::lease;
+use crate::repo::Repo;
+use crate::runner::{self, Failure, Metered};
+use crate::worker::{Progress, WorkerCtx};
+
+/// The run role, the lease role and the actor of the Builder's events.
+pub const ACTOR: &str = "builder";
+
+/// How long an item is in development before the Builder takes it: a session
+/// that just ran `hall new` or `hall start` joins it within this.
+const GRACE: SignedDuration = SignedDuration::from_secs(60);
+
+/// Whether the Builder may develop `i`: in development, no session on it,
+/// not someone's adopted branch, and no Delivery office work waiting.
+/// Parallel parts and their parents belong to the session that split them.
+pub fn buildable(i: &Item, items: &[Item], now: Timestamp) -> bool {
+    i.state == State::Development
+        && !i.attended
+        && !i.adopted
+        && i.hold.is_none()
+        && i.parent.is_none()
+        && i.rebase.is_none()
+        && i.feedback.is_none()
+        && i.ci_fix.is_none()
+        && now.duration_since(i.state_since) >= GRACE
+        && !items.iter().any(|c| c.parent == Some(i.id))
+}
+
+pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
+    let repo = ctx.repo;
+    if !repo.config.builder {
+        return Ok(Progress::Idle);
+    }
+    let ttl =
+        SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Builder).max(60) + 600);
+    let Some((item, _)) = lease::claim_next(repo, ACTOR, &ctx.holder, ttl, None)? else {
+        return Ok(Progress::Idle);
+    };
+    // Folded fresh under the lease: a session may have joined since.
+    let r = if buildable(&item, &[], crate::worker::now()) {
+        work(ctx, &item)
+    } else {
+        Ok(Progress::Idle)
+    };
+    let _ = lease::release(&repo.hall, item.id, &ctx.holder);
+    r
+}
+
+fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
+    let repo = ctx.repo;
+    let id = item.id;
+    let wt = PathBuf::from(&item.worktree);
+    if !wt.is_dir() {
+        return hold(
+            repo,
+            item,
+            format!(
+                "the worktree {} is missing; the Builder can't work",
+                item.worktree
+            ),
+        );
+    }
+    let events = repo.hall.read_item(id)?;
+    let ran_before = events
+        .iter()
+        .rev()
+        .take_while(|e| e.body.action().is_none())
+        .any(|e| matches!(&e.body, Body::RunFailed { role, .. } if role == ACTOR));
+    // Changes no Builder run left are someone's work, never ours to commit:
+    // new files too, which `git::dirty_files` leaves out.
+    let dirty: Vec<String> = crate::git::run(&wt, &["status", "--porcelain"])?
+        .lines()
+        .map(|l| l.get(3..).unwrap_or(l).to_string())
+        .collect();
+    if !dirty.is_empty() && !ran_before {
+        return hold(
+            repo,
+            item,
+            format!(
+                "someone is changing its worktree ({}); the Builder leaves it alone",
+                dirty.join(", ")
+            ),
+        );
+    }
+
+    let mut req = runner::request(
+        repo,
+        Role::Builder,
+        Some(ACTOR),
+        prompt(repo, item, &events, &dirty),
+        &wt,
+    )?;
+    req.permission_mode = Some("acceptEdits".into());
+    req.allowed_tools = tools(&repo.config.run_commands());
+    req.env.extend(crate::fixer::path_with_hall());
+    let run = runner::run_metered(repo, ctx.runner, Some(id), &req)?;
+    match &run {
+        Metered::Blocked(stop) => return Ok(stop.progress()),
+        Metered::Failed {
+            failure: Failure::RateLimited { until },
+            ..
+        } => {
+            return Ok(Progress::Pause {
+                reason: "Claude's plan limit".into(),
+                until: *until,
+            });
+        }
+        _ => {}
+    }
+    // The item moving is what counts, even when the run then failed.
+    let now = repo.hall.load_item(id)?;
+    let proposed = now.state != State::Development;
+    if proposed || matches!(run, Metered::Done(_)) {
+        let words = crate::words::pending(&events, ACTOR);
+        crate::words::delivered(repo, id, ACTOR, words.as_ref(), &events)?;
+    }
+    if proposed {
+        return Ok(Progress::worked(match now.frozen_sha.as_deref() {
+            Some(sha) => format!("{id} built and sent to review at {}", short(sha)),
+            None => format!("{id} built; it waits for your call"),
+        }));
+    }
+    match run {
+        // `run_metered` recorded it, and held the item on the second.
+        Metered::Failed { failure, held, .. } => Ok(Progress::worked(format!(
+            "{id} builder run failed{}: {}",
+            if held { " (held)" } else { "" },
+            failure.describe()
+        ))),
+        Metered::Done(o) => {
+            let said = o
+                .result
+                .and_then(|r| r.result)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" — {}", crate::output::clip(&s, 240)))
+                .unwrap_or_default();
+            runner::failed(
+                repo,
+                id,
+                ACTOR,
+                format!("the builder ended without `hall propose-ready`{said}"),
+            )
+        }
+        Metered::Blocked(stop) => Ok(stop.progress()),
+    }
+}
+
+fn hold(repo: &Repo, item: &Item, reason: String) -> Result<Progress> {
+    let what = format!("{} held: {reason}", item.id);
+    repo.hall.append_item(
+        item.id,
+        &Event::new(
+            ACTOR,
+            Some(item.id),
+            Body::Held {
+                kind: HoldKind::Other,
+                reason,
+            },
+        ),
+    )?;
+    Ok(Progress::worked(what))
+}
+
+/// The fixer's tools, with `hall propose-ready` in place of its commands.
+fn tools(commands: &[String]) -> Vec<String> {
+    let mut t = crate::fixer::tools(commands);
+    t.retain(|r| r != "Bash(hall findings:*)" && r != "Bash(hall fixed:*)");
+    t.push("Bash(hall propose-ready:*)".into());
+    t.push("Bash(hall extensions show:*)".into());
+    t
+}
+
+/// The run's prompt: everything it needs, since the agent replaces the
+/// default system prompt (docs/spikes.md, spike 3).
+fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String]) -> String {
+    let id = item.id;
+    let mut s = format!(
+        "Build Hallmark item {id} \"{}\".\n\n\
+         - Worktree (your only workspace; you are already in it): {}\n\
+         - Branch: {} · base: {}\n",
+        item.title, item.worktree, item.branch, item.base,
+    );
+    // The Lead's advice is part of the request.
+    match crate::event::request_with_criteria(events) {
+        Some(r) => s.push_str(&format!("\n## The request\n\n{}\n", r.trim())),
+        None => s.push_str("\nThe title is the whole request.\n"),
+    }
+    if let Some(w) = crate::words::pending(events, ACTOR) {
+        s.push_str(&format!("\n{}", w.section));
+    }
+    // Only a failure since the item last moved or was released is news.
+    if runner::failures_in_a_row(events, ACTOR) > 0
+        && let Some(reason) = events.iter().rev().find_map(|e| match &e.body {
+            Body::RunFailed { role, reason, .. } if role == ACTOR => Some(reason),
+            _ => None,
+        })
+    {
+        s.push_str(&format!(
+            "\n## Your previous run failed\n\n{reason}\n\
+             Its commits are on the branch (`git log`): go on from there, and don't repeat \
+             that failure.\n"
+        ));
+    }
+    if !dirty.is_empty() {
+        s.push_str(&format!(
+            "\nAn earlier run left uncommitted changes, yours to finish or undo: {}.\n",
+            dirty.join(", ")
+        ));
+    }
+    if let Some(x) = crate::extensions::session(&repo.config.extensions) {
+        s.push_str(&format!("\n{x}\n"));
+    }
+    let gates: Vec<String> = repo.config.gates.iter().map(|g| format!("`{g}`")).collect();
+    s.push_str("\n## When you are done\n\n1. Commit everything with git in this worktree.\n");
+    if gates.is_empty() {
+        s.push_str("2. This repo has no configured gates; run its tests if you can.\n");
+    } else {
+        s.push_str(&format!(
+            "2. The gates: {}. Hallmark runs every one in full on your commit. While building, \
+             run only the related tests: a test gate narrowed by adding arguments to the end of \
+             its command. Before you propose, run the quick gates (format, lint, types) in \
+             full.\n",
+            gates.join(", ")
+        ));
+    }
+    s.push_str(&format!(
+        "3. Run `hall propose-ready {id} --summary \"…\" --why \"…\" --how \"…\"{}`. A run that \
+         ends without it counts as failed.\n\n\
+         Never push, never open a PR, never run `hall ready`.\n",
+        if item.has_criteria {
+            " --tested \"<how each criterion is met>\""
+        } else {
+            ""
+        }
+    ));
+    s
+}
+
+/// What the Builder's own session is told when it starts, instead of the
+/// notes for a person's session: its prompt already has the request.
+pub fn session_note(item: &Item) -> String {
+    format!(
+        "Hallmark: you are the Builder for {} \"{}\" in worktree {}. Build it there, commit, and \
+         end with `hall propose-ready {}`. Never push.",
+        item.id,
+        item.title,
+        crate::paths::display(Path::new(&item.worktree)),
+        item.id
+    )
+}

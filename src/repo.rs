@@ -192,14 +192,15 @@ pub fn headless() -> bool {
     std::env::var_os("HALL_HEADLESS").is_some()
 }
 
-/// Refuses `hall <cmd>` for `id` inside a headless fixer run: the fixer
-/// fixes and records what it fixed; sending work to review, recording a
+/// Refuses `hall <cmd>` for `id` inside a headless fixer or Builder run:
+/// they fix or build and say so; sending work to review, recording a
 /// verdict, retrying and dropping belong to the loop and to you.
-pub fn deny_fixer(cmd: &str, id: ItemId) -> Result<()> {
-    if headless() && actor() == "fixer" {
+pub fn deny_worker(cmd: &str, id: ItemId) -> Result<()> {
+    let actor = actor();
+    if headless() && matches!(actor.as_str(), "fixer" | "builder") {
         return Err(HallError::new(
             ErrorCode::GateDenied,
-            format!("`hall {cmd}` doesn't run inside the fixer's run"),
+            format!("`hall {cmd}` doesn't run inside the {actor}'s run"),
         )
         .next([format!("hall status {id}")]));
     }

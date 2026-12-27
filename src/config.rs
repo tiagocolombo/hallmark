@@ -65,6 +65,10 @@ pub struct Config {
     /// in the item's worktree, such as Ralph Orchestrator. Placeholders:
     /// {id} {worktree} {findings_file} (JSON from `hall findings`).
     pub fixer: String,
+    /// The Builder (ADR 0084): the daemon develops an item in development
+    /// that no session works on, with a headless run. `false`: only your
+    /// sessions build.
+    pub builder: bool,
     /// Extra arguments for every headless `claude -p` run. Flags that would
     /// loosen a run's permissions or sandbox are refused (ADR 0053).
     pub claude_args: Vec<String>,
@@ -152,6 +156,7 @@ impl Default for Config {
             gates_timeout: "20m".into(),
             dev_commands: Vec::new(),
             fixer: "claude -p".into(),
+            builder: false,
             claude_args: Vec::new(),
             sandbox: Sandbox::default(),
             max_rejects: 3,
@@ -380,6 +385,8 @@ pub struct Budget {
     /// board to plan against. A `[budget.intake] model` still wins over it.
     pub intake_fast_model: String,
     pub librarian_model: String,
+    /// The Builder's (ADR 0084).
+    pub build_model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<RoleBudget>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -388,6 +395,8 @@ pub struct Budget {
     pub intake: Option<RoleBudget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub librarian: Option<RoleBudget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<RoleBudget>,
 }
 
 /// `[budget] daily` when the repo doesn't set it.
@@ -416,7 +425,7 @@ fn cap_or_none_str<S: serde::Serializer>(
     s.serialize_str(v.as_deref().unwrap_or("none"))
 }
 
-/// The four budgeted model roles, and the room each one works in.
+/// The budgeted model roles, and the room each one works in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -424,6 +433,7 @@ pub enum Role {
     Fixer,
     Intake,
     Librarian,
+    Builder,
 }
 
 impl Role {
@@ -433,6 +443,7 @@ impl Role {
             Role::Fixer => "fixer",
             Role::Intake => "intake",
             Role::Librarian => "librarian",
+            Role::Builder => "builder",
         }
     }
 
@@ -445,6 +456,7 @@ impl Role {
             Role::Fixer => 2.0,
             Role::Intake => 0.50,
             Role::Librarian => 0.20,
+            Role::Builder => 5.0,
         }
     }
 
@@ -455,6 +467,7 @@ impl Role {
             Role::Fixer => "repair",
             Role::Intake => "front",
             Role::Librarian => "library",
+            Role::Builder => "build",
         }
     }
 }
@@ -466,6 +479,7 @@ impl Budget {
             Role::Fixer => self.fix.as_ref(),
             Role::Intake => self.intake.as_ref(),
             Role::Librarian => self.librarian.as_ref(),
+            Role::Builder => self.build.as_ref(),
         }
     }
 
@@ -479,6 +493,7 @@ impl Budget {
             Role::Fixer => self.fix_model.clone(),
             Role::Intake => self.intake_model.clone(),
             Role::Librarian => self.librarian_model.clone(),
+            Role::Builder => self.build_model.clone(),
         }
     }
 
@@ -501,13 +516,15 @@ impl Budget {
         self.role(r).and_then(|b| b.effort.clone())
     }
 
-    /// The per-run time limit in seconds (default 20 minutes; intake 3).
+    /// The per-run time limit in seconds (default 20 minutes; intake 3, the
+    /// Builder 60).
     pub fn timeout_secs(&self, r: Role) -> i64 {
         self.role(r)
             .and_then(|b| b.timeout.as_deref())
             .and_then(parse_duration)
             .unwrap_or(match r {
                 Role::Intake => 180,
+                Role::Builder => 3600,
                 _ => 1200,
             })
     }
@@ -523,10 +540,12 @@ impl Default for Budget {
             intake_model: "sonnet".into(),
             intake_fast_model: "haiku".into(),
             librarian_model: "haiku".into(),
+            build_model: "sonnet".into(),
             review: None,
             fix: None,
             intake: None,
             librarian: None,
+            build: None,
         }
     }
 }
