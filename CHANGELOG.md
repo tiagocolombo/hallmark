@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.41](https://github.com/tiagocolombo/hallmark/compare/v0.3.40...v0.3.41) - 2026-12-27
+
+### Added
+
+- hall eval --role pm: score the planner on labelled requests ([#229](https://github.com/tiagocolombo/hallmark/pull/229))
+
 ## [0.3.40](https://github.com/tiagocolombo/hallmark/compare/v0.3.39...v0.3.40) - 2026-12-26
 
 ### Other
