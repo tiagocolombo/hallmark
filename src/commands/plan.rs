@@ -221,16 +221,6 @@ fn paragraphs(text: &str) -> Vec<String> {
     out
 }
 
-impl Render for PlanReply {
-    fn render(&self) -> String {
-        match self {
-            PlanReply::One(o) => o.render(),
-            PlanReply::List(l) => l.render(),
-            PlanReply::Prioritized(p) => p.render(),
-        }
-    }
-}
-
 impl Render for PlanOut {
     fn render(&self) -> String {
         let p = &self.plan;
