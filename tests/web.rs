@@ -384,6 +384,211 @@ fn the_diff_is_the_items_branch_against_its_base() {
     assert!(lines.contains(&"+retry 6 times"), "{lines:?}");
 }
 
+/// An origin whose `main` is one commit (`theirs.txt`) ahead of the local one.
+fn origin_ahead(env: &Env) {
+    let behind = common::git(&env.repo, &["rev-parse", "HEAD"]);
+    let origin = common::p(&env.root.join("origin.git"));
+    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    commit_file(&env.repo, "theirs.txt", "someone else's work\n");
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+}
+
+/// The `/api/diff` reply for an item.
+fn diff_of(env: &Env, id: &str) -> Value {
+    let web = start(env);
+    let repo = path(env)
+        .replace('/', "%2F")
+        .replace(':', "%3A")
+        .replace('\\', "%5C");
+    let (code, d) = web.get(&format!("/api/diff?repo={repo}&id={id}"));
+    assert_eq!(code, 200, "{d}");
+    d
+}
+
+#[test]
+fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    // The item starts from origin/main, one commit ahead of the local main.
+    let (id, wt) = env.new_item("Diffed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let d = diff_of(&env, &id);
+    assert_eq!(d["range"], format!("origin/main...hm/{id}-diffed").as_str());
+    let text = d["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+/// Lands the item on origin's `main` with `how`, leaving the local one behind,
+/// and returns its diff.
+fn landed_diff(how: &str) -> String {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    let branch = format!("hm/{id}-landed");
+    common::git(&env.repo, &["merge", "-q", "--no-edit", how, &branch]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    diff_of(&env, &id)["lines"].to_string()
+}
+
+#[test]
+fn an_item_merged_into_origin_still_shows_its_changes() {
+    let text = landed_diff("--no-ff");
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+#[test]
+fn an_item_fast_forwarded_into_origin_still_shows_its_changes() {
+    let text = landed_diff("--ff-only");
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+/// Commits `name` on origin's `main`, leaving the local one where it was.
+fn origin_moves(env: &Env, name: &str) {
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    commit_file(&env.repo, name, "someone else's work\n");
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+}
+
+/// Merges `branch` into origin's `main` with `how`, leaving the local one where
+/// it was.
+fn land(env: &Env, how: &str, branch: &str) {
+    let behind = common::git(&env.repo, &["rev-parse", "main"]);
+    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    common::git(&env.repo, &["merge", "-q", "--no-edit", how, branch]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+}
+
+/// Without a reflog (the sweeper deletes it with the branch), only the merge
+/// commit says where the item landed: the first one, not a later one.
+#[test]
+fn a_merged_items_diff_needs_no_reflog_and_ignores_later_merges() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let branch = format!("hm/{id}-landed");
+    land(&env, "--no-ff", &branch);
+    common::git(&env.repo, &["branch", "later", "origin/main"]);
+    common::git(&env.repo, &["switch", "-q", "later"]);
+    commit_file(&env.repo, "later.txt", "merged after the item\n");
+    common::git(&env.repo, &["switch", "-q", "main"]);
+    land(&env, "--no-ff", "later");
+    let full = format!("refs/heads/{branch}");
+    common::git(&env.repo, &["reflog", "expire", "--expire=all", &full]);
+    assert_eq!(common::git(&env.repo, &["reflog", "show", &full]), "");
+    let text = diff_of(&env, &id)["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+    assert!(!text.contains("later.txt"), "{text}");
+}
+
+/// Rebases the item with `how` onto a newer origin `main`, then fast-forwards
+/// origin to it, and returns its diff.
+fn rebased_diff(how: &[&str]) -> String {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Landed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    origin_moves(&env, "newer.txt");
+    common::git(&wt, how);
+    land(&env, "--ff-only", &format!("hm/{id}-landed"));
+    diff_of(&env, &id)["lines"].to_string()
+}
+
+#[test]
+fn a_rebased_items_diff_starts_where_it_was_rebased_to() {
+    for how in [
+        &["rebase", "-q", "origin/main"][..],
+        &["pull", "-q", "--rebase", "origin", "main"][..],
+    ] {
+        let text = rebased_diff(how);
+        assert!(text.contains("+retry 6 times"), "{how:?}: {text}");
+        assert!(!text.contains("newer.txt"), "{how:?}: {text}");
+    }
+}
+
+#[test]
+fn a_branch_reset_to_a_newer_base_has_no_changes_of_its_own() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Restarted");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    origin_moves(&env, "newer.txt");
+    common::git(&wt, &["reset", "-q", "--hard", "origin/main"]);
+    assert_eq!(diff_of(&env, &id)["lines"], serde_json::json!([]));
+}
+
+/// Dropping a commit of the item's own is not starting over.
+#[test]
+fn a_reset_that_drops_the_last_commit_keeps_the_earlier_ones() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, wt) = env.new_item("Trimmed");
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    commit_file(&wt, "dropped.txt", "not wanted\n");
+    common::git(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+    land(&env, "--ff-only", &format!("hm/{id}-trimmed"));
+    let text = diff_of(&env, &id)["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("theirs.txt"), "{text}");
+}
+
+#[test]
+fn a_new_item_with_no_commits_shows_no_changes() {
+    let env = Env::initialized();
+    origin_ahead(&env);
+    let (id, _) = env.new_item("Empty");
+    assert_eq!(diff_of(&env, &id)["lines"], serde_json::json!([]));
+}
+
+#[test]
+fn unpushed_commits_on_the_local_base_are_not_the_items() {
+    let env = Env::initialized();
+    let origin = common::p(&env.root.join("origin.git"));
+    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    commit_file(&env.repo, "unpushed.txt", "not on origin yet\n");
+    let (id, wt) = env.new_item("Local");
+    // Start the item from the local main, as adopting such a branch would.
+    common::git(&wt, &["reset", "-q", "--hard", "main"]);
+    commit_file(&wt, "webhook.txt", "retry 6 times\n");
+    let d = diff_of(&env, &id);
+    assert_eq!(d["range"], format!("main...hm/{id}-local").as_str());
+    let text = d["lines"].to_string();
+    assert!(text.contains("+retry 6 times"), "{text}");
+    assert!(!text.contains("unpushed.txt"), "{text}");
+}
+
+/// No JS harness: pin that the timer leaves an open diff alone, since a
+/// redraw loses the reader's scroll position.
+#[test]
+fn an_open_diff_is_not_redrawn_by_the_timer() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("(tab === 'gazette' || tab === 'diff')) return refreshShell();"));
+}
+
+/// The floor's loop card counts this repo's items, so its caption is about
+/// them too, not every worker the daemon has in every repo.
+#[test]
+fn the_loop_card_says_where_its_items_are() {
+    let js = include_str!("../src/web/assets/app.js");
+    assert!(js.contains("esc(stages || 'nothing running')"));
+    assert!(!js.contains("esc(d.hud.daemon"));
+}
+
 #[test]
 fn a_swept_items_diff_reads_the_ref_its_branch_moved_to() {
     let env = Env::initialized();
