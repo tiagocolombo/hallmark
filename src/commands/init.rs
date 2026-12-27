@@ -402,6 +402,14 @@ impl Registry {
         let p = paths::display(root);
         self.repos.iter().find(|r| r.path == p)
     }
+
+    /// Whether finished work at `root` is merged on this machine (ADR 0083):
+    /// `hall project new` chose that. `hall project add` only infers `local`
+    /// from a missing GitHub remote, so an added repository ships as it did.
+    pub fn ships_locally(&self, root: &Path) -> bool {
+        self.by_path(root)
+            .is_some_and(|r| r.target == Target::Local && r.origin == Origin::Created)
+    }
 }
 
 /// Records the repo in the user registry, so the terminal app can list

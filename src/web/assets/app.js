@@ -291,7 +291,7 @@ function band(i) {
   if (loop) return loop.stuck ? ['you', '⚠', 'Stuck: ' + loop.now] : ['run', '▶', loop.now];
   if (i.state === 'development') return ['dev', '✎', 'In development'];
   if (i.state === 'backlog') return ['', '·', (i.waits_for || []).length ? `Waits for ${i.waits_for.join(', ')}` : 'Ready to start'];
-  if (i.state === 'hallmarked') return ['ok', '✓', 'Hallmarked: on its way to a PR'];
+  if (i.state === 'hallmarked') return ['ok', '✓', 'Hallmarked: on its way out'];
   if (i.state === 'closed') return ['ok', '✓', i.delivered === 'merged' ? 'Merged' : 'Shipped: the Delivery office watches its PR'];
   return ['', '·', label(i.state)];
 }

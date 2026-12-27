@@ -87,7 +87,7 @@ The docs and the terminal app describe Hallmark as a building.
 | Assay Office | The test bench (checks) and the principal engineer (review) | Checks, Review |
 | Repair Shop | The fixer | Fixing |
 | Stamping Room | The hallmark is struck | Hallmarked |
-| Dispatch Dock | Rebases onto the latest base; the ship command opens the PR, whose description is What, Why, How, Testing, How to revert (ADR 0057) and Risk (ADR 0063); `update` updates an adopted or reopened one. Each review is posted as a PR comment (`review_comment`, ADR 0039). If that PR already merged with the hallmarked work in it, the item closes with nothing pushed | Closed |
+| Dispatch Dock | In a created project with target `local` and no `origin`, verifies the note as the push gate does and fast-forwards the base on this machine (`merged_locally { sha, base }`, ADR 0083). Otherwise rebases onto the latest base; the ship command opens the PR, whose description is What, Why, How, Testing, How to revert (ADR 0057) and Risk (ADR 0063); `update` updates an adopted or reopened one. Each review is posted as a PR comment (`review_comment`, ADR 0039). If that PR already merged with the hallmarked work in it, the item closes with nothing pushed | Closed |
 | Delivery Office | Watches each shipped PR until it merges; a headless dev run rebases conflicting ones, addresses new review comments (ADR 0030) and fixes red CI (ADR 0031); a rebase that leaves the approved change as it was keeps its approval with no review (ADR 0049); a CI fix whose checks pass on a re-run goes back to its PR without a run (ADR 0047). With `[merge] mode = "auto"`, the merger merges each ready PR, one at a time per base, in dependency order (ADR 0048), and brings each PR up to date only at its turn (ADR 0050). Once the PR merges or closes, the sweeper removes the item's worktree (ADR 0040). For 30 days after, the `reverts` worker watches the base for a revert of the merged PR: one is recorded on the item, put in your inbox, counted by `hall stats` and distilled again by the librarian as a miss (ADR 0061) | Closed, Development (rebasing, addressing comments) |
 
 A **watchman** patrols the corridor. It flags any item with no new event for
@@ -134,6 +134,7 @@ Transitions:
 | escalated | `retry` (allow one more round) | fixing |
 | awaiting_you, checks, review, fixing, escalated, hallmarked | `pull-back` | development |
 | hallmarked | shipped (PR opened) | closed |
+| hallmarked | merged_locally (the base fast-forwarded, ADR 0083) | closed, merged |
 | hallmarked | the rebase onto the base conflicts, or changes the patch (`pulled_back`; the review then reads only what changed, ADR 0049) | development |
 | closed | the PR conflicts, has new review comments or red CI (the Delivery office reopens it), or it is behind its base on files it touches, or conflicts, and its turn in the merge queue has come (the merger reopens it, ADR 0048, ADR 0050; with the merger on, the watch leaves conflicts to it) | development |
 | development | reopened for red CI, and the checks passed on a re-run with nothing moved (`restored`, ADR 0047) | closed |

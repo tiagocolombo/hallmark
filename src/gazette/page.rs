@@ -754,6 +754,7 @@ fn brief(item: &Item, events: &[Event]) -> Vec<(String, String)> {
                 }
                 (None, _) => Some("Shipped.".into()),
             },
+            Body::MergedLocally { base, .. } => Some(format!("Merged into {base}.")),
             Body::Reopened { .. } => Some("Reopened through its pull request.".into()),
             Body::PulledBack { reason } => Some(match reason {
                 Some(r) => format!("Pulled back: {}.", clip(r, 90).trim_end_matches('.')),

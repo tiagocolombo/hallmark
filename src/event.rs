@@ -553,6 +553,13 @@ pub enum Body {
         /// The PR's head the merge was matched against.
         sha: String,
     },
+    /// A project on the `local` target: the hallmarked commit was merged
+    /// into `base` on this machine (ADR 0083), which ships and delivers the
+    /// item in one step. `sha` is the base's commit after the merge.
+    MergedLocally {
+        sha: String,
+        base: String,
+    },
     /// The shipped PR left the open state: `merged` or `closed`. The
     /// Delivery office stops watching it.
     Delivered {
@@ -698,6 +705,7 @@ impl Body {
             Body::Restored { .. } => "restored",
             Body::CiFixDeclined { .. } => "ci_fix_declined",
             Body::PrMerged { .. } => "pr_merged",
+            Body::MergedLocally { .. } => "merged_locally",
             Body::Delivered { .. } => "delivered",
             Body::Reverted { .. } => "reverted",
             Body::WorktreeRemoved { .. } => "worktree_removed",
@@ -727,7 +735,7 @@ impl Body {
             } => Action::Escalate,
             Body::Verdict { .. } => Action::RequestChanges,
             Body::FixSubmitted { .. } => Action::Resubmit,
-            Body::Shipped { .. } => Action::Ship,
+            Body::Shipped { .. } | Body::MergedLocally { .. } => Action::Ship,
             Body::Merged { .. } => Action::Merge,
             Body::Reopened { .. } => Action::Reopen,
             Body::Restored { .. } => Action::Restore,
@@ -1032,6 +1040,7 @@ impl Body {
                 format!("CI fix declined · {pr_url} · {reason}")
             }
             Body::PrMerged { pr_url, sha } => format!("merged {} · {pr_url}", short(sha)),
+            Body::MergedLocally { sha, base } => format!("merged into {base} · {}", short(sha)),
             Body::Delivered { pr_url, outcome } => format!("PR {outcome} · {pr_url}"),
             Body::Reverted {
                 base,
@@ -1427,6 +1436,11 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             }
             Body::CiFixDeclined { reason, .. } => item.ci_declined = Some(reason.clone()),
             Body::PrMerged { sha, .. } => item.merged = Some(sha.clone()),
+            Body::MergedLocally { sha, .. } => {
+                item.merged = Some(sha.clone());
+                item.delivered = Some("merged".into());
+                item.delivered_at = Some(e.t);
+            }
             Body::Delivered { outcome, .. } => {
                 item.delivered = Some(outcome.clone());
                 item.delivered_at = Some(e.t);

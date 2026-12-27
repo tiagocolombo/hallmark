@@ -83,7 +83,8 @@ pub struct ItemView {
     /// The PR's failing CI, waiting for the Delivery office's dev run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_fix: Option<crate::item::CiFixRequest>,
-    /// How the shipped PR ended: merged or closed.
+    /// How the shipped PR ended: merged or closed. `merged` too for work
+    /// merged on this machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivered: Option<String>,
     /// When `delivered` was recorded: the merge or the close.

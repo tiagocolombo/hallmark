@@ -30,6 +30,7 @@ mod index_guard;
 mod intake;
 mod introspect;
 mod library;
+mod local_ship;
 #[cfg(unix)]
 mod merger;
 mod parallel;

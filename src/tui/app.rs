@@ -1977,6 +1977,7 @@ pub fn tone(body: &Body) -> Tone {
         | Body::Verdict { .. }
         | Body::Hallmarked { .. }
         | Body::Shipped { .. }
+        | Body::MergedLocally { .. }
         | Body::Merged { .. } => Tone::Good,
         Body::ProposedReady { .. } | Body::Ready { .. } | Body::Question { .. } => Tone::Decision,
         Body::Usage(_) | Body::Notified { .. } | Body::SessionStarted { .. } => Tone::Dim,
