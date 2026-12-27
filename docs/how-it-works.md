@@ -51,6 +51,9 @@ and `hall web` read (ADR 0080).
 stateDiagram-v2
     direction LR
     [*] --> development: hall new / adopt
+    [*] --> backlog: hall new --backlog
+    backlog --> development: hall start
+    backlog --> dropped: hall drop --reason
     development --> checks: agent - hall propose-ready, nothing to confirm
     development --> awaiting_you: agent - hall propose-ready --ask
     awaiting_you --> development: not yet (hall pull-back)
@@ -293,6 +296,31 @@ weigh what the work costs: the fewest items a review can hold well, simple
 code that reuses what is there, and a criterion that bounds the CPU, memory
 or model usage of anything that runs often or handles a lot. It creates nothing: start its work
 with `hall new` until plans can be applied.
+
+## The backlog
+
+Work you want but won't start now goes to the backlog: `hall new "<request>"
+--backlog`. The item is planned like any other and keeps its criteria,
+priority, estimate and what it waits for, but it has no branch yet, so
+nothing goes stale while it waits.
+
+- `hall start H-0042` starts one, and `hall next --start` the next one that
+  can start: `now` before `next` before `later`, then the oldest.
+  `hall plan prioritize H-0042 now` moves it, and no plan moves it back.
+- Hallmark decides by itself whether the new branch stacks. If the item waits
+  for another whose PR is still open, it starts on that PR's branch, and its
+  own PR targets it. If that work merged meanwhile, or there was none, it
+  starts from the latest base. The reply says which, and why. This is a rule
+  in code: it uses no model.
+- When one thing it waits for has merged and another's PR is still open, it
+  stacks only on a branch that already has the merged work. A stacked PR merged
+  into the branch below it counts once that one has merged too.
+- An item that waits for one not finished can't start.
+- At most three items are in progress at once (`[plan] wip`), so work gets
+  finished before more is opened. `--force` passes the limit once.
+
+`hall status` and the Kanban view in `hall web` show the backlog. The daemon
+never starts an item from it.
 
 ## Parallel parts
 

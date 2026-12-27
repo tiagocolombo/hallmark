@@ -17,7 +17,7 @@ use super::init::InitOut;
 use super::library::LibraryOut;
 use super::merge::MergeOut;
 use super::new::NewOut;
-use super::next::NextOut;
+use super::next::NextReply;
 use super::notify::{NotifyOut, StatuslineOut};
 use super::record::{ExportOut, HistoryOut};
 use super::review::{FindingsOut, VerdictOut};
@@ -367,7 +367,8 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "update" => schema_for!(Out<UpdateOut>),
         "hook" => schema_for!(HookOutput),
         "daemon" => schema_for!(Out<DaemonOut>),
-        "next" => schema_for!(Out<NextOut>),
+        "next" => schema_for!(Out<NextReply>),
+        "start" => schema_for!(Out<super::start::StartReply>),
         "findings" => schema_for!(Out<FindingsOut>),
         "fixed" => schema_for!(Out<FixedOut>),
         "verdict" => schema_for!(Out<VerdictOut>),

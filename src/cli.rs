@@ -46,6 +46,8 @@ pub enum Cmd {
     /// Plan a list of requests together, or show a plan. Creates no items
     /// (spends usage).
     Plan(PlanArgs),
+    /// Start a backlog item: make its branch and worktree.
+    Start(StartArgs),
     /// Turn the current branch, or an open PR, into an item; reopens a shipped one.
     Adopt(AdoptArgs),
     /// Items by state, or one item in detail.
@@ -215,6 +217,22 @@ pub struct NewArgs {
     /// Override the branch name.
     #[arg(long)]
     pub branch: Option<String>,
+    /// Put the item in the backlog: planned, with no branch or worktree
+    /// until `hall start`.
+    #[arg(long, conflicts_with_all = ["parent", "follow_up", "open", "branch"])]
+    pub backlog: bool,
+    /// With --backlog: the items this one waits for (H-0001,H-0002).
+    #[arg(long, value_delimiter = ',', requires = "backlog")]
+    pub after: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct StartArgs {
+    /// The backlog item.
+    pub id: String,
+    /// Start it even when `[plan] wip` items are in progress.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -627,8 +645,12 @@ impl WorkRole {
 
 #[derive(Debug, Args)]
 pub struct NextArgs {
-    #[arg(long, value_enum)]
-    pub role: WorkRole,
+    #[arg(long, value_enum, required_unless_present = "start")]
+    pub role: Option<WorkRole>,
+    /// Start the next backlog item: the first that waits for nothing, by
+    /// priority, then age.
+    #[arg(long, conflicts_with_all = ["role", "item", "holder", "release"])]
+    pub start: bool,
     /// Claim this item rather than the next one.
     #[arg(long)]
     pub item: Option<String>,
@@ -714,8 +736,39 @@ pub struct StatsArgs {
     pub all: bool,
 }
 
+/// `hall plan prioritize`.
+#[derive(Debug, Subcommand)]
+pub enum PlanAction {
+    /// Set an open item's priority; a plan never changes yours.
+    Prioritize {
+        id: String,
+        #[arg(value_enum)]
+        priority: Priority,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Priority {
+    Now,
+    Next,
+    Later,
+}
+
+impl Priority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Now => "now",
+            Priority::Next => "next",
+            Priority::Later => "later",
+        }
+    }
+}
+
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct PlanArgs {
+    #[command(subcommand)]
+    pub action: Option<PlanAction>,
     /// The requests, one per argument; or one plan's ID (P-3) to show it.
     #[arg(conflicts_with_all = ["file", "open"])]
     pub requests: Vec<String>,
@@ -1126,6 +1179,7 @@ pub fn run_in_app(args: &[String], cwd: &std::path::Path) -> Result<Response> {
             | Cmd::Threads(_)
             | Cmd::Queue
             | Cmd::Export(_)
+            | Cmd::Start(_)
             | Cmd::Usage(_),
         ) => true,
         Some(Cmd::New(a)) => a.follow_up.is_some() && !a.open,
@@ -1197,8 +1251,10 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Notify(_)
             | Cmd::Library(_)
             | Cmd::Extensions(_)
+            | Cmd::Start(_)
             | Cmd::Hud(_),
         ) => true,
+        Some(Cmd::Plan(a)) => a.action.is_some(),
         Some(Cmd::Gazette(a)) => !a.open,
         Some(Cmd::New(a)) => !a.open,
         Some(Cmd::Adopt(a)) => a.pr.is_some(),
@@ -1226,6 +1282,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Doctor) => doctor::doctor(cwd),
         Some(Cmd::New(a)) => new::new(cwd, a, mode),
         Some(Cmd::Plan(a)) => plan::plan(cwd, a),
+        Some(Cmd::Start(a)) => start::start(cwd, a),
         Some(Cmd::Adopt(a)) => new::adopt(cwd, a),
         Some(Cmd::Status(a)) => status::status(cwd, a.id.as_deref(), a.all, a.open, false),
         Some(Cmd::Log(a)) => status::log(cwd, a),
@@ -1293,6 +1350,19 @@ mod web_tests {
         assert!(ok(&["update", "--check"]));
         assert!(ok(&["adopt", "--pr", "7"]));
         assert!(ok(&["new", "x"]));
+    }
+
+    #[test]
+    fn the_web_starts_and_orders_the_backlog_but_plans_nothing() {
+        assert!(ok(&["start", "H-0001"]));
+        assert!(ok(&["plan", "prioritize", "H-0001", "now"]));
+        assert!(!ok(&["plan", "x"]));
+        assert!(!ok(&["plan", "--open"]));
+        let dir = std::env::temp_dir();
+        let args = ["start".to_string(), "H-0001".to_string()];
+        if let Err(e) = super::run_in_app(&args, &dir) {
+            assert_ne!(e.code, crate::error::ErrorCode::Usage, "{}", e.message);
+        }
     }
 
     #[test]

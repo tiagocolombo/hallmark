@@ -43,7 +43,7 @@ impl Render for FlowOut {
     }
 }
 
-fn wrong_state(item: &Item, what: &str) -> HallError {
+pub(super) fn wrong_state(item: &Item, what: &str) -> HallError {
     HallError::new(
         ErrorCode::WrongState,
         format!(
@@ -184,6 +184,9 @@ pub fn ready(cwd: &Path, a: ReadyArgs) -> Result<Response> {
     if let Some(e) = part_not_reviewed(&item) {
         return Err(e);
     }
+    if item.state == State::Backlog {
+        return Err(wrong_state(&item, "start it first"));
+    }
     let open = super::merge::open_children(&repo, item.id)?;
     let wt = Path::new(&item.worktree);
     if !wt.is_dir() {
@@ -295,6 +298,7 @@ pub fn pull_back(cwd: &Path, a: PullBackArgs) -> Result<Response> {
     let actor = actor();
     let (item, changed) = repo.hall.transact(item.id, |item, _| match item.state {
         State::Development => Ok((vec![], false)),
+        State::Backlog => Err(wrong_state(item, "it hasn't started")),
         State::Closed if item.pr_url.is_some() && item.parent.is_none() => Err(wrong_state(
             item,
             "it shipped. To rebase its open PR, resolve conflicts or change it, reopen it with \
@@ -374,7 +378,10 @@ pub fn drop(cwd: &Path, a: DropArgs) -> Result<Response> {
         )),
     })?;
     repo.hall.unqueue(item.id)?;
-    let mut msg = format!("Dropped. Branch {} and the journal are kept.", item.branch);
+    let mut msg = match item.branch.as_str() {
+        "" => "Dropped. The journal is kept.".to_string(),
+        b => format!("Dropped. Branch {b} and the journal are kept."),
+    };
     if let Some(n) = note {
         msg.push(' ');
         msg.push_str(&n);
@@ -694,6 +701,13 @@ pub fn continue_item(cwd: &Path, a: ContinueArgs, mode: crate::output::Mode) -> 
             ReadyArgs {
                 id: Some(id),
                 note: a.reason.clone(),
+            },
+        ),
+        State::Backlog => super::start::start(
+            cwd,
+            crate::cli::StartArgs {
+                id: item.id.to_string(),
+                force: false,
             },
         ),
         State::Development => {

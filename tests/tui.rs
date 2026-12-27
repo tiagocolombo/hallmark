@@ -236,6 +236,7 @@ fn building() -> Env {
             pr_head: None,
             own_worktree: Some(true),
             criteria: vec![],
+            backlog: None,
         },
     );
     add(
@@ -485,6 +486,33 @@ fn select(app: &mut App, id: u32) {
         key(app, KeyCode::Up);
     }
     panic!("H-{id:04} is not on the board");
+}
+
+#[test]
+fn a_backlog_item_has_no_worktree_to_show_and_nothing_to_compare() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["new", "--title", "Later work", "--backlog"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // Another branch in the main checkout: its changes are not the item's.
+    git(&env.repo, &["switch", "-q", "-c", "other"]);
+    commit_file(&env.repo, "other.rs", "fn other() {}\n");
+    let mut app = load(&env, &env.repo);
+    assert_eq!(app.repo().unwrap().data.open_count(), 0);
+    select(&mut app, 1);
+    key(&mut app, KeyCode::Enter);
+    let s = render(&app, 140, 40);
+    assert!(s.contains("no branch or worktree yet"), "{s}");
+    assert!(!s.contains("(gone)"), "{s}");
+    key(&mut app, KeyCode::Char('d'));
+    let s = render(&app, 140, 40);
+    assert!(
+        s.contains("H-0001 hasn't started: nothing to compare."),
+        "{s}"
+    );
+    assert!(!s.contains("fn other"), "{s}");
+    key(&mut app, KeyCode::Char('w'));
+    let s = render(&app, 140, 40);
+    assert!(s.contains("H-0001 has no worktree yet"), "{s}");
 }
 
 #[test]

@@ -105,6 +105,20 @@ If the human wants a request built on its own, run
 `hall new … --no-merge` before it is planned: a merge can't be taken back.
 `--issue`, `--branch` and `--title` always ask for a new item.
 
+## The backlog
+
+When the human wants something recorded for later, not built now, add
+`--backlog`: `hall new "<request>" --backlog` (`--after H-0041` when it needs
+that item first). It has no worktree, so there is nothing to edit yet.
+
+`hall start <id>` starts one, and `hall next --start` the next one that can
+start. Work in the `worktree` it returns, and build what its `request` says to
+its `criteria`. With `--backlog`, a request the Lead would merge into started
+work becomes its own item that follows it. Hallmark decides whether the branch
+stacks on an open PR (`stacked_on`, `reason`): don't rebase it or change its
+base yourself. On `WAITING` or `WIP_FULL`, tell the human what is in the way;
+use `--force` only when they ask for it.
+
 ## Parallel parts
 
 When `hall new` returns `children`, the item it returned is the **parent**

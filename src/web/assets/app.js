@@ -46,7 +46,7 @@ const S = {
 const WEB = new Set(['status', 'log', 'inbox', 'ready', 'pull-back', 'drop', 'retry', 'continue',
   'answer', 'usage', 'reindex', 'config', 'findings', 'merge', 'history', 'stats', 'queue',
   'export', 'budget', 'notify', 'library', 'extensions', 'hud', 'doctor', 'new', 'adopt',
-  'trace', 'daemon', 'update', 'gazette', 'threads']);
+  'trace', 'daemon', 'update', 'gazette', 'threads', 'start', 'plan']);
 // Readers: offered as links to the view that shows them, not as buttons.
 const READERS = new Set(['status', 'log', 'findings', 'trace', 'history', 'stats', 'queue',
   'usage', 'hud', 'inbox', 'watch', 'threads']);
@@ -263,6 +263,7 @@ const head = (eyebrow, title, right = '') => `<header class="head"><div>
 
 // The rooms an item walks through, in order, with the building's colours.
 const ROOMS = [
+  ['desk', 'Front desk', 'var(--clerk)', ['backlog']],
   ['workshop', 'Workshop', 'var(--dev)', ['development']],
   ['office', 'Your office', 'var(--you)', ['awaiting_you', 'escalated']],
   ['assay', 'Assay office', 'var(--principal)', ['checks', 'review']],
@@ -270,10 +271,11 @@ const ROOMS = [
   ['dispatch', 'Dispatch & delivery', 'var(--ship)', ['hallmarked', 'closed']],
   ['records', 'Records', 'var(--clerk)', ['dropped']],
 ];
-const roomOf = (state) => ROOMS.find((r) => r[3].includes(state)) || ROOMS[5];
-// Where an item is on its way, from 1 (development) to 7 (merged).
+const roomOf = (state) => ROOMS.find((r) => r[3].includes(state)) || ROOMS[ROOMS.length - 1];
+// Where an item is on its way, from 1 (development) to 7 (merged); 0 in the backlog.
 const STAGES = ['development', 'checks', 'review', 'fixing', 'hallmarked', 'closed'];
 function stageOf(i) {
+  if (i.state === 'backlog') return 0;
   const k = { awaiting_you: 0, escalated: 3, dropped: 0 }[i.state] ?? STAGES.indexOf(i.state);
   return Math.max(k, 0) + 1 + (i.delivered === 'merged' ? 1 : 0);
 }
@@ -287,6 +289,7 @@ function band(i) {
   if (i.state === 'awaiting_you' || d.needs.has(i.id)) return ['you', '⏸', loop ? loop.now : 'Waiting for you'];
   if (loop) return loop.stuck ? ['you', '⚠', 'Stuck: ' + loop.now] : ['run', '▶', loop.now];
   if (i.state === 'development') return ['dev', '✎', 'In development'];
+  if (i.state === 'backlog') return ['', '·', (i.waits_for || []).length ? `Waits for ${i.waits_for.join(', ')}` : 'Ready to start'];
   if (i.state === 'hallmarked') return ['ok', '✓', 'Hallmarked: on its way to a PR'];
   if (i.state === 'closed') return ['ok', '✓', i.delivered === 'merged' ? 'Merged' : 'Shipped: the Delivery office watches its PR'];
   return ['', '·', label(i.state)];
@@ -315,6 +318,7 @@ async function floor() {
   const today = d.hud.today || {};
   const rejects = items.reduce((n, i) => n + (i.rejects || 0), 0);
   const inDev = items.filter((i) => i.state === 'development').length;
+  const backlog = items.filter((i) => i.state === 'backlog').length;
   const shipped = items.filter((i) => i.state === 'closed' || i.state === 'hallmarked').length;
   const waiting = d.hud.inbox || 0;
   // Where this repo's items in the loop are, not `daemon.current`: that names
@@ -324,7 +328,7 @@ async function floor() {
     .map(([s, words]) => [words, inLoop.filter((i) => i.state === s).length])
     .filter(([, n]) => n).map(([words, n]) => `${n} ${words}`).join(' · ');
   return `<section class="kpis" aria-label="Summary">
-    <div class="kpi"><span class="l">Open items</span><span class="n">${items.length}</span><span class="s">${inDev} in development · ${shipped} shipped, not merged</span></div>
+    <div class="kpi"><span class="l">Open items</span><span class="n">${items.length - backlog}</span><span class="s">${inDev} in development · ${shipped} shipped, not merged${backlog ? ` · ${backlog} in the backlog` : ''}</span></div>
     <div class="kpi"><span class="l">In the review loop</span><span class="n">${d.loop.size}</span><span class="s">${esc(stages || 'nothing running')}</span></div>
     <a class="kpi${waiting ? ' warn' : ''}" href="#/office"><span class="l">Waiting for you</span><span class="n">${waiting}</span><span class="s">${waiting ? 'questions, escalations, holds' : 'nothing'}</span></a>
     <div class="kpi"><span class="l">Rejections</span><span class="n">${rejects}</span><span class="s">across open items · the 3rd escalates</span></div>
@@ -336,7 +340,7 @@ async function floor() {
     <span><i class="sq" style="--c:var(--stop)"></i>blocker</span><span><i class="sq" style="--c:var(--fixer)"></i>major</span>
     <span><i class="sq" style="--c:var(--warn)"></i>minor</span><span><i class="sq" style="--c:var(--clerk)"></i>nit</span>
     <span>open findings</span><span class="grow"></span><span>Square colour is the room:</span>
-    ${ROOMS.slice(0, 5).map(([, name, c]) => `<span class="chip sq-chip"><i class="sq" style="--c:${c}"></i>${esc(name)}</span>`).join('')}
+    ${ROOMS.slice(0, 6).map(([, name, c]) => `<span class="chip sq-chip"><i class="sq" style="--c:${c}"></i>${esc(name)}</span>`).join('')}
   </footer>`;
 }
 
@@ -371,8 +375,10 @@ function shownItems() {
     shipped: (i) => i.state === 'hallmarked' || i.state === 'closed',
   }[S.floorFilter] || (() => true);
   const rank = (i) => ROOMS.indexOf(roomOf(i.state));
+  // `hall status` lists the backlog in the order it starts: keep it.
+  const place = new Map(d.items.map((i, n) => [i.id, n]));
   const sorts = {
-    status: (a, b) => rank(a) - rank(b) || String(a.id).localeCompare(String(b.id)),
+    status: (a, b) => rank(a) - rank(b) || (a.state === 'backlog' ? place.get(a.id) - place.get(b.id) : 0) || String(a.id).localeCompare(String(b.id)),
     newest: (a, b) => String(b.created_at).localeCompare(String(a.created_at)),
     oldest: (a, b) => String(a.created_at).localeCompare(String(b.created_at)),
     round: (a, b) => (b.round || 0) - (a.round || 0),
@@ -386,9 +392,10 @@ function shownItems() {
 
 // The Kanban view: one column per stage, under its phase (ADR 0068, "The
 // board in hall web"). A state that needs you stays in its stage's column
-// and says so on the card's band. The Plan phase (intake, grooming, backlog)
-// joins in front when it exists.
+// and says so on the card's band.
 const PHASES = [
+  ['Plan', 'ready to be picked up', 'var(--clerk)', [
+    ['Backlog', 'Front desk · by priority', 'var(--clerk)', (i) => i.state === 'backlog']]],
   ['Build', 'a session', 'var(--dev)', [
     ['Development', 'Workshop · you and the dev agent', 'var(--dev)', (i) => i.state === 'development' || i.state === 'awaiting_you']]],
   ['Assay', 'checks, review, fixes', 'var(--principal)', [
@@ -415,7 +422,7 @@ function kanbanHtml(open) {
   const heads = PHASES.map(([name, note, c, list]) =>
     `<div class="kb-phase" style="--c:${c};grid-column:span ${list.length}"><b>${esc(name)}</b><span>${esc(note)}</span></div>`).join('');
   const body = cols.map(([name, owner, c, keep]) => {
-    const list = all.filter(keep);
+    const list = name === 'Backlog' ? S.data.items.filter((i) => keep(i) && all.includes(i)) : all.filter(keep);
     return `<section class="kb-col" aria-label="${esc(name)}">
       <header><div class="kb-h"><i class="sq" style="--c:${c}"></i><h2>${esc(name)}</h2><span>${list.length}</span></div>
         <div class="kb-owner">${esc(owner)}</div></header>
@@ -436,6 +443,8 @@ function kcard(i) {
   const pr = i.pr_url ? `PR #${i.pr_url.split('/').pop()}` : '';
   const cardTone = tone === 'stop' ? ' stop' : tone === 'you' ? ' you' : '';
   const meta = [
+    i.state === 'backlog' ? (i.priority || 'next') : '',
+    i.state === 'backlog' && i.estimate_lines ? `~${i.estimate_lines} lines` : '',
     rejects ? `${rejects} reject${rejects === 1 ? '' : 's'}` : '',
     `${ago(i.state_since).replace(' ago', '')} in state`,
     cost != null ? usd(cost) : '',
@@ -518,6 +527,7 @@ function icard(i) {
 }
 
 const STEPS = [
+  ['Backlog', ['backlog']],
   ['Development', ['development', 'awaiting_you']], ['Checks', ['checks']], ['Review', ['review']],
   ['Fixing', ['fixing', 'escalated']], ['Hallmarked', ['hallmarked']], ['Shipped', ['closed']],
 ];
@@ -542,7 +552,9 @@ async function item(id, tab = 'journal', arg) {
   <header class="head"><div style="display:flex;flex-direction:column;gap:8px">
     <div class="row"><span class="mono muted">${esc(id)}</span>${pill(i.state)}<span class="small muted">${esc(i.room)} · since ${esc(ago(i.state_since))}</span></div>
     <h1 style="font-size:20px">${esc(i.title)}</h1>
-    <div class="row mono small muted" style="gap:6px 18px"><span>${esc(i.branch)} → ${esc(i.base)}</span>
+    <div class="row mono small muted" style="gap:6px 18px">${i.branch ? `<span>${esc(i.branch)} → ${esc(i.base)}</span>` : '<span>no branch yet</span>'}
+      ${i.priority ? `<span>priority ${esc(i.priority)}</span>` : ''}${i.estimate_lines ? `<span>~${esc(i.estimate_lines)} lines</span>` : ''}
+      ${(i.after || []).length ? `<span>after ${i.after.map((x) => `<a href="#/item/${esc(x)}">${esc(x)}</a>`).join(', ')}</span>` : ''}
       ${i.sha ? `<span>${esc(short(i.sha))}</span>` : ''}<span>${esc(i.worktree)}</span>
       ${i.rejects ? `<span>${i.rejects} rejection${i.rejects > 1 ? 's' : ''}</span>` : ''}
       ${i.pr_url ? `<a href="${esc(i.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(i.pr_url.replace(/^https:\/\/github.com\//, ''))}</a>` : ''}</div>

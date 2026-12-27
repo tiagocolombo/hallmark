@@ -680,6 +680,10 @@ fn api_diff(ctx: &Ctx, query: &str) -> Result<Value> {
         .or(item["branch_ref"].as_str())
         .or(item["branch"].as_str())
         .unwrap_or("HEAD");
+    // A backlog item has no branch; `<base>...` would compare with HEAD.
+    if rev.is_empty() {
+        return Ok(json!({ "id": id, "range": base, "lines": [], "more": 0 }));
+    }
     let branch = item["branch"].as_str().unwrap_or_default();
     let base = crate::git::diff_base(&dir, base, branch, rev);
     let range = format!("{base}...{rev}");

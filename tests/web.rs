@@ -408,6 +408,19 @@ fn diff_of(env: &Env, id: &str) -> Value {
 }
 
 #[test]
+fn a_backlog_item_has_an_empty_diff() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["new", "--title", "Later", "--backlog"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // With the main checkout on another branch, `main...` would show its work.
+    common::git(&env.repo, &["switch", "-q", "-c", "other"]);
+    commit_file(&env.repo, "other.txt", "not the item's\n");
+    let d = diff_of(&env, r.json["id"].as_str().unwrap());
+    assert_eq!(d["lines"], serde_json::json!([]), "{d}");
+    assert_eq!(d["range"], "main");
+}
+
+#[test]
 fn the_diff_leaves_out_what_others_merged_while_the_local_base_is_behind() {
     let env = Env::initialized();
     origin_ahead(&env);
@@ -674,6 +687,9 @@ fn its_start_line_and_reply_have_schemas() {
 fn the_kanban_board_maps_states_to_stages() {
     let js = include_str!("../src/web/assets/app.js");
     for needle in [
+        "['Backlog', 'Front desk · by priority', 'var(--clerk)', (i) => i.state === 'backlog']",
+        // The column keeps the order `hall status` gives, not the filter's.
+        "name === 'Backlog' ? S.data.items.filter((i) => keep(i) && all.includes(i)) : all.filter(keep)",
         "i.state === 'development' || i.state === 'awaiting_you'",
         "i.state === 'fixing' || i.state === 'escalated'",
         "i.state === 'closed' && i.watched",

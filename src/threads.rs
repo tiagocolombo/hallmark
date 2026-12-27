@@ -761,6 +761,7 @@ mod tests {
                 pr_head: None,
                 own_worktree: None,
                 criteria: vec![],
+                backlog: None,
             },
         );
         let events = vec![
@@ -952,6 +953,7 @@ mod tests {
                     pr_head: None,
                     own_worktree: None,
                     criteria: vec![],
+                    backlog: None,
                 },
             ),
             ev(

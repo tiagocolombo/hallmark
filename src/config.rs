@@ -106,6 +106,8 @@ pub struct Config {
     pub budget: Budget,
     /// How the Front Desk plans a request.
     pub intake: Intake,
+    /// The backlog.
+    pub plan: Plan,
     /// How many items each phase works on at once, per repo.
     pub parallel: Parallel,
     /// The merger: whether shipped PRs merge without you, and how.
@@ -165,6 +167,7 @@ impl Default for Config {
             capture: Capture::default(),
             budget: Budget::default(),
             intake: Intake::default(),
+            plan: Plan::default(),
             parallel: Parallel::default(),
             merge: Merge::default(),
             notify: None,
@@ -840,6 +843,20 @@ pub enum SplitMode {
     Auto,
     /// Every request is one item.
     Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Plan {
+    /// The most items in development or waiting for you at once before
+    /// `hall start` refuses another; 0 for no limit (ADR 0068).
+    pub wip: u32,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Plan { wip: 3 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
