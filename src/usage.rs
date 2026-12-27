@@ -145,14 +145,157 @@ const PRICES: &[(&str, Price)] = &[
             cache_read: 0.10,
         },
     ),
+    // Google Gemini list prices (USD per million tokens)
+    (
+        "gemini-4",
+        Price {
+            input: 2.0,
+            output: 12.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "gemini-3.8-flash",
+        Price {
+            input: 0.30,
+            output: 2.50,
+            cache_read: 0.03,
+        },
+    ),
+    (
+        "gemini-3",
+        Price {
+            input: 1.25,
+            output: 10.0,
+            cache_read: 0.125,
+        },
+    ),
+    (
+        "gemini-2.5-pro",
+        Price {
+            input: 1.25,
+            output: 10.0,
+            cache_read: 0.31,
+        },
+    ),
+    (
+        "gemini-2.5-flash",
+        Price {
+            input: 0.15,
+            output: 0.60,
+            cache_read: 0.0375,
+        },
+    ),
+    // OpenAI list prices (USD per million tokens)
+    (
+        "gpt-5-mini",
+        Price {
+            input: 0.25,
+            output: 2.0,
+            cache_read: 0.025,
+        },
+    ),
+    (
+        "gpt-5",
+        Price {
+            input: 1.25,
+            output: 10.0,
+            cache_read: 0.125,
+        },
+    ),
+    (
+        "gpt-4.1-mini",
+        Price {
+            input: 0.40,
+            output: 1.60,
+            cache_read: 0.10,
+        },
+    ),
+    (
+        "gpt-4.1",
+        Price {
+            input: 2.0,
+            output: 8.0,
+            cache_read: 0.50,
+        },
+    ),
+    (
+        "o4-mini",
+        Price {
+            input: 1.10,
+            output: 4.40,
+            cache_read: 0.275,
+        },
+    ),
+    (
+        "o3",
+        Price {
+            input: 2.0,
+            output: 8.0,
+            cache_read: 0.50,
+        },
+    ),
+    // xAI Grok list prices
+    (
+        "grok-4",
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.75,
+        },
+    ),
+    (
+        "grok-3-mini",
+        Price {
+            input: 0.30,
+            output: 0.50,
+            cache_read: 0.075,
+        },
+    ),
+    (
+        "grok-3",
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.75,
+        },
+    ),
 ];
 
 pub fn price(model: &str) -> Option<Price> {
+    price_with_overrides(model, &BTreeMap::new())
+}
+
+/// Looks up a model's list price in USD per million tokens: `[prices]`
+/// overrides from `.hallmark.toml` first (longest prefix match), then the
+/// built-in table. Strips vendor prefixes such as `anthropic.`, `openai/`,
+/// `google/`, `anthropic/`, `x-ai/`.
+pub fn price_with_overrides(
+    model: &str,
+    overrides: &BTreeMap<String, crate::config::PriceOverride>,
+) -> Option<Price> {
     let m = model.trim().to_ascii_lowercase();
-    let m = m.strip_prefix("anthropic.").unwrap_or(&m);
+    let stripped = m
+        .strip_prefix("anthropic.")
+        .or_else(|| m.split_once('/').map(|(_, rest)| rest))
+        .unwrap_or(&m);
+    if let Some((_, ov)) = overrides
+        .iter()
+        .filter(|(prefix, _)| {
+            let p = prefix.trim().to_ascii_lowercase();
+            !p.is_empty() && (m.starts_with(&p) || stripped.starts_with(&p))
+        })
+        .max_by_key(|(prefix, _)| prefix.len())
+    {
+        return Some(Price {
+            input: ov.input,
+            output: ov.output,
+            cache_read: ov.cache_read,
+        });
+    }
     PRICES
         .iter()
-        .filter(|(prefix, _)| m.starts_with(prefix))
+        .filter(|(prefix, _)| stripped.starts_with(prefix))
         .max_by_key(|(prefix, _)| prefix.len())
         .map(|(_, p)| *p)
 }
@@ -497,7 +640,25 @@ mod tests {
             price("anthropic.claude-fable-5-1").unwrap().cache_read,
             0.25
         );
-        assert!(price("gpt-5").is_none());
+        assert_eq!(price("gpt-5").unwrap().input, 1.25);
+        assert_eq!(price("openai/gpt-5-mini").unwrap().input, 0.25);
+        assert_eq!(price("gemini-4-carbon-medium").unwrap().input, 2.0);
+        assert!(price("unknown-local-model").is_none());
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "unknown-local".into(),
+            crate::config::PriceOverride {
+                input: 0.5,
+                output: 1.5,
+                cache_read: 0.05,
+            },
+        );
+        assert_eq!(
+            price_with_overrides("unknown-local-model", &overrides)
+                .unwrap()
+                .output,
+            1.5
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! `.hallmark.toml`: optional, and every key has a default.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -108,6 +109,13 @@ pub struct Config {
     pub rules: Vec<String>,
     pub capture: Capture,
     pub budget: Budget,
+    /// Multi-provider engines, vendor profiles, API providers, and custom CLIs (ADR 0078).
+    pub engines: Engines,
+    /// Per-role engine, model, tier, budget, timeout, and fallback overrides (ADR 0078).
+    pub roles: Roles,
+    /// Custom list-price overrides in USD per million tokens, keyed by model prefix.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prices: BTreeMap<String, PriceOverride>,
     /// How the Front Desk plans a request.
     pub intake: Intake,
     /// The backlog.
@@ -176,6 +184,9 @@ impl Default for Config {
             rules: vec!["CLAUDE.md".into(), "AGENTS.md".into()],
             capture: Capture::default(),
             budget: Budget::default(),
+            engines: Engines::default(),
+            roles: Roles::default(),
+            prices: BTreeMap::new(),
             intake: Intake::default(),
             plan: Plan::default(),
             parallel: Parallel::default(),
@@ -1342,14 +1353,27 @@ impl Projects {
 
 /// `[tools]`: the programs Hallmark runs, for when they aren't on PATH. The
 /// daemon's login service starts with a bare PATH, so an absolute path here
-/// is the dependable way to point it at them. `HALL_CLAUDE`, `HALL_GH`,
-/// `HALL_QMD` and `HALL_CARGO` override these.
+/// is the dependable way to point it at them. `HALL_CLAUDE`,
+/// `HALL_ANTIGRAVITY`, `HALL_CODEX`, `HALL_GEMINI`, `HALL_OPENCODE`,
+/// `HALL_GH`, `HALL_QMD` and `HALL_CARGO` override these.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Tools {
     /// Claude Code (`claude`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude: Option<String>,
+    /// Antigravity CLI (`agy`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<String>,
+    /// OpenAI Codex CLI (`codex`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex: Option<String>,
+    /// Google Gemini CLI (`gemini`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gemini: Option<String>,
+    /// OpenCode CLI (`opencode`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode: Option<String>,
     /// The GitHub CLI (`gh`), for issues, PRs and the default ship command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gh: Option<String>,
@@ -1365,21 +1389,46 @@ pub struct Tools {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Claude,
+    Antigravity,
+    Codex,
+    Gemini,
+    OpenCode,
     Gh,
     Qmd,
     Cargo,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 4] = [Tool::Claude, Tool::Gh, Tool::Qmd, Tool::Cargo];
+    pub const ALL: [Tool; 8] = [
+        Tool::Claude,
+        Tool::Antigravity,
+        Tool::Codex,
+        Tool::Gemini,
+        Tool::OpenCode,
+        Tool::Gh,
+        Tool::Qmd,
+        Tool::Cargo,
+    ];
 
     /// The program's name, and its key under `[tools]`.
     pub fn name(self) -> &'static str {
         match self {
             Tool::Claude => "claude",
+            Tool::Antigravity => "antigravity",
+            Tool::Codex => "codex",
+            Tool::Gemini => "gemini",
+            Tool::OpenCode => "opencode",
             Tool::Gh => "gh",
             Tool::Qmd => "qmd",
             Tool::Cargo => "cargo",
+        }
+    }
+
+    /// The binary name on PATH when no path is configured.
+    pub fn bin_name(self) -> &'static str {
+        match self {
+            Tool::Antigravity => "agy",
+            other => other.name(),
         }
     }
 
@@ -1387,6 +1436,10 @@ impl Tool {
     pub fn env(self) -> &'static str {
         match self {
             Tool::Claude => "HALL_CLAUDE",
+            Tool::Antigravity => "HALL_ANTIGRAVITY",
+            Tool::Codex => "HALL_CODEX",
+            Tool::Gemini => "HALL_GEMINI",
+            Tool::OpenCode => "HALL_OPENCODE",
             Tool::Gh => "HALL_GH",
             Tool::Qmd => "HALL_QMD",
             Tool::Cargo => "HALL_CARGO",
@@ -1403,6 +1456,10 @@ impl Tool {
         let t = UserConfig::load().ok()?.tools;
         match self {
             Tool::Claude => t.claude,
+            Tool::Antigravity => t.antigravity,
+            Tool::Codex => t.codex,
+            Tool::Gemini => t.gemini,
+            Tool::OpenCode => t.opencode,
             Tool::Gh => t.gh,
             Tool::Qmd => t.qmd,
             Tool::Cargo => t.cargo,
@@ -1410,11 +1467,197 @@ impl Tool {
         .filter(|v| !v.trim().is_empty())
     }
 
-    /// The command to run: [`Tool::configured`], else the bare name, found
+    /// The command to run: [`Tool::configured`], else the bare binary name, found
     /// on PATH.
     pub fn command(self) -> String {
-        self.configured().unwrap_or_else(|| self.name().into())
+        self.configured().unwrap_or_else(|| self.bin_name().into())
     }
+}
+
+/// `[engines]`: multi-provider engine settings, vendor profiles, direct API
+/// providers, and custom subscription CLI adapters (ADR 0078).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Engines {
+    /// Default vendor profile (`claude`, `google`, `openai`). Maps model tiers
+    /// (`strong`, `standard`, `fast`) to an engine and model when a role does
+    /// not specify one directly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// Cross-provider fallback list (`engine:model` entries), tried in order
+    /// when a role's primary model is unavailable or hits a rate limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
+    /// Named direct API providers (Anthropic, OpenAI-compatible, Gemini,
+    /// OpenRouter, Ollama, LM Studio, vLLM, xAI, Groq…).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, ApiProvider>,
+    /// Named custom subscription CLI adapters (for example Grok Build or
+    /// internal wrapper CLIs).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom: BTreeMap<String, CustomEngine>,
+}
+
+/// Wire protocol of a direct API provider under `[engines.providers.<name>]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKind {
+    /// OpenAI Chat Completions API (also covers OpenRouter, Ollama, LM Studio,
+    /// vLLM, xAI/Grok, Groq, DeepSeek, Together, Fireworks…).
+    #[default]
+    OpenaiCompatible,
+    /// Anthropic Messages API (`/v1/messages`).
+    Anthropic,
+    /// Google Gemini `generateContent` API (`/v1beta/models/<model>:generateContent`).
+    Gemini,
+}
+
+/// A named direct API provider under `[engines.providers.<name>]`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ApiProvider {
+    /// Wire protocol: `openai_compatible`, `anthropic`, or `gemini`.
+    pub kind: ApiKind,
+    /// Base URL for API calls (for example `https://openrouter.ai/api/v1` or
+    /// `http://127.0.0.1:11434/v1`).
+    pub base_url: String,
+    /// Environment variable that holds the API key (overrides stored key).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// Default model when a role selects this provider without a `:model` suffix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    /// Extra static HTTP headers (for example `HTTP-Referer` or `X-Title`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Maximum tool-loop turns for read-only API runs (default 16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+}
+
+/// How a custom CLI engine receives the prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomPromptMode {
+    /// Replace `{prompt}` in `args`, or append it as the final argument.
+    #[default]
+    Arg,
+    /// Write the prompt to the process's stdin.
+    Stdin,
+}
+
+/// How a custom CLI engine formats its stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomOutputMode {
+    /// Parse stdout as JSON (or extract a JSON object when a schema is set).
+    #[default]
+    Json,
+    /// Treat stdout as plain text (still extracts fenced JSON for schema runs).
+    Text,
+}
+
+/// A custom subscription or local CLI engine under `[engines.custom.<name>]`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CustomEngine {
+    /// Executable name or path.
+    pub command: String,
+    /// Arguments. Placeholders: `{prompt}`, `{model}`, `{cwd}`, `{schema_file}`,
+    /// `{system_file}`, `{role}`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Whether the prompt goes in `args` or on stdin.
+    pub prompt_mode: CustomPromptMode,
+    /// Whether stdout is parsed as `json` or `text`.
+    pub output_mode: CustomOutputMode,
+    /// Whether this CLI provides its own OS sandbox for write roles.
+    pub sandbox: bool,
+}
+
+/// Model capability tier mapped by a vendor profile (ADR 0078).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTier {
+    Strong,
+    Standard,
+    Fast,
+}
+
+impl ModelTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelTier::Strong => "strong",
+            ModelTier::Standard => "standard",
+            ModelTier::Fast => "fast",
+        }
+    }
+}
+
+/// `[roles]`: per-role engine, model, tier, effort, budget, timeout, and
+/// fallback overrides (ADR 0078). Legacy `[budget.<role>]` keys remain aliases.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Roles {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<RoleEngine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<RoleEngine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intake: Option<RoleEngine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub librarian: Option<RoleEngine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<RoleEngine>,
+}
+
+impl Roles {
+    pub fn for_role(&self, role: Role) -> Option<&RoleEngine> {
+        match role {
+            Role::Reviewer => self.review.as_ref(),
+            Role::Fixer => self.fix.as_ref(),
+            Role::Intake => self.intake.as_ref(),
+            Role::Librarian => self.librarian.as_ref(),
+            Role::Builder => self.build.as_ref(),
+        }
+    }
+}
+
+/// Settings for one role under `[roles.<role>]`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RoleEngine {
+    /// Engine name: `claude`, `antigravity`, `codex`, `gemini`, `opencode`,
+    /// `api`, a `[engines.providers.<name>]` key, or a `[engines.custom.<name>]` key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// Model name, or `engine:model` to override both at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Model tier (`strong`, `standard`, `fast`) resolved through `[engines] vendor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<ModelTier>,
+    /// Reasoning effort (`low`, `medium`, `high`, `max`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Per-run USD cap, or `"none"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_usd: Option<MaxUsd>,
+    /// Per-run timeout (for example `"20m"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+    /// Role-specific fallback `engine:model` specs tried before `[engines] fallback`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
+}
+
+/// Custom model price override under `[prices.<model-prefix>]` in USD per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PriceOverride {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
 }
 
 impl UserConfig {

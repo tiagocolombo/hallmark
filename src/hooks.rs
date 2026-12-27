@@ -38,9 +38,22 @@ pub enum HookEvent {
     Stop,
     #[value(alias = "Notification")]
     Notification,
+    /// Git pre-commit hook (ADR 0079).
+    GitPreCommit,
+    /// Git post-commit hook (ADR 0079).
+    GitPostCommit,
+    /// Git pre-push hook (ADR 0079).
+    GitPrePush,
 }
 
 impl HookEvent {
+    pub fn is_git_hook(self) -> bool {
+        matches!(
+            self,
+            HookEvent::GitPreCommit | HookEvent::GitPostCommit | HookEvent::GitPrePush
+        )
+    }
+
     pub fn claude_name(self) -> &'static str {
         match self {
             HookEvent::SessionStart => "SessionStart",
@@ -49,6 +62,9 @@ impl HookEvent {
             HookEvent::PostToolUse => "PostToolUse",
             HookEvent::Stop => "Stop",
             HookEvent::Notification => "Notification",
+            HookEvent::GitPreCommit => "git-pre-commit",
+            HookEvent::GitPostCommit => "git-post-commit",
+            HookEvent::GitPrePush => "git-pre-push",
         }
     }
 }
@@ -116,6 +132,21 @@ fn decision(decision: &str, reason: String) -> Value {
 }
 
 pub fn run(event: HookEvent, cwd: &Path) -> Result<Response> {
+    match event {
+        HookEvent::GitPreCommit => {
+            crate::git_hooks::run_pre_commit(cwd)?;
+            return Ok(Response::raw(None));
+        }
+        HookEvent::GitPostCommit => {
+            crate::git_hooks::run_post_commit(cwd)?;
+            return Ok(Response::raw(None));
+        }
+        HookEvent::GitPrePush => {
+            crate::git_hooks::run_pre_push(cwd)?;
+            return Ok(Response::raw(None));
+        }
+        _ => {}
+    }
     // Headless runs that must leave no trace through hooks (the reviewer,
     // intake, the librarian) set this; the runner records them instead.
     if std::env::var_os("HALL_NO_HOOKS").is_some() {
@@ -123,7 +154,7 @@ pub fn run(event: HookEvent, cwd: &Path) -> Result<Response> {
     }
     let mut buf = String::new();
     let _ = std::io::stdin().read_to_string(&mut buf);
-    let input: HookInput = serde_json::from_str(&buf).unwrap_or_default();
+    let (input, is_antigravity) = parse_hook_input(&buf);
     let dir = input
         .cwd
         .as_ref()
@@ -144,9 +175,17 @@ pub fn run(event: HookEvent, cwd: &Path) -> Result<Response> {
         HookEvent::PostToolUse => ctx.post_tool_use(),
         HookEvent::Stop => ctx.stop(),
         HookEvent::Notification => ctx.notification(),
+        HookEvent::GitPreCommit | HookEvent::GitPostCommit | HookEvent::GitPrePush => Ok(None),
     };
     match out {
-        Ok(v) => Ok(Response::raw(v)),
+        Ok(v) => {
+            let v = if is_antigravity {
+                v.map(to_antigravity_output)
+            } else {
+                v
+            };
+            Ok(Response::raw(v))
+        }
         Err(e) => {
             ctx.repo
                 .hall
@@ -154,6 +193,96 @@ pub fn run(event: HookEvent, cwd: &Path) -> Result<Response> {
             Ok(Response::raw(None))
         }
     }
+}
+
+/// Parses Claude Code or Antigravity CLI hook stdin JSON (ADR 0079,
+/// docs/spikes.md S2). Returns `(HookInput, is_antigravity)`.
+fn parse_hook_input(raw: &str) -> (HookInput, bool) {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return (HookInput::default(), false);
+    };
+    let is_agy = v.get("hookEventName").is_some()
+        || v.get("conversationId").is_some()
+        || v.get("toolCall").is_some();
+    if !is_agy {
+        return (serde_json::from_value(v).unwrap_or_default(), false);
+    }
+    let mut input = HookInput {
+        session_id: v
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .map(String::from),
+        transcript_path: v
+            .get("transcriptPath")
+            .and_then(Value::as_str)
+            .map(String::from),
+        cwd: v.get("cwd").and_then(Value::as_str).map(String::from),
+        prompt: v
+            .get("lastUserInput")
+            .and_then(Value::as_str)
+            .map(String::from),
+        ..Default::default()
+    };
+    if let Some(tc) = v.get("toolCall") {
+        let raw_name = tc.get("name").and_then(Value::as_str).unwrap_or("");
+        let args = tc.get("args").cloned().unwrap_or_else(|| json!({}));
+        match raw_name {
+            "run_command" => {
+                input.tool_name = Some("Bash".into());
+                let cmd = args
+                    .get("CommandLine")
+                    .or_else(|| args.get("command"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                input.tool_input = Some(json!({"command": cmd}));
+            }
+            "write_file" | "edit_file" => {
+                input.tool_name = Some(if raw_name == "write_file" {
+                    "Write".into()
+                } else {
+                    "Edit".into()
+                });
+                let fp = args
+                    .get("Path")
+                    .or_else(|| args.get("file_path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                input.tool_input = Some(json!({"file_path": fp}));
+            }
+            other => {
+                input.tool_name = Some(other.to_string());
+                input.tool_input = Some(args);
+            }
+        }
+    }
+    (input, true)
+}
+
+/// Converts Hallmark's Claude-shaped hook response into Antigravity's
+/// `{"decision": "deny"|"allow", "reason": ...}` format (docs/spikes.md S2).
+fn to_antigravity_output(v: Value) -> Value {
+    if let Some(dec) = v
+        .pointer("/hookSpecificOutput/permissionDecision")
+        .and_then(Value::as_str)
+    {
+        let reason = v
+            .pointer("/hookSpecificOutput/permissionDecisionReason")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return json!({
+            "decision": dec,
+            "reason": reason
+        });
+    }
+    if let Some(ctx) = v
+        .pointer("/hookSpecificOutput/additionalContext")
+        .and_then(Value::as_str)
+    {
+        return json!({
+            "additionalContext": ctx
+        });
+    }
+    v
 }
 
 struct Ctx {

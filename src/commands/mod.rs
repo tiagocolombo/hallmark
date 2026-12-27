@@ -7,6 +7,7 @@ pub mod budget;
 pub mod config;
 pub mod daemon;
 pub mod doctor;
+pub mod engines;
 pub mod eval;
 pub mod extensions;
 pub mod fix;

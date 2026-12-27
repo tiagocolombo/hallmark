@@ -16,6 +16,7 @@
 //! Tests never spend model usage: `HALL_RUNNER=fake:<script.json>` swaps in
 //! [`FakeRunner`], which replays scripted results and side effects.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,11 @@ pub struct RunRequest {
     pub role: String,
     /// assay, repair, front, library, workshop: where usage is booked.
     pub room: String,
+    /// Engine name (`claude`, `antigravity`, `codex`, `gemini`, `opencode`,
+    /// `openai`, `anthropic`, `google`, `openrouter`, `ollama`, or a configured
+    /// provider/custom engine). None means `claude`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     /// A plugin agent (`principal-engineer`, `fixer`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -51,8 +57,18 @@ pub struct RunRequest {
     /// Retried with when `model` is unavailable; `--fallback-model` too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_model: Option<String>,
+    /// Ordered cross-provider fallback specs (`engine:model` or `model`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// System instructions rendered from the role's agent prompt pack for
+    /// non-Claude engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    /// Whether this role is confined to read-only access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     pub prompt: String,
     /// The JSON Schema text for `--json-schema`. A run with a schema that
     /// returns no `structured_output` has failed.
@@ -94,6 +110,18 @@ pub struct RunRequest {
     /// an item; none streams nowhere.
     #[serde(skip)]
     pub stream: Option<PathBuf>,
+    /// Whether `[sandbox] mode = "off"` was explicitly configured.
+    #[serde(skip)]
+    pub sandbox_off: bool,
+    /// Custom `[prices]` overrides from `.hallmark.toml`.
+    #[serde(skip)]
+    pub prices: BTreeMap<String, crate::config::PriceOverride>,
+    /// Configured `[engines.providers]` from `.hallmark.toml`.
+    #[serde(skip)]
+    pub providers: BTreeMap<String, crate::config::ApiProvider>,
+    /// Configured `[engines.custom]` from `.hallmark.toml`.
+    #[serde(skip)]
+    pub custom_engines: BTreeMap<String, crate::config::CustomEngine>,
 }
 
 impl RunRequest {
@@ -170,7 +198,7 @@ pub fn request(
     cwd: &Path,
 ) -> Result<RunRequest> {
     use crate::config::Role as R;
-    let b = &repo.config.budget;
+    let resolved = crate::engine::resolve_role(&repo.config, role);
     let actor = match role {
         crate::config::Role::Reviewer => "assayer",
         crate::config::Role::Fixer => "fixer",
@@ -194,9 +222,13 @@ pub fn request(
         env.push(("HALL_NO_HOOKS".into(), "1".into()));
         env.push(("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into()));
     }
+    let engine_opt = (resolved.engine != "claude").then_some(resolved.engine);
+    let system_prompt = agent.and_then(crate::engine::render_agent_instructions);
+    let sandbox_off = repo.config.sandbox.mode == crate::config::SandboxMode::Off;
     Ok(RunRequest {
         role: role.as_str().into(),
         room: role.room().into(),
+        engine: engine_opt,
         // Namespaced: a branch's `.claude/agents/<name>.md` would otherwise
         // replace the plugin's agent of the same bare name.
         agent: agent.map(|a| {
@@ -206,13 +238,16 @@ pub fn request(
                 format!("{}:{a}", crate::plugin::PLUGIN)
             }
         }),
-        model: Some(b.model(role)),
-        fallback_model: b.fallback(role),
-        effort: b.effort(role),
+        model: Some(resolved.model),
+        fallback_model: resolved.fallback_model,
+        fallbacks: resolved.fallbacks,
+        effort: resolved.effort,
+        system_prompt,
+        read_only,
         prompt,
         json_schema: None,
-        max_budget_usd: b.max_usd(role),
-        timeout_secs: b.timeout_secs(role).max(0) as u64,
+        max_budget_usd: resolved.max_usd,
+        timeout_secs: resolved.timeout_secs,
         cwd: cwd.to_path_buf(),
         add_dirs: Vec::new(),
         allowed_tools: Vec::new(),
@@ -224,6 +259,10 @@ pub fn request(
         env_remove: confined.env_remove,
         no_hold: false,
         stream: None,
+        sandbox_off,
+        prices: repo.config.prices.clone(),
+        providers: repo.config.engines.providers.clone(),
+        custom_engines: repo.config.engines.custom.clone(),
     })
 }
 
@@ -467,17 +506,15 @@ pub trait Runner: Send + Sync {
 }
 
 /// The runner chosen by the environment: `HALL_RUNNER=fake:<script>` for
-/// tests, else the real `claude` (`HALL_CLAUDE`, `[tools] claude`, else
-/// `claude`).
+/// tests, else [`crate::engine::MultiRunner`] which dispatches `claude`,
+/// `antigravity`, `codex`, `gemini`, `opencode`, custom CLIs, and direct APIs.
 pub fn from_env() -> Box<dyn Runner> {
     if let Ok(v) = std::env::var("HALL_RUNNER")
         && let Some(script) = v.strip_prefix("fake:")
     {
         return Box::new(FakeRunner::new(PathBuf::from(script)));
     }
-    Box::new(ClaudeRunner {
-        bin: crate::config::Tool::Claude.command(),
-    })
+    Box::new(crate::engine::MultiRunner)
 }
 
 /// Runs the real `claude` binary.
@@ -1289,26 +1326,52 @@ pub fn run_metered(
         .live(&format!("{} {} run started", label(item), req.role));
     let mut outcome = runner.run(&first);
     keep_stderr(&first, &outcome);
-    // The role's model isn't available: retry once with its fallback.
-    if matches!(outcome.failure, Some(Failure::ModelUnavailable { .. }))
-        && let Some(fb) = req.fallback_model.clone()
-        && req.model.as_ref() != Some(&fb)
+    // Retry on fallback candidates when a model is unavailable (same or other
+    // engine) or when a provider hits a rate limit (cross-engine fallback only).
+    let mut current_engine = req.engine.as_deref().unwrap_or("claude").to_string();
+    let mut current_model = req.model.clone().unwrap_or_default();
+    let mut candidates: Vec<String> = req.fallbacks.clone();
+    if let Some(fb) = &req.fallback_model
+        && !candidates.contains(fb)
     {
+        candidates.push(fb.clone());
+    }
+    for cand in candidates {
+        let rate_limited = matches!(outcome.failure, Some(Failure::RateLimited { .. }));
+        let unavailable = matches!(outcome.failure, Some(Failure::ModelUnavailable { .. }));
+        if !rate_limited && !unavailable {
+            break;
+        }
+        let (cand_eng, cand_mod) = crate::engine::parse_model_spec(&cand, &repo.config);
+        let next_engine = cand_eng.unwrap_or_else(|| current_engine.clone());
+        if next_engine == current_engine && cand_mod == current_model {
+            continue;
+        }
+        // Only fall back across different engines on a rate limit: retrying
+        // the same exhausted subscription would hit the same limit.
+        if rate_limited && next_engine == current_engine {
+            continue;
+        }
         repo.hall.live(&format!(
-            "{} {} model {} unavailable; retrying with {fb}",
+            "{} {} {current_engine}:{current_model} {}; retrying with {next_engine}:{cand_mod}",
             label(item),
             req.role,
-            req.model.as_deref().unwrap_or("(default)")
+            if rate_limited {
+                "rate-limited"
+            } else {
+                "unavailable"
+            }
         ));
-        // A second run, with its own session: it gets its own stream file,
-        // stamped after the first, so the first keeps its end line (and its
-        // failure) and the retry reads as the latest run.
         let mut again = req.clone();
-        again.model = Some(fb);
+        again.engine = (next_engine != "claude").then_some(next_engine.clone());
+        again.model = Some(cand_mod.clone());
         again.fallback_model = None;
+        again.fallbacks = Vec::new();
         again.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         outcome = runner.run(&again);
         keep_stderr(&again, &outcome);
+        current_engine = next_engine;
+        current_model = cand_mod;
     }
     if let Some(Failure::ModelUnavailable { model }) = &mut outcome.failure
         && model.is_empty()

@@ -167,24 +167,37 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     }
 
     if !a.no_claude_md {
-        let target = if !root.join("CLAUDE.md").is_file() && root.join("AGENTS.md").is_file() {
-            "AGENTS.md"
+        let mut targets: Vec<&str> = Vec::new();
+        let has_claude = root.join("CLAUDE.md").is_file();
+        let has_agents = root.join("AGENTS.md").is_file();
+        if has_claude && has_agents {
+            targets.push("CLAUDE.md");
+            targets.push("AGENTS.md");
+        } else if !has_claude && has_agents {
+            targets.push("AGENTS.md");
         } else {
-            "CLAUDE.md"
-        };
-        let path = root.join(target);
-        let before = fs::read_to_string(&path).unwrap_or_default();
-        let after = upsert_section(&before);
-        if after == before {
-            unchanged.push(target.into());
-        } else {
-            fs::write(&path, after)?;
-            created.push(target.into());
+            targets.push("CLAUDE.md");
+        }
+        for target in targets {
+            let path = root.join(target);
+            let before = fs::read_to_string(&path).unwrap_or_default();
+            let after = upsert_section(&before);
+            if after == before {
+                unchanged.push(target.into());
+            } else {
+                fs::write(&path, after)?;
+                created.push(target.into());
+            }
         }
     }
 
     repo.hall.create()?;
     Index::synced(&repo.hall)?;
+    if a.git_hooks
+        && let Ok(exe) = std::env::current_exe().map(|p| paths::normalize(&p))
+    {
+        let _ = crate::git_hooks::install(&repo, &exe, false);
+    }
     if list {
         register(&repo.main_root, &repo.name)?;
     }

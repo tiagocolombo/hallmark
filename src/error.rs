@@ -55,6 +55,8 @@ pub enum ErrorCode {
     InvalidVerdict,
     /// A model run failed (timeout, budget, no structured output, error).
     RunFailed,
+    /// The role's engine is not installed, configured, or signed in.
+    EngineUnavailable,
     /// `gh` is not installed or not logged in.
     GhUnavailable,
     /// A configured command (worktree, git, gh, claude) failed.
@@ -64,7 +66,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 26] = [
+    pub const ALL: [ErrorCode; 27] = [
         ErrorCode::Usage,
         ErrorCode::NotARepo,
         ErrorCode::NotInitialized,
@@ -88,6 +90,7 @@ impl ErrorCode {
         ErrorCode::BudgetExceeded,
         ErrorCode::InvalidVerdict,
         ErrorCode::RunFailed,
+        ErrorCode::EngineUnavailable,
         ErrorCode::GhUnavailable,
         ErrorCode::CommandFailed,
         ErrorCode::Internal,
@@ -98,6 +101,7 @@ impl ErrorCode {
         match self {
             ErrorCode::Internal
             | ErrorCode::CommandFailed
+            | ErrorCode::EngineUnavailable
             | ErrorCode::GhUnavailable
             | ErrorCode::RunFailed => 1,
             ErrorCode::Usage | ErrorCode::InvalidVerdict => 2,

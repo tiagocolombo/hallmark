@@ -9,6 +9,7 @@ use super::budget::BudgetOut;
 use super::config::ConfigOut;
 use super::daemon::DaemonOut;
 use super::doctor::DoctorOut;
+use super::engines::{EnginesOut, ExplainOut};
 use super::eval::EvalReply;
 use super::fix::FixedOut;
 use super::flow::FlowOut;
@@ -300,6 +301,9 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "schema",
     "hook",
     "setup",
+    "engines",
+    "explain",
+    "mcp",
     "config-reply",
     "update",
     "daemon",
@@ -365,6 +369,9 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "help" => schema_for!(Out<HelpOut>),
         "schema" => schema_for!(Out<SchemaOut>),
         "setup" => schema_for!(Out<SetupOut>),
+        "engines" => schema_for!(Out<EnginesOut>),
+        "explain" => schema_for!(Out<ExplainOut>),
+        "mcp" => schema_for!(Out<crate::mcp::McpOut>),
         // `hall schema config` describes .hallmark.toml; this is the reply
         // of `hall config`.
         "config-reply" => schema_for!(Out<ConfigOut>),

@@ -1,10 +1,12 @@
 //! `hall doctor`: each failed check names the command that fixes it.
 
+use std::fs;
 use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::cli::DoctorArgs;
 use crate::error::Result;
 use crate::output::{Render, Response};
 use crate::repo::{Repo, user_dir};
@@ -15,6 +17,31 @@ pub struct DoctorOut {
     /// True when every check passed.
     pub healthy: bool,
     pub checks: Vec<Check>,
+    /// OpenFactory-style 4-station, 9-row factory readiness audit (`--factory`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factory: Option<FactoryAudit>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FactoryAudit {
+    pub ready: bool,
+    pub passed: usize,
+    pub total: usize,
+    pub rows: Vec<FactoryRow>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FactoryRow {
+    /// Find, Build, Check, or Ship.
+    pub station: String,
+    /// upkeep, tools, principles, instructions, safety, fresh-copy,
+    /// self-check, second-review, merge.
+    pub row: String,
+    /// pass, fail, or warn.
+    pub status: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -37,6 +64,27 @@ impl Render for DoctorOut {
                 s.push_str(&format!("  →  {f}"));
             }
             s.push('\n');
+        }
+        if let Some(f) = &self.factory {
+            s.push_str(&format!(
+                "\nFactory readiness ({}/{}):\n",
+                f.passed, f.total
+            ));
+            for r in &f.rows {
+                let mark = match r.status.as_str() {
+                    "pass" => "✓",
+                    "warn" => "!",
+                    _ => "✗",
+                };
+                s.push_str(&format!(
+                    "  {mark} [{}] {:<14} {}",
+                    r.station, r.row, r.detail
+                ));
+                if let Some(fix) = &r.fix {
+                    s.push_str(&format!("  →  {fix}"));
+                }
+                s.push('\n');
+            }
         }
         s
     }
@@ -271,7 +319,7 @@ fn extensions_check(repo: &Repo) -> Option<Check> {
     (!parts.is_empty()).then(|| check("extensions", true, parts.join("; "), None))
 }
 
-pub fn doctor(cwd: &Path) -> Result<Response> {
+pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
     let mut checks = Vec::new();
 
     // Being behind isn't unhealthy: the detail says what's newer.
@@ -405,6 +453,10 @@ pub fn doctor(cwd: &Path) -> Result<Response> {
                 checks.extend(skills_check(&repo));
                 checks.extend(extensions_check(&repo));
                 checks.extend(specs_check(&repo));
+                let gh_status = crate::git_hooks::status(&repo);
+                if gh_status.mode != "uninstalled" {
+                    checks.push(check("git hooks", true, gh_status.detail, None));
+                }
             } else {
                 checks.push(check(
                     "repo",
@@ -448,12 +500,325 @@ pub fn doctor(cwd: &Path) -> Result<Response> {
         Some("hall daemon start --at-login"),
     ));
 
-    let healthy = checks.iter().all(|c| c.ok);
+    let factory = if a.factory || a.fresh_copy {
+        Some(run_factory_audit(cwd, a.fresh_copy))
+    } else {
+        None
+    };
+
+    let healthy = checks.iter().all(|c| c.ok) && factory.as_ref().is_none_or(|f| f.ready);
     let mut next: Vec<String> = checks.iter().filter_map(|c| c.fix.clone()).collect();
+    if let Some(f) = &factory {
+        for r in &f.rows {
+            if let Some(fix) = &r.fix
+                && !next.contains(fix)
+            {
+                next.push(fix.clone());
+            }
+        }
+    }
     if crate::commands::update::available().is_some() {
         next.push("hall update".into());
     }
-    Ok(Response::new(DoctorOut { healthy, checks }, next))
+    Ok(Response::new(
+        DoctorOut {
+            healthy,
+            checks,
+            factory,
+        },
+        next,
+    ))
+}
+
+/// Runs the OpenFactory-inspired 4-station, 9-row factory readiness audit.
+fn run_factory_audit(cwd: &Path, run_fresh_copy: bool) -> FactoryAudit {
+    let repo = Repo::discover(cwd).ok();
+    let mut rows = Vec::new();
+
+    let Some(repo) = repo else {
+        rows.push(FactoryRow {
+            station: "Build".into(),
+            row: "instructions".into(),
+            status: "fail".into(),
+            detail: "not inside a git repository".into(),
+            fix: Some("hall project new <name>".into()),
+        });
+        return FactoryAudit {
+            ready: false,
+            passed: 0,
+            total: 1,
+            rows,
+        };
+    };
+
+    let root = &repo.main_root;
+
+    // 1. Find / upkeep
+    let has_upkeep = has_scheduled_workflow(root);
+    rows.push(FactoryRow {
+        station: "Find".into(),
+        row: "upkeep".into(),
+        status: if has_upkeep { "pass" } else { "warn" }.into(),
+        detail: if has_upkeep {
+            "scheduled workflow found under .github/workflows/".into()
+        } else {
+            "no scheduled upkeep workflow found".into()
+        },
+        fix: (!has_upkeep).then(|| "add a scheduled workflow under .github/workflows/".into()),
+    });
+
+    // 2. Find / tools (no plain-text secrets in agent or repo configs)
+    let leaked = scan_plaintext_secrets(root);
+    rows.push(FactoryRow {
+        station: "Find".into(),
+        row: "tools".into(),
+        status: if leaked.is_empty() { "pass" } else { "fail" }.into(),
+        detail: if leaked.is_empty() {
+            "no plain-text API keys found in config files".into()
+        } else {
+            format!("possible plain-text secret in: {}", leaked.join(", "))
+        },
+        fix: (!leaked.is_empty())
+            .then(|| "remove plain-text keys and use `hall engines key set <provider>`".into()),
+    });
+
+    // 3. Build / principles
+    let has_review_notes = root.join(".hallmark/review.md").is_file()
+        || root.join("SECURITY.md").is_file()
+        || root.join("docs/DESIGN.md").is_file();
+    rows.push(FactoryRow {
+        station: "Build".into(),
+        row: "principles".into(),
+        status: if has_review_notes { "pass" } else { "fail" }.into(),
+        detail: if has_review_notes {
+            "project principles or .hallmark/review.md present".into()
+        } else {
+            "missing .hallmark/review.md, SECURITY.md, or docs/DESIGN.md".into()
+        },
+        fix: (!has_review_notes).then(|| "hall init".into()),
+    });
+
+    // 4. Build / instructions
+    let has_instructions = ["CLAUDE.md", "AGENTS.md"]
+        .iter()
+        .any(|f| root.join(f).is_file());
+    rows.push(FactoryRow {
+        station: "Build".into(),
+        row: "instructions".into(),
+        status: if has_instructions { "pass" } else { "fail" }.into(),
+        detail: if has_instructions {
+            let found: Vec<&str> = ["CLAUDE.md", "AGENTS.md"]
+                .into_iter()
+                .filter(|f| root.join(f).is_file())
+                .collect();
+            format!("agent instructions present: {}", found.join(", "))
+        } else {
+            "neither CLAUDE.md nor AGENTS.md exists".into()
+        },
+        fix: (!has_instructions).then(|| "hall init".into()),
+    });
+
+    // 5. Build / safety
+    let sandbox_on = repo.config.sandbox.mode != crate::config::SandboxMode::Off;
+    let git_hooks = crate::git_hooks::status(&repo);
+    let safety_ok = sandbox_on && repo.config.capture.mode != crate::config::CaptureMode::Off;
+    rows.push(FactoryRow {
+        station: "Build".into(),
+        row: "safety".into(),
+        status: if safety_ok { "pass" } else { "fail" }.into(),
+        detail: format!(
+            "sandbox={:?}, capture={}, git_hooks={}",
+            repo.config.sandbox.mode,
+            repo.config.capture.mode.as_str(),
+            git_hooks.mode
+        ),
+        fix: (!safety_ok).then(|| "hall config set sandbox.mode auto".into()),
+    });
+
+    // 6. Build / fresh-copy
+    let (fc_status, fc_detail, fc_fix) = if repo.config.gates.is_empty() {
+        (
+            "fail",
+            "no gates configured to verify a fresh checkout".to_string(),
+            Some("add gates to .hallmark.toml".to_string()),
+        )
+    } else if run_fresh_copy {
+        match verify_fresh_copy(&repo) {
+            Ok(msg) => ("pass", msg, None),
+            Err(err) => (
+                "fail",
+                format!("fresh checkout failed gates: {err}"),
+                Some("fix failing gates on a clean checkout".to_string()),
+            ),
+        }
+    } else {
+        (
+            "pass",
+            format!(
+                "{} gate(s) configured (pass --fresh-copy to run them in a clean worktree)",
+                repo.config.gates.len()
+            ),
+            None,
+        )
+    };
+    rows.push(FactoryRow {
+        station: "Build".into(),
+        row: "fresh-copy".into(),
+        status: fc_status.into(),
+        detail: fc_detail,
+        fix: fc_fix,
+    });
+
+    // 7. Check / self-check
+    let self_check_ok = !repo.config.gates.is_empty();
+    rows.push(FactoryRow {
+        station: "Check".into(),
+        row: "self-check".into(),
+        status: if self_check_ok { "pass" } else { "fail" }.into(),
+        detail: if self_check_ok {
+            format!("gates: {}", repo.config.gate_commands().join(" && "))
+        } else {
+            "no automated test/lint gates configured".into()
+        },
+        fix: (!self_check_ok).then(|| "add gates to .hallmark.toml".into()),
+    });
+
+    // 8. Check / second-review
+    let rev = crate::engine::resolve_role(&repo.config, crate::config::Role::Reviewer);
+    let bld = crate::engine::resolve_role(&repo.config, crate::config::Role::Builder);
+    let cross_vendor = rev.engine != bld.engine;
+    rows.push(FactoryRow {
+        station: "Check".into(),
+        row: "second-review".into(),
+        status: "pass".into(),
+        detail: format!(
+            "independent reviewer {}:{} ({})",
+            rev.engine,
+            rev.model,
+            if cross_vendor {
+                format!("cross-vendor vs builder {}:{}", bld.engine, bld.model)
+            } else {
+                "same vendor as builder; set [roles.review] engine for cross-vendor review".into()
+            }
+        ),
+        fix: None,
+    });
+
+    // 9. Ship / merge
+    let merge_ok = !repo.config.ship.trim().is_empty();
+    rows.push(FactoryRow {
+        station: "Ship".into(),
+        row: "merge".into(),
+        status: if merge_ok { "pass" } else { "fail" }.into(),
+        detail: format!(
+            "merge.mode={}, require_ci={}, lit_paths={}",
+            repo.config.merge.mode.as_str(),
+            repo.config.merge.require_ci,
+            repo.config.merge.lit.len()
+        ),
+        fix: (!merge_ok).then(|| "configure `ship` in .hallmark.toml".into()),
+    });
+
+    let total = rows.len();
+    let passed = rows.iter().filter(|r| r.status == "pass").count();
+    let ready = rows.iter().all(|r| r.status != "fail");
+    FactoryAudit {
+        ready,
+        passed,
+        total,
+        rows,
+    }
+}
+
+fn has_scheduled_workflow(root: &Path) -> bool {
+    let dir = root.join(".github").join("workflows");
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    for e in rd.flatten() {
+        if let Ok(body) = fs::read_to_string(e.path())
+            && body.contains("schedule:")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scans repo config files for common plain-text API key patterns.
+pub(crate) fn scan_plaintext_secrets(root: &Path) -> Vec<String> {
+    let candidates = [
+        ".hallmark.toml",
+        ".mcp.json",
+        ".agents/hooks.json",
+        ".agents/mcp.json",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+    ];
+    let prefixes = [
+        "sk-ant-",
+        "sk-proj-",
+        "sk-or-v1-",
+        "AIzaSy",
+        "xai-",
+        "gsk_",
+        "ghp_",
+        "github_pat_",
+    ];
+    let mut hits = Vec::new();
+    for rel in candidates {
+        let p = root.join(rel);
+        let Ok(body) = fs::read_to_string(&p) else {
+            continue;
+        };
+        if prefixes.iter().any(|pref| body.contains(pref)) {
+            hits.push(rel.to_string());
+        }
+    }
+    hits
+}
+
+fn verify_fresh_copy(repo: &Repo) -> std::result::Result<String, String> {
+    let tmp = std::env::temp_dir().join(format!(
+        "hallmark-fresh-copy-{}-{}",
+        repo.name,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let tmp_s = paths::display(&tmp);
+    git::run(
+        &repo.main_root,
+        &["worktree", "add", "--detach", &tmp_s, "HEAD"],
+    )
+    .map_err(|e| e.message)?;
+
+    let mut result = Ok(format!(
+        "all {} gate(s) passed in clean checkout",
+        repo.config.gates.len()
+    ));
+    for gate in &repo.config.gates {
+        let out = crate::commands::new::shell(gate.cmd())
+            .current_dir(&tmp)
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => {
+                result = Err(format!(
+                    "`{}` exited with {:?}",
+                    gate.cmd(),
+                    o.status.code()
+                ));
+                break;
+            }
+            Err(e) => {
+                result = Err(format!("`{}` failed to start: {e}", gate.cmd()));
+                break;
+            }
+        }
+    }
+    let _ = git::run(&repo.main_root, &["worktree", "remove", "--force", &tmp_s]);
+    let _ = fs::remove_dir_all(&tmp);
+    result
 }
 
 #[cfg(test)]
