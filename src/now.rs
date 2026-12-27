@@ -18,7 +18,7 @@ use crate::trace::{self, RunFile, RunInfo, Step, StepKind, Tail};
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Now {
     /// working (development), queued, running, waiting_for_you, held,
-    /// stuck, done.
+    /// stuck, backlog, done.
     pub status: String,
     /// One line: what is happening.
     pub doing: String,
@@ -295,7 +295,8 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
             ];
         }
         State::Backlog => {
-            n.status = "queued".into();
+            // Not "queued": nothing starts it by itself.
+            n.status = "backlog".into();
             n.doing = match item.after.as_slice() {
                 [] => "In the backlog, not started".into(),
                 ids => format!("In the backlog, after {}", crate::commands::id_list(ids)),

@@ -6,12 +6,13 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::new::{checkout, fresh_start, shell_quote};
+use super::new::{branch_name, checkout, fresh_start, shell_quote};
 use super::{ItemView, next_for};
 use crate::backlog::{self, Blocker, Lookup, Start};
 use crate::cli::StartArgs;
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::Body;
+use crate::git;
 use crate::item::{Item, ItemId, State};
 use crate::journal::ev;
 use crate::output::{Render, Response};
@@ -32,6 +33,12 @@ pub struct StartOut {
     pub reason: Option<String>,
     /// The command that opens Claude Code in the worktree.
     pub open: String,
+    /// What to build: the item's request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// The acceptance criteria to build to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<String>,
 }
 
 /// What `hall next --start` returns when nothing can start.
@@ -69,6 +76,15 @@ impl Render for StartReply {
                 if let Some(r) = &o.reason {
                     s.push_str(&format!("  start     {r}\n"));
                 }
+                if let Some(r) = &o.request {
+                    s.push_str(&format!("\nRequest:\n{r}\n"));
+                }
+                if !o.criteria.is_empty() {
+                    s.push_str("\nAcceptance criteria:\n");
+                    for c in &o.criteria {
+                        s.push_str(&format!("- {c}\n"));
+                    }
+                }
                 s
             }
             StartReply::Nothing(n) if n.waiting.is_empty() => "The backlog is empty.\n".into(),
@@ -90,7 +106,7 @@ pub fn start(cwd: &Path, a: StartArgs) -> Result<Response> {
     let item = repo.hall.load_item(a.id.parse()?)?;
     crate::repo::deny_fixer("start", item.id)?;
     if item.state != State::Backlog {
-        return already(item);
+        return already(&repo, item);
     }
     // Refused before any network call when the limit is reached.
     room(&repo, a.force)?;
@@ -99,9 +115,9 @@ pub fn start(cwd: &Path, a: StartArgs) -> Result<Response> {
         .map_err(|b| waiting(item.id, &b))?;
     let (item, started) = begin(&repo, &item, &at, a.force)?;
     if !started {
-        return already(item);
+        return already(&repo, item);
     }
-    Ok(reply(item, Some(at)))
+    Ok(reply(&repo, item, Some(at)))
 }
 
 /// `hall next --start`: the first item that can start, by priority, then age.
@@ -123,7 +139,7 @@ pub fn next(repo: &Repo) -> Result<Response> {
                 crate::repo::deny_fixer("next --start", item.id)?;
                 // Taken by another session meanwhile: the next one.
                 if let (item, true) = begin(repo, item, &at, false)? {
-                    return Ok(reply(item, Some(at)));
+                    return Ok(reply(repo, item, Some(at)));
                 }
             }
         }
@@ -140,9 +156,9 @@ pub fn next(repo: &Repo) -> Result<Response> {
 }
 
 /// Starting twice is fine; an item past development isn't started again.
-fn already(item: Item) -> Result<Response> {
+fn already(repo: &Repo, item: Item) -> Result<Response> {
     if item.state == State::Development {
-        return Ok(reply(item, None));
+        return Ok(reply(repo, item, None));
     }
     Err(super::flow::wrong_state(
         &item,
@@ -150,7 +166,8 @@ fn already(item: Item) -> Result<Response> {
     ))
 }
 
-fn reply(item: Item, at: Option<Start>) -> Response {
+fn reply(repo: &Repo, item: Item, at: Option<Start>) -> Response {
+    let events = repo.hall.read_item(item.id).unwrap_or_default();
     let mut next = vec![format!("cd {}", shell_quote(&item.worktree))];
     next.extend(next_for(&item));
     let out = StartOut {
@@ -159,6 +176,8 @@ fn reply(item: Item, at: Option<Start>) -> Response {
         stacked_on: at.as_ref().and_then(|a| a.stack.as_ref()).map(|s| s.0),
         reason: at.map(|a| a.reason),
         open: format!("cd {} && claude", shell_quote(&item.worktree)),
+        request: crate::event::request_of(&events),
+        criteria: crate::event::criteria_of(&events),
     };
     Response::new(StartReply::Item(Box::new(out)), next)
 }
@@ -233,8 +252,17 @@ fn begin(repo: &Repo, item: &Item, at: &Start, force: bool) -> Result<(Item, boo
         }
         // Again under the lock: two starts at once can't both take the last place.
         room(repo, force)?;
-        let (branch, worktree) =
-            checkout(repo, item.id, &item.title, None, &base, from.as_deref())?;
+        let name = branch_name(repo, item.id, &item.title);
+        let existed = git::branch_exists(&repo.main_root, &name);
+        let (branch, worktree) = checkout(repo, item.id, &item.title, None, &base, from.as_deref())
+            .map_err(|e| {
+                if existed {
+                    left_behind(repo, item.id, &name, e)
+                } else {
+                    undo(repo, &name, from.as_deref());
+                    e
+                }
+            })?;
         let e = ev(
             &actor(),
             Some(item.id),
@@ -249,4 +277,45 @@ fn begin(repo: &Repo, item: &Item, at: &Start, force: bool) -> Result<(Item, boo
         repo.hall.append_item(item.id, &e)?;
         Ok((repo.hall.refresh_item_json(item.id)?, true))
     })
+}
+
+/// The worktree on `branch`, if there is one.
+fn worktree_of(repo: &Repo, branch: &str) -> Option<String> {
+    git::worktrees(&repo.main_root)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|w| w.branch.as_deref() == Some(branch))
+        .map(|w| paths::display(&w.path))
+}
+
+/// Removes the branch and worktree a failed start made, so it can be run
+/// again. A branch with commits of its own is kept.
+fn undo(repo: &Repo, branch: &str, from: Option<&str>) {
+    let root = &repo.main_root;
+    let tip = format!("refs/heads/{branch}");
+    let empty = [from.unwrap_or("HEAD"), "HEAD"]
+        .iter()
+        .any(|r| git::ok(root, &["merge-base", "--is-ancestor", &tip, r]));
+    if !empty {
+        return;
+    }
+    if let Some(w) = worktree_of(repo, branch) {
+        let _ = git::run(root, &["worktree", "remove", "--force", &w]);
+    }
+    let _ = git::run(root, &["branch", "-D", "-q", branch]);
+}
+
+/// The item's branch is already there, say from a start that was killed:
+/// how to clear it and start again.
+fn left_behind(repo: &Repo, id: ItemId, branch: &str, e: HallError) -> HallError {
+    let base = &repo.config.base;
+    let mut next = vec![format!(
+        "git log {base}..{branch} (keep any commits you want)"
+    )];
+    if let Some(w) = worktree_of(repo, branch) {
+        next.push(format!("git worktree remove {}", shell_quote(&w)));
+    }
+    next.push(format!("git branch -D {branch}"));
+    next.push(format!("hall start {id}"));
+    HallError::new(e.code, e.message).next(next)
 }

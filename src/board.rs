@@ -10,7 +10,7 @@ use crate::item::{ItemId, State};
 use crate::output::clip;
 use crate::repo::Repo;
 
-/// At most this many items are put on the board, newest last.
+/// At most this many items are put on the board: started ones, then the backlog.
 const MAX_ITEMS: usize = 25;
 /// At most this many changed paths per item.
 const MAX_PATHS: usize = 40;
@@ -52,11 +52,9 @@ pub fn open(repo: &Repo) -> Vec<Card> {
     let Ok(items) = repo.index().and_then(|ix| ix.items(false)) else {
         return Vec::new();
     };
-    let skip = items.len().saturating_sub(MAX_ITEMS);
-    let mut cards: Vec<Card> = items
+    let mut cards: Vec<Card> = crate::backlog::shortlist(&items, MAX_ITEMS)
         .into_iter()
-        .filter(|i| !i.state.is_terminal())
-        .skip(skip)
+        .cloned()
         .map(|i| {
             let events = repo.hall.read_item(i.id).unwrap_or_default();
             let (changed, lines) = diff(repo, &i.base, &i.branch);

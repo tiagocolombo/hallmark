@@ -34,6 +34,21 @@ fn refused(env: &Env, args: &[&str], code: &str) -> Reply {
     r
 }
 
+/// The replies read in-process are yours: a fixer's or an agent's run sets
+/// these, and `deny_fixer` would refuse `start`.
+fn as_you() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: set once, before any in-process command reads them; the
+        // other tests run `hall` with their own environment.
+        unsafe {
+            for k in ["HALL_HEADLESS", "HALL_ACTOR", "CLAUDECODE"] {
+                std::env::remove_var(k);
+            }
+        }
+    });
+}
+
 /// The reply as a terminal shows it.
 fn text(r: hallmark::error::Result<hallmark::output::Response>) -> String {
     r.unwrap().text
@@ -66,7 +81,10 @@ fn a_backlog_item_gets_its_branch_when_it_starts() {
         (&shown["branch"], &shown["worktree"]),
         (&json!(""), &json!(""))
     );
-    assert_eq!(shown["now"]["status"], "queued");
+    assert_eq!(shown["now"]["status"], "backlog");
+    // Nothing moves it by itself, so watching it returns at once.
+    let watched = ok(&env, &["watch", &id, "--timeout", "10m"]);
+    assert_ne!(watched.json["stopped"], "timeout", "{}", watched.stdout);
 
     // It has no worktree, so it is never the item of the directory you are in.
     let r = refused(&env, &["ready"], "NO_ITEM");
@@ -283,6 +301,7 @@ fn an_item_waits_for_the_ones_before_it() {
 
 #[test]
 fn next_start_takes_the_first_that_can_start_by_priority() {
+    as_you();
     let env = Env::initialized();
     wip(&env, 10);
     let a = add(&env, "A", &[]);
@@ -344,6 +363,7 @@ fn your_priority_is_recorded_once() {
 
 #[test]
 fn the_text_replies_read_well() {
+    as_you();
     let env = Env::initialized();
     let a = add(&env, "First", &[]);
     let b = add(&env, "Second", &["--after", &a]);
@@ -405,6 +425,141 @@ fn a_session_binds_to_the_item_it_starts_not_to_the_backlog() {
     let started = env.hall(&env.repo, &["next", "--start"]);
     run("hall next --start", &started);
     assert!(bound(&id));
+}
+
+fn scripted(env: &Env, decision: &str, target: &str) -> Value {
+    let script = env.script(json!([
+        {"role": "pm", "structured": {"title": "Log attempts", "criteria": ["Each is logged"],
+            "priority": "next", "duplicate_of": "", "reason": "r"}},
+        {"role": "intake", "structured": {"decision": decision, "target": target,
+            "parallel": false, "reason": "same file", "parts": [], "paths": ["src/a.rs"],
+            "estimate_lines": 20}},
+    ]));
+    let r = env.hall_fake(&env.repo, &script, &["new", "Log attempts", "--backlog"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    r.json
+}
+
+#[test]
+fn a_merge_planned_for_later_is_its_own_backlog_item() {
+    let env = Env::initialized();
+    let (busy, _) = env.new_item("Retries");
+    let events = env.journal(&busy).len();
+    let r = scripted(&env, "merge", &busy);
+    assert_eq!(
+        (&r["state"], &r["created"]),
+        (&json!("backlog"), &json!(true))
+    );
+    assert_ne!(r["id"], busy.as_str());
+    assert_eq!(r["after"], json!([busy]));
+    assert_eq!(
+        r["plan"]["reason"],
+        format!("same file; kept for the backlog, not added to {busy}")
+    );
+    assert_eq!(env.journal(&busy).len(), events);
+}
+
+#[test]
+fn following_a_part_waits_for_its_parent() {
+    let env = Env::initialized();
+    let (parent, _) = env.new_item("Parent");
+    let part = ok(&env, &["new", "--title", "Part", "--parent", &parent]).json;
+    let r = scripted(&env, "follow_up", part["id"].as_str().unwrap());
+    assert_eq!(r["after"], json!([parent]));
+}
+
+#[test]
+fn a_long_backlog_does_not_hide_work_in_progress() {
+    let env = Env::initialized();
+    let (busy, _) = env.new_item("Busy");
+    for n in 0..26 {
+        add(&env, &format!("Later {n}"), &[]);
+    }
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let board = hallmark::board::open(&repo);
+    assert_eq!(board.len(), 25);
+    assert_eq!(board[0].id.to_string(), busy);
+    let r = env.hook(
+        "SessionStart",
+        &json!({"session_id": "s1", "cwd": p(&env.repo), "hook_event_name": "SessionStart",
+                "source": "startup"}),
+    );
+    assert!(
+        r.stdout.contains(&format!("Open items: {busy} Busy")),
+        "{}",
+        r.stdout
+    );
+}
+
+/// A hook that fails after the branch and worktree are made.
+#[cfg(unix)]
+#[test]
+fn a_start_that_fails_can_be_run_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::initialized();
+    let id = add(&env, "A", &[]);
+    let hook = env.repo.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = branches(&env);
+    refused(&env, &["start", &id], "COMMAND_FAILED");
+    assert_eq!(branches(&env), before);
+    std::fs::remove_file(&hook).unwrap();
+    let r = ok(&env, &["start", &id]);
+    assert_eq!(r.json["started"], true);
+
+    // Left by a start that was killed: the hints clear it, not a new item.
+    let b = add(&env, "B", &[]);
+    let branch = r.json["branch"].as_str().unwrap();
+    let left = branch.replace(&id, &b).replace("-a", "-b");
+    git(&env.repo, &["branch", &left]);
+    let r = refused(&env, &["start", &b], "WRONG_STATE");
+    let next = r.json["error"]["next"].to_string();
+    assert!(next.contains(&format!("git branch -D {left}")), "{next}");
+    assert!(next.contains(&format!("hall start {b}")), "{next}");
+}
+
+#[test]
+fn the_start_reply_says_what_to_build() {
+    as_you();
+    let env = Env::initialized();
+    let made = scripted(&env, "new", "");
+    let id = made["id"].as_str().unwrap();
+    let r = ok(&env, &["next", "--start"]).json;
+    assert_eq!(r["request"], "Log attempts");
+    assert_eq!(r["criteria"], json!(["Each is logged"]));
+    let wt = r["worktree"].as_str().unwrap();
+    let open = r["open"].as_str().unwrap();
+    assert!(
+        open.starts_with("cd ") && open.ends_with(" && claude"),
+        "{open}"
+    );
+    assert!(open.contains(wt), "{open}");
+    let next: Vec<&str> = r["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(format!("{} && claude", next[0]), open);
+    assert!(
+        next.iter().any(|n| n.starts_with("hall propose-ready")),
+        "{next:?}"
+    );
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    assert!(repo.hall.load_item(id.parse().unwrap()).is_ok());
+    let s = text(hallmark::commands::start::start(
+        &env.repo,
+        hallmark::cli::StartArgs {
+            id: id.to_string(),
+            force: false,
+        },
+    ));
+    assert!(s.contains("Request:\nLog attempts\n"), "{s}");
+    assert!(
+        s.contains("Acceptance criteria:\n- Each is logged\n"),
+        "{s}"
+    );
 }
 
 /// Stacking needs a PR: `gh` is a fake shell script.
@@ -511,6 +666,22 @@ mod stacked {
             );
             assert!(!tip.is_empty());
         }
+    }
+
+    #[test]
+    fn it_starts_from_origins_base_not_the_local_one_or_head() {
+        let env = Env::initialized();
+        crate::c_support::bare_remote(&env);
+        let behind = git(&env.repo, &["rev-parse", "main"]);
+        let ahead = commit_file(&env.repo, "theirs.txt", "on origin only");
+        git(&env.repo, &["push", "-q", "origin", "main"]);
+        git(&env.repo, &["reset", "-q", "--hard", &behind]);
+        git(&env.repo, &["switch", "-q", "-c", "other"]);
+        commit_file(&env.repo, "other.txt", "not on main");
+        let id = add(&env, "A", &[]);
+        let r = ok(&env, &["start", &id]);
+        let wt = PathBuf::from(r.json["worktree"].as_str().unwrap());
+        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), ahead);
     }
 
     #[test]

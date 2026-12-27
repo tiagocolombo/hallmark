@@ -340,6 +340,8 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
     // new item.
     if let Some(p) = plan.as_mut()
         && let Some(target) = p.target
+        // For the backlog, nothing is folded into work already started.
+        && !(a.backlog && p.decision == Decision::Merge)
     {
         let text = request.clone().unwrap_or_else(|| title.clone());
         match p.decision {
@@ -358,6 +360,16 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
             Decision::New | Decision::FollowUp => {}
         }
     }
+    // A merge planned for later is its own backlog item, which follows the
+    // one the Lead named.
+    if let Some(p) = plan.as_mut()
+        && a.backlog
+        && p.decision == Decision::Merge
+        && let Some(target) = p.target
+    {
+        p.decision = Decision::FollowUp;
+        p.reason = format!("{}; kept for the backlog, not added to {target}", p.reason);
+    }
     // The Product Manager's title, unless the person or an issue gave one.
     let title = match plan.as_ref().and_then(|p| p.story.as_ref()) {
         Some(s) if a.title.is_none() && issue.is_none() && !s.title.is_empty() => s.title.clone(),
@@ -372,8 +384,13 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
         }) => {
             // In the backlog it waits for what it builds on, and stacks on
             // it or starts after it (`hall start`).
-            if a.backlog && !after.contains(t) {
-                after.push(*t);
+            if a.backlog {
+                // As with `--after`, a part's work arrives with its parent.
+                let item = repo.hall.load_item(*t)?;
+                let id = item.parent.unwrap_or(item.id);
+                if !after.contains(&id) {
+                    after.push(id);
+                }
             }
             request.map(|r| follows(&repo, *t, &r, a.backlog))
         }
@@ -1201,7 +1218,7 @@ fn split_blocked(repo: &Repo, title: &str, branch: Option<&str>, parts: &[Part])
 /// The commit a new item starts from: `origin/<base>` fetched now, else the
 /// local `<base>`. A commit, not a ref, so the new branch tracks nothing.
 /// None when neither exists: the worktree command starts from HEAD.
-pub(super) fn fresh_start(repo: &Repo, base: &str) -> Option<String> {
+pub(crate) fn fresh_start(repo: &Repo, base: &str) -> Option<String> {
     let dir = &repo.main_root;
     if git::ok(dir, &["remote", "get-url", "origin"]) {
         // Bounded and never prompting: a stalled network falls back to the
@@ -1254,6 +1271,14 @@ fn create(repo: &Repo, spec: Spec) -> Result<Item> {
     repo.hall.refresh_item_json(id)
 }
 
+/// The branch an item gets when none is named.
+pub(super) fn branch_name(repo: &Repo, id: ItemId, title: &str) -> String {
+    fill(
+        &repo.config.branch,
+        &[("id", &id.to_string()), ("slug", &slug(title))],
+    )
+}
+
 /// Makes an item's branch, from `start`, and its worktree. Call under the
 /// repo lock.
 pub(super) fn checkout(
@@ -1264,12 +1289,7 @@ pub(super) fn checkout(
     base: &str,
     start: Option<&str>,
 ) -> Result<(String, PathBuf)> {
-    let branch = branch.unwrap_or_else(|| {
-        fill(
-            &repo.config.branch,
-            &[("id", &id.to_string()), ("slug", &slug(title))],
-        )
-    });
+    let branch = branch.unwrap_or_else(|| branch_name(repo, id, title));
     if git::branch_exists(&repo.main_root, &branch) {
         return Err(HallError::new(
             ErrorCode::WrongState,

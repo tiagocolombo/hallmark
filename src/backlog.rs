@@ -28,6 +28,20 @@ pub fn ordered(items: &[Item]) -> Vec<&Item> {
     v
 }
 
+/// At most `max` of the open `items`: the started ones first (the newest,
+/// if even those don't fit), then the backlog in its start order. A long
+/// backlog never pushes work in progress off a list.
+pub fn shortlist(items: &[Item], max: usize) -> Vec<&Item> {
+    let mut v: Vec<&Item> = items
+        .iter()
+        .filter(|i| i.state != State::Backlog && !i.state.is_terminal())
+        .collect();
+    v.drain(..v.len().saturating_sub(max));
+    let room = max - v.len();
+    v.extend(ordered(items).into_iter().take(room));
+    v
+}
+
 /// The items that count against `[plan] wip`: in development or waiting for
 /// you. A parallel part counts with its parent.
 pub fn in_progress(items: &[Item]) -> Vec<&Item> {
@@ -44,6 +58,8 @@ pub fn in_progress(items: &[Item]) -> Vec<&Item> {
 enum Dep {
     /// Nothing more comes from it, and why.
     Over(String),
+    /// Its PR merged: the work is on the base.
+    Merged(String),
     /// Its PR is open at the commit Hallmark reviewed: a branch can start
     /// from this one.
     Stack { branch: String, url: String },
@@ -70,16 +86,16 @@ pub fn waits_for(ix: &Index, item: &Item) -> Vec<ItemId> {
 }
 
 /// Why nothing more comes from this item, if so, as far as its journal says.
-fn over(d: &Item) -> Option<String> {
+fn over(d: &Item) -> Option<Dep> {
     let id = d.id;
     let has_pr = d.pr_url.as_deref().is_some_and(|u| u.contains("/pull/"));
     match d.state {
-        State::Dropped => Some(format!("{id} was dropped")),
+        State::Dropped => Some(Dep::Over(format!("{id} was dropped"))),
         State::Closed if d.merged.is_some() || d.delivered.as_deref() == Some("merged") => {
-            Some(format!("{id} is merged"))
+            Some(Dep::Merged(format!("{id} is merged")))
         }
-        State::Closed if d.delivered.is_some() => Some(format!("{id}'s PR was closed")),
-        State::Closed if !has_pr => Some(format!("{id} is closed")),
+        State::Closed if d.delivered.is_some() => Some(Dep::Over(format!("{id}'s PR was closed"))),
+        State::Closed if !has_pr => Some(Dep::Over(format!("{id} is closed"))),
         _ => None,
     }
 }
@@ -105,7 +121,7 @@ fn stackable(item: &Item, pr: &GhPr, tip: Option<&str>) -> bool {
 fn from_pr(d: &Item, pr: &GhPr, tip: Option<&str>, base: &str) -> Dep {
     let id = d.id;
     match pr.state.as_str() {
-        "MERGED" => Dep::Over(format!("{id} is merged")),
+        "MERGED" => Dep::Merged(format!("{id} is merged")),
         "CLOSED" => Dep::Over(format!("{id}'s PR was closed")),
         // Someone pointed the PR at another branch: it no longer goes where
         // this item goes, so there is nothing to stack on or wait for.
@@ -116,6 +132,21 @@ fn from_pr(d: &Item, pr: &GhPr, tip: Option<&str>, base: &str) -> Dep {
             branch: d.branch.clone(),
             url: pr.url.clone(),
         },
+        // The PR is as reviewed: only the local branch is in the way.
+        "OPEN"
+            if !pr.cross_repo
+                && !pr.head_oid.is_empty()
+                && d.hallmark_sha.as_deref() == Some(pr.head_oid.as_str()) =>
+        {
+            let (b, sha) = (&d.branch, &pr.head_oid);
+            Dep::Waits(match tip {
+                None => format!("its local branch {b} is gone; `git branch {b} {sha}` restores it"),
+                Some(_) => format!(
+                    "its local branch {b} moved from the reviewed commit; \
+                     `git branch -f {b} {sha}` puts it back"
+                ),
+            })
+        }
         _ => Dep::Waits(format!(
             "its PR {} is not at the commit Hallmark reviewed",
             pr.url
@@ -152,8 +183,8 @@ impl<'a> Lookup<'a> {
         let Some(d) = self.ix.item(id)? else {
             return Ok(Dep::Over(format!("{id} is gone")));
         };
-        if let Some(why) = over(&d) {
-            return Ok(Dep::Over(why));
+        if let Some(dep) = over(&d) {
+            return Ok(dep);
         }
         let (State::Closed, Some(url)) = (d.state, &d.pr_url) else {
             return Ok(Dep::Waits(format!("it is in {}", d.state)));
@@ -178,24 +209,36 @@ impl<'a> Lookup<'a> {
         let holds = |upper: &str, lower: &str| {
             git::ok(root, &["merge-base", "--is-ancestor", lower, upper])
         };
-        Ok(choose(&deps, &self.repo.config.base, holds))
+        let base = &self.repo.config.base;
+        let current = |branch: &str| {
+            crate::commands::new::fresh_start(self.repo, base)
+                .is_some_and(|tip| holds(branch, &tip))
+        };
+        Ok(choose(&deps, base, holds, current))
     }
 }
 
 /// `holds(upper, lower)`: whether branch `upper` has everything on `lower`.
+/// `current(branch)`: whether it has everything on the latest base.
 fn choose(
     deps: &[(ItemId, Dep)],
     base: &str,
     holds: impl Fn(&str, &str) -> bool,
+    current: impl Fn(&str) -> bool,
 ) -> std::result::Result<Start, Vec<Blocker>> {
     let mut waits: Vec<Blocker> = Vec::new();
     let mut open: Vec<(ItemId, &str, &str)> = Vec::new();
     let mut over: Vec<&str> = Vec::new();
+    let mut merged: Vec<&str> = Vec::new();
     for (id, d) in deps {
         match d {
             Dep::Waits(why) => waits.push((*id, why.clone())),
             Dep::Stack { branch, url } => open.push((*id, branch, url)),
             Dep::Over(why) => over.push(why),
+            Dep::Merged(why) => {
+                over.push(why);
+                merged.push(why);
+            }
         }
     }
     if !waits.is_empty() {
@@ -217,6 +260,14 @@ fn choose(
         .iter()
         .find(|(_, b, _)| open.iter().all(|(_, o, _)| o == b || holds(b, o)));
     match top {
+        // What merged is on the base: a branch cut before that lacks it.
+        Some((id, branch, url)) if !merged.is_empty() && !current(branch) => {
+            let why = format!(
+                "its PR {url} is open, but its branch lacks the latest {base}, where {}",
+                merged.join(", ")
+            );
+            Err(vec![(*id, why)])
+        }
         Some((id, branch, url)) => Ok(Start {
             stack: Some((*id, branch.to_string())),
             reason: format!("stacked on {id}: its PR {url} is still open"),
@@ -312,8 +363,15 @@ mod tests {
         let read = |p: &GhPr, tip| from_pr(&d, p, tip, "main");
         let open = pr("OPEN", "main", "abc");
         assert!(matches!(read(&open, Some("abc")), Dep::Stack { .. }));
-        assert!(matches!(read(&open, Some("other")), Dep::Waits(_)));
-        assert!(matches!(read(&open, None), Dep::Waits(_)));
+        let why = |tip| match read(&open, tip) {
+            Dep::Waits(why) => why,
+            d => panic!("{d:?}"),
+        };
+        assert_eq!(
+            why(None),
+            "its local branch b is gone; `git branch b abc` restores it"
+        );
+        assert!(why(Some("other")).contains("`git branch -f b abc`"));
         let moved = pr("OPEN", "main", "def");
         assert!(matches!(read(&moved, Some("def")), Dep::Waits(_)));
         let mut fork = pr("OPEN", "main", "abc");
@@ -324,11 +382,10 @@ mod tests {
     #[test]
     fn a_pr_that_merged_closed_or_went_elsewhere_is_over() {
         let mut d = shipped();
-        for p in [
-            pr("MERGED", "main", "abc"),
-            pr("CLOSED", "main", "abc"),
-            pr("OPEN", "release", "abc"),
-        ] {
+        let merged = pr("MERGED", "main", "abc");
+        let got = from_pr(&d, &merged, Some("abc"), "main");
+        assert!(matches!(got, Dep::Merged(_)));
+        for p in [pr("CLOSED", "main", "abc"), pr("OPEN", "release", "abc")] {
             assert!(matches!(from_pr(&d, &p, Some("abc"), "main"), Dep::Over(_)));
         }
         // Retargeted to the base once the PR below it merged: still a stack.
@@ -367,16 +424,53 @@ mod tests {
         let deps = [
             (ItemId(1), on("low")),
             (ItemId(2), on("top")),
-            (ItemId(3), Dep::Over("H-0003 is merged".into())),
+            (ItemId(3), Dep::Over("H-0003 was dropped".into())),
         ];
-        let s = choose(&deps, "main", |u, l| (u, l) == ("top", "low")).unwrap();
+        let top_holds_low = |u: &str, l: &str| (u, l) == ("top", "low");
+        let s = choose(&deps, "main", top_holds_low, |_| false).unwrap();
         assert_eq!(s.stack, Some((ItemId(2), "top".into())));
-        let blocked = choose(&deps, "main", |_, _| false).unwrap_err();
+        let blocked = choose(&deps, "main", |_, _| false, |_| true).unwrap_err();
         let ids: Vec<u32> = blocked.iter().map(|b| b.0.0).collect();
         assert_eq!(ids, [1, 2]);
         // One that isn't ready holds the item, whatever the others say.
         let deps = [(ItemId(1), on("low")), (ItemId(2), Dep::Waits("w".into()))];
-        let blocked = choose(&deps, "main", |_, _| true).unwrap_err();
+        let blocked = choose(&deps, "main", |_, _| true, |_| true).unwrap_err();
         assert_eq!(blocked, [(ItemId(2), "w".to_string())]);
+    }
+
+    #[test]
+    fn after_a_merge_only_a_branch_with_the_latest_base_is_stacked_on() {
+        let open = Dep::Stack {
+            branch: "open".into(),
+            url: "u".into(),
+        };
+        let deps = [
+            (ItemId(1), Dep::Merged("H-0001 is merged".into())),
+            (ItemId(2), open),
+        ];
+        let blocked = choose(&deps, "main", |_, _| true, |_| false).unwrap_err();
+        assert_eq!(
+            blocked,
+            [(
+                ItemId(2),
+                "its PR u is open, but its branch lacks the latest main, where H-0001 is merged"
+                    .to_string()
+            )]
+        );
+        let s = choose(&deps, "main", |_, _| true, |b| b == "open").unwrap();
+        assert_eq!(s.stack, Some((ItemId(2), "open".into())));
+    }
+
+    #[test]
+    fn started_items_come_before_the_backlog_on_a_short_list() {
+        let items = [
+            item(1, State::Development, ""),
+            item(2, State::Backlog, "later"),
+            item(3, State::Backlog, "now"),
+            item(4, State::Review, ""),
+        ];
+        let ids = |max| -> Vec<u32> { shortlist(&items, max).iter().map(|i| i.id.0).collect() };
+        assert_eq!(ids(3), [1, 4, 3]);
+        assert_eq!(ids(1), [4]);
     }
 }

@@ -1199,8 +1199,10 @@ fn repo_context(repo: &Repo, items: &[Item], inbox: usize) -> String {
     }
     s.push_str("Never push or open PRs: only hallmarked commits leave. ");
     if !items.is_empty() {
-        let list: Vec<String> = items
-            .iter()
+        // Work in progress first: the backlog never crowds it out.
+        let started = items.iter().filter(|i| i.state != State::Backlog);
+        let list: Vec<String> = started
+            .chain(crate::backlog::ordered(items))
             .take(8)
             .map(|i| format!("{} {} ({})", i.id, clip(&i.title, 40), i.state))
             .collect();
