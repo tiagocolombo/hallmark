@@ -257,9 +257,10 @@ fn resolve_answer(q: &QuestionRow, given: &str) -> Result<String> {
     }
     Err(
         HallError::usage(format!("answer one of: {}", q.options.join(", "))).next(
-            q.options
-                .iter()
-                .map(|o| format!("hall answer {} {o}", q.qid)),
+            q.options.iter().map(|o| {
+                let o = crate::commands::new::shell_quote(o);
+                format!("hall answer {} {o}", q.qid)
+            }),
         ),
     )
 }
@@ -292,6 +293,14 @@ mod tests {
         assert_eq!(resolve_answer(&q, "Raw").unwrap(), "raw");
         assert!(resolve_answer(&q, "c").is_err());
         assert!(resolve_answer(&q, "maybe").is_err());
+    }
+
+    #[test]
+    fn a_suggested_answer_is_one_argument() {
+        let e = resolve_answer(&q(&["Per customer"]), "z").unwrap_err();
+        let quoted = crate::commands::new::shell_quote("Per customer");
+        assert_ne!(quoted, "Per customer");
+        assert_eq!(e.next, [format!("hall answer Q-1 {quoted}")]);
     }
 
     #[test]
