@@ -211,12 +211,43 @@ pub fn checkout_checks(repo: &Repo, sha: &str) -> Result<Checkout> {
 }
 
 /// The code the planners read: the base's latest commit, whatever branch the
-/// main checkout is on. Not moved for as long as this lives.
+/// main checkout is on. Hallmark doesn't move `<repo>-assay-base` for as long
+/// as this lives. The person can still move a main checkout that serves as it
+/// is, so ask [`BaseCheckout::notice`] after the runs.
 pub struct BaseCheckout {
     pub path: PathBuf,
-    /// Why this is the main checkout as it stands instead.
-    pub missed: Option<String>,
+    /// The commit the plan is made from: the base's name when the main
+    /// checkout stands in for it.
+    pub rev: String,
+    /// Why this isn't the base's latest commit.
+    note: Option<String>,
+    /// True when `path` is the main checkout serving as the base.
+    live: bool,
     _lock: Option<std::fs::File>,
+}
+
+impl BaseCheckout {
+    /// What the planning output has to say about what was read, if anything.
+    pub fn notice(&self) -> Option<String> {
+        if self.note.is_some() || !self.live || is_at(&self.path, &self.rev) {
+            return self.note.clone();
+        }
+        Some(format!(
+            "the main checkout changed while it was being planned from: the plan may \
+             not match commit {}",
+            short(&self.rev)
+        ))
+    }
+}
+
+fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(12)]
+}
+
+/// At `sha` with nothing uncommitted.
+fn is_at(dir: &Path, sha: &str) -> bool {
+    git::head(dir).is_ok_and(|h| h == sha)
+        && git::run(dir, &["status", "--porcelain"]).is_ok_and(|s| s.is_empty())
 }
 
 /// The base's latest commit, checked out in `<repo>-assay-base`. One is kept
@@ -225,10 +256,12 @@ pub struct BaseCheckout {
 pub fn checkout_base(repo: &Repo) -> BaseCheckout {
     base_checkout(repo).unwrap_or_else(|e| BaseCheckout {
         path: repo.main_root.clone(),
-        missed: Some(format!(
+        rev: repo.config.base.clone(),
+        note: Some(format!(
             "planned from the main checkout as it is, not from {}: {}",
             repo.config.base, e.message
         )),
+        live: false,
         _lock: None,
     })
 }
@@ -243,10 +276,12 @@ fn base_checkout(repo: &Repo) -> Result<BaseCheckout> {
     })?;
     let at = |dir: &Path| git::head(dir).is_ok_and(|h| h == sha);
     let main = &repo.main_root;
-    if at(main) && git::run(main, &["status", "--porcelain"])?.is_empty() {
+    if is_at(main, &sha) {
         return Ok(BaseCheckout {
             path: main.clone(),
-            missed: None,
+            rev: sha,
+            note: None,
+            live: true,
             _lock: None,
         });
     }
@@ -276,9 +311,21 @@ fn base_checkout(repo: &Repo) -> Result<BaseCheckout> {
             ));
         }
     }
+    // Another run may have held it at an older commit.
+    let rev = git::head(&path)?;
+    let note = (rev != sha).then(|| {
+        format!(
+            "planned from commit {}, not {base}'s latest {}: another planning run was \
+             reading it",
+            short(&rev),
+            short(&sha)
+        )
+    });
     Ok(BaseCheckout {
         path: paths::normalize(&path),
-        missed: None,
+        rev,
+        note,
+        live: false,
         _lock: Some(lock),
     })
 }

@@ -279,7 +279,9 @@ runs do it, on Sonnet, or on Haiku when no other item is open:
 Both read the base's latest commit, never the branch or the uncommitted work
 in your main checkout: when that checkout isn't exactly the base, they read
 a copy Hallmark keeps beside it (`<repo>-assay-base`). If the copy can't be
-made they read the main checkout as it is, and the plan says so.
+made they read the main checkout as it is, and the plan says so. It also says
+so when they read an older commit because another planning run was still
+reading that copy, or when your checkout changed while it served as the base.
 
 Hallmark checks the Lead's decision, not the model: one that breaks a rule
 becomes a new item, with the reason. So does any failure: planning never

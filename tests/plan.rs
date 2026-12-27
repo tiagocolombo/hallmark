@@ -455,3 +455,116 @@ fn planning_says_when_it_could_not_read_the_base() {
         "{reason}"
     );
 }
+
+/// The repository map in the Lead's prompt of the last run.
+fn last_map(env: &Env) -> String {
+    let calls = env.fake_calls();
+    calls.last().unwrap()["prompt"].as_str().unwrap().into()
+}
+
+#[test]
+fn planners_read_origins_base_when_the_local_one_is_behind() {
+    let env = Env::initialized();
+    commit_file(&env.repo, "CLAUDE.md", "# Old rules\n");
+    let local = head(&env.repo);
+    let origin = env.root.join("origin.git");
+    let o = origin.to_str().unwrap();
+    git(&env.root, &["init", "-q", "--bare", "-b", "main", o]);
+    git(&env.repo, &["remote", "add", "origin", o]);
+    git(&env.repo, &["push", "-q", "origin", "main"]);
+    let work = env.root.join("work");
+    git(&env.root, &["clone", "-q", o, work.to_str().unwrap()]);
+    commit_file(&work, "upstream.rs", "// upstream\n");
+    let ahead = commit_file(&work, "CLAUDE.md", "# New rules\n");
+    git(&work, &["push", "-q", "origin", "main"]);
+
+    let (dir, _) = planned_in(&env);
+    assert_eq!(dir, env.root.join("app-assay-base"));
+    assert_eq!(head(&dir), ahead);
+    let map = last_map(&env);
+    assert!(map.contains("upstream.rs"), "{map}");
+    assert!(
+        map.contains("# New rules") && !map.contains("# Old rules"),
+        "{map}"
+    );
+    assert_eq!(git(&env.repo, &["rev-parse", "main"]), local);
+}
+
+#[test]
+fn a_new_item_is_planned_in_the_base_checkout() {
+    let env = Env::initialized();
+    git(&env.repo, &["branch", "old"]);
+    commit_file(&env.repo, "landed.rs", "// on the base\n");
+    git(&env.repo, &["checkout", "-q", "old"]);
+
+    let steps = json!([
+        {"role": "pm", "structured": story("Retry webhooks", &["A delivery is retried"])},
+        {"role": "intake", "structured": {
+            "decision": "new", "target": "", "parallel": false, "parts": [],
+            "paths": [], "estimate_lines": 10, "reason": "It is new."
+        }},
+    ]);
+    let r = env.hall_fake(&env.repo, &env.script(steps), &["new", "Retry webhooks"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let calls = env.fake_calls();
+    let roles: Vec<&str> = calls.iter().map(|c| c["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["pm", "intake"]);
+    for c in &calls {
+        let cwd = PathBuf::from(c["cwd"].as_str().unwrap());
+        assert_eq!(cwd, env.root.join("app-assay-base"));
+    }
+    assert!(last_map(&env).contains("landed.rs"));
+}
+
+#[test]
+fn the_base_checkout_stays_put_while_a_run_reads_it() {
+    let env = Env::initialized();
+    git(&env.repo, &["checkout", "-q", "-b", "mine"]);
+    let work = env.root.join("work");
+    let w = work.to_str().unwrap();
+    git(&env.repo, &["worktree", "add", "-q", w, "main"]);
+    let started = commit_file(&work, "landed.rs", "// on the base\n");
+    let inner = env.root.join("inner.json");
+
+    // The first run's Product Manager moves the base and plans again.
+    let mut steps = three();
+    let mut again = steps.as_array().unwrap().clone();
+    steps[0]["run"] = json!([
+        format!("git -C \"{w}\" commit -q --allow-empty -m later"),
+        format!("{{hall}} plan One Two Three > \"{}\"", inner.display()),
+    ]);
+    steps.as_array_mut().unwrap().append(&mut again);
+    let r = env.hall_fake(&env.repo, &env.script(steps), &THREE);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    let dir = env.root.join("app-assay-base");
+    assert_ne!(head(&work), started);
+    assert_eq!(head(&dir), started);
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 4);
+    for c in &calls {
+        assert_eq!(PathBuf::from(c["cwd"].as_str().unwrap()), dir);
+    }
+    let said: Value = serde_json::from_str(&std::fs::read_to_string(&inner).unwrap()).unwrap();
+    let note = said["plan"]["changed"][0].as_str().unwrap();
+    assert!(
+        note.contains("another planning run was reading it"),
+        "{note}"
+    );
+    assert!(r.json["plan"]["changed"].is_null(), "{}", r.stdout);
+
+    // Once it is released, the next run moves it.
+    planned_in(&env);
+    assert_eq!(head(&dir), head(&work));
+}
+
+#[test]
+fn planning_says_when_the_main_checkout_changed_under_it() {
+    let env = Env::initialized();
+    let mut steps = three();
+    steps[0]["files"] = json!({"draft.rs": "mine\n"});
+    let r = env.hall_fake(&env.repo, &env.script(steps), &THREE);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let note = r.json["plan"]["changed"][0].as_str().unwrap();
+    assert!(note.contains("main checkout changed"), "{note}");
+}
