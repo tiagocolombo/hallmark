@@ -75,3 +75,22 @@ fn every_test_file_is_in_a_program() {
         assert!(listed, "add `mod {name};` to tests/suite.rs");
     }
 }
+
+/// The Windows jobs name each test program (ADR 0094): one they leave out
+/// would never run there.
+#[test]
+fn every_test_program_runs_on_windows() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let start = ci.find("\n  windows-parts:").unwrap();
+    let words: Vec<&str> = ci[start..].split_whitespace().collect();
+    let manifest: toml::Value = toml::from_str(&manifest).unwrap();
+    for t in manifest["test"].as_array().unwrap() {
+        let name = t["name"].as_str().unwrap();
+        assert!(
+            words.windows(2).any(|w| w == ["--test", name]),
+            "add `--test {name}` to the Windows part 3 in ci.yml"
+        );
+    }
+}
