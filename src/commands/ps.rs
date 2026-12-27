@@ -36,8 +36,8 @@ impl Render for PsOut {
             let since = i
                 .started_at
                 .map(|t| {
-                    t.with_timezone(&chrono::Local)
-                        .format(" since %Y-%m-%d %H:%M")
+                    t.to_zoned(jiff::tz::TimeZone::system())
+                        .strftime(" since %Y-%m-%d %H:%M")
                         .to_string()
                 })
                 .unwrap_or_default();

@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,12 +21,12 @@ pub struct Lease {
     pub role: String,
     /// Who holds it: `daemon:<pid>`, or an agent's name.
     pub holder: String,
-    pub acquired: DateTime<Utc>,
-    pub expires: DateTime<Utc>,
+    pub acquired: Timestamp,
+    pub expires: Timestamp,
 }
 
 impl Lease {
-    pub fn live(&self, now: DateTime<Utc>) -> bool {
+    pub fn live(&self, now: Timestamp) -> bool {
         self.expires > now
     }
 }
@@ -38,12 +38,12 @@ fn path(hall: &Hall, id: ItemId) -> std::path::PathBuf {
 /// The item's lease, if one is live.
 pub fn current(hall: &Hall, id: ItemId) -> Option<Lease> {
     let l: Lease = serde_json::from_str(&fs::read_to_string(path(hall, id)).ok()?).ok()?;
-    l.live(Utc::now()).then_some(l)
+    l.live(Timestamp::now()).then_some(l)
 }
 
 /// Every live lease in the repo.
 pub fn all(hall: &Hall) -> Vec<Lease> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let Ok(rd) = fs::read_dir(hall.leases_dir()) else {
         return Vec::new();
     };
@@ -55,13 +55,25 @@ pub fn all(hall: &Hall) -> Vec<Lease> {
 
 /// Claims `id` for `holder`, or renews the holder's own lease. Another live
 /// holder means `CLAIMED` (exit 7).
-pub fn claim(hall: &Hall, id: ItemId, role: &str, holder: &str, ttl: Duration) -> Result<Lease> {
+pub fn claim(
+    hall: &Hall,
+    id: ItemId,
+    role: &str,
+    holder: &str,
+    ttl: SignedDuration,
+) -> Result<Lease> {
     hall.with_repo_lock(|| claim_locked(hall, id, role, holder, ttl))
 }
 
 /// `claim`, for a caller that already holds the repo lock.
-fn claim_locked(hall: &Hall, id: ItemId, role: &str, holder: &str, ttl: Duration) -> Result<Lease> {
-    let now = Utc::now();
+fn claim_locked(
+    hall: &Hall,
+    id: ItemId,
+    role: &str,
+    holder: &str,
+    ttl: SignedDuration,
+) -> Result<Lease> {
+    let now = Timestamp::now();
     if let Some(l) = current(hall, id)
         && l.holder != holder
     {
@@ -142,7 +154,7 @@ pub fn candidates(repo: &Repo, role: &str, holder: &str) -> Result<Vec<Item>> {
         State::Hallmarked => busy(State::Hallmarked) < par.ship.max(1),
         _ => false,
     };
-    let mut out: Vec<(chrono::DateTime<Utc>, Item)> = items
+    let mut out: Vec<(jiff::Timestamp, Item)> = items
         .iter()
         .filter(|i| match role {
             "assayer" => matches!(i.state, State::Checks | State::Review),
@@ -177,7 +189,7 @@ pub fn claim_next(
     repo: &Repo,
     role: &str,
     holder: &str,
-    ttl: Duration,
+    ttl: SignedDuration,
     only: Option<ItemId>,
 ) -> Result<Option<(Item, Lease)>> {
     for cand in candidates(repo, role, holder)? {
@@ -219,7 +231,7 @@ fn claimed(l: &Lease) -> HallError {
             l.item,
             l.holder,
             l.role,
-            l.expires.format("%H:%M:%S")
+            l.expires.strftime("%H:%M:%S")
         ),
     )
     .next([
@@ -238,11 +250,11 @@ mod tests {
         let hall = Hall::new(dir.path());
         hall.create().unwrap();
         let id = ItemId(1);
-        let a = claim(&hall, id, "fixer", "a", Duration::minutes(5)).unwrap();
+        let a = claim(&hall, id, "fixer", "a", SignedDuration::from_mins(5)).unwrap();
         assert_eq!(a.holder, "a");
         // Renewing your own lease is fine; someone else gets CLAIMED.
-        claim(&hall, id, "fixer", "a", Duration::minutes(5)).unwrap();
-        let err = claim(&hall, id, "fixer", "b", Duration::minutes(5)).unwrap_err();
+        claim(&hall, id, "fixer", "a", SignedDuration::from_mins(5)).unwrap();
+        let err = claim(&hall, id, "fixer", "b", SignedDuration::from_mins(5)).unwrap_err();
         assert_eq!(err.code, ErrorCode::Claimed);
         assert_eq!(err.code.exit_code(), 7);
         assert_eq!(
@@ -251,7 +263,7 @@ mod tests {
         );
         assert!(release(&hall, id, "a").unwrap());
         assert!(!release(&hall, id, "a").unwrap());
-        claim(&hall, id, "fixer", "b", Duration::minutes(5)).unwrap();
+        claim(&hall, id, "fixer", "b", SignedDuration::from_mins(5)).unwrap();
     }
 
     #[test]
@@ -259,10 +271,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hall = Hall::new(dir.path());
         hall.create().unwrap();
-        claim(&hall, ItemId(2), "assayer", "a", Duration::seconds(-1)).unwrap();
+        claim(
+            &hall,
+            ItemId(2),
+            "assayer",
+            "a",
+            SignedDuration::from_secs(-1),
+        )
+        .unwrap();
         assert!(current(&hall, ItemId(2)).is_none());
         assert!(all(&hall).is_empty());
-        claim(&hall, ItemId(2), "assayer", "b", Duration::minutes(1)).unwrap();
+        claim(
+            &hall,
+            ItemId(2),
+            "assayer",
+            "b",
+            SignedDuration::from_mins(1),
+        )
+        .unwrap();
         assert_eq!(all(&hall).len(), 1);
     }
 }

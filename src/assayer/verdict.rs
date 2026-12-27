@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::fs;
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{Body, Event, VerdictKind, short};
@@ -319,7 +319,7 @@ pub fn render(r: &Report) -> String {
     if let Some(m) = r.reviewer {
         meta.push(format!("reviewer {m}"));
     }
-    meta.push(Utc::now().format("%Y-%m-%d %H:%M UTC").to_string());
+    meta.push(Timestamp::now().strftime("%Y-%m-%d %H:%M UTC").to_string());
     let _ = writeln!(s, "{}\n", meta.join(" · "));
     if let Some(who) = override_by(r.actor) {
         if who == "you" {

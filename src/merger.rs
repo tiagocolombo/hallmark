@@ -32,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -137,7 +137,7 @@ pub struct Entry {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
-    last: Option<DateTime<Utc>>,
+    last: Option<Timestamp>,
     #[serde(default)]
     items: BTreeMap<String, Seen>,
     /// Every PR the last pass planned, by base and in queue order.
@@ -153,7 +153,7 @@ struct State {
     unread: BTreeSet<String>,
     /// Tips whose checks haven't finished (or started), and since when.
     #[serde(default)]
-    pending: BTreeMap<String, (String, DateTime<Utc>)>,
+    pending: BTreeMap<String, (String, Timestamp)>,
     /// Bases whose running checks the merger stopped waiting for, so the
     /// log says so once.
     #[serde(default)]
@@ -174,7 +174,7 @@ pub struct Red {
     /// The checks that failed there.
     pub failing: Vec<String>,
     /// When the merger first saw it red.
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     /// How to merge a fixing PR by hand, from the repo's `[merge] command`.
     #[serde(default)]
     pub by_hand: String,
@@ -194,7 +194,7 @@ pub fn red_bases(root: &Path) -> BTreeMap<String, Red> {
 pub struct Seen {
     pub status: Status,
     pub why: String,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 fn state_path(repo: &Repo) -> PathBuf {
@@ -214,7 +214,7 @@ fn load_from(path: &Path) -> State {
 
 /// The merge queue as the merger's last pass planned it, and when: what
 /// the terminal app shows. Reads one local file; never calls GitHub.
-pub fn last_plan(hall: &crate::journal::Hall) -> (Option<DateTime<Utc>>, Vec<Entry>) {
+pub fn last_plan(hall: &crate::journal::Hall) -> (Option<Timestamp>, Vec<Entry>) {
     let s = load_from(&hall.root.join("merger.json"));
     (s.last, s.queue)
 }
@@ -386,7 +386,7 @@ pub fn freshness(wt: &Path, target: &str, head: &str) -> Result<(Fresh, Vec<Stri
 
 /// The time of the item's last ship (a ship or an update; a restore puts the
 /// same head back with its own checks, so it doesn't count).
-fn last_shipped(events: &[Event]) -> Option<DateTime<Utc>> {
+fn last_shipped(events: &[Event]) -> Option<Timestamp> {
     events
         .iter()
         .filter(|e| matches!(e.body, Body::Shipped { .. }))
@@ -398,8 +398,9 @@ fn last_shipped(events: &[Event]) -> Option<DateTime<Utc>> {
 /// report (a `paths-ignore` that skips every file it changes) leave it
 /// pending for good.
 fn ci_gave_up(events: &[Event]) -> bool {
-    last_shipped(events)
-        .is_some_and(|t| Utc::now() - t >= Duration::hours(crate::ci::GIVE_UP_HOURS))
+    last_shipped(events).is_some_and(|t| {
+        Timestamp::now().duration_since(t) >= SignedDuration::from_hours(crate::ci::GIVE_UP_HOURS)
+    })
 }
 
 /// Whether CI passed on the PR after its last ship, and if not, why.
@@ -444,7 +445,7 @@ struct Look<'a> {
     known_red: BTreeMap<String, Red>,
     /// Per base, the tip whose checks haven't finished (or haven't started)
     /// and when the merger first saw it so.
-    pending: BTreeMap<String, (String, DateTime<Utc>)>,
+    pending: BTreeMap<String, (String, Timestamp)>,
     /// Bases whose running checks were waited on for too long.
     gave_up: BTreeSet<String>,
 }
@@ -486,7 +487,7 @@ impl<'a> Look<'a> {
                 // may never start.
                 let no_wait = c.total == 0 && !self.repo.config.merge.require_ci;
                 if c.failed.is_empty() && (c.running || c.total == 0) && !no_wait {
-                    let now = Utc::now();
+                    let now = Timestamp::now();
                     let since = match self.pending.get(base) {
                         Some((s, t)) if *s == sha => *t,
                         _ => now,
@@ -494,8 +495,11 @@ impl<'a> Look<'a> {
                     self.pending.insert(base.to_string(), (sha.clone(), since));
                     if c.total == 0 {
                         // Not started yet, for a few minutes.
-                        c.running = now - since < Duration::seconds(NEW_TIP_SECS);
-                    } else if now - since >= Duration::hours(TIP_WAIT_HOURS) {
+                        c.running =
+                            now.duration_since(since) < SignedDuration::from_secs(NEW_TIP_SECS);
+                    } else if now.duration_since(since)
+                        >= SignedDuration::from_hours(TIP_WAIT_HOURS)
+                    {
                         c.running = false;
                         self.gave_up.insert(base.to_string());
                     }
@@ -609,8 +613,9 @@ impl<'a> Look<'a> {
                 .rev()
                 .find(|e| matches!(e.body, Body::PrMerged { .. }))
                 .map(|e| e.t);
-            if at.is_some_and(|t| Utc::now() - t > Duration::seconds(STUCK_SECS))
-                && crate::gh::pr_state(&self.repo.main_root, &url).is_ok_and(|s| s == "OPEN")
+            if at.is_some_and(|t| {
+                Timestamp::now().duration_since(t) > SignedDuration::from_secs(STUCK_SECS)
+            }) && crate::gh::pr_state(&self.repo.main_root, &url).is_ok_and(|s| s == "OPEN")
             {
                 let why = format!(
                     "the merge command succeeded, but the PR is still open after {} minutes",
@@ -1318,11 +1323,11 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         }
         return Ok(Progress::Idle);
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut state = load(repo);
     if state
         .last
-        .is_some_and(|t| now - t < Duration::seconds(EVERY))
+        .is_some_and(|t| now.duration_since(t) < SignedDuration::from_secs(EVERY))
     {
         return Ok(Progress::Idle);
     }
@@ -1500,7 +1505,7 @@ fn rebase(repo: &Repo, item: &Item, head: &str, files: Vec<String>, why: &str) -
 fn merge(repo: &Repo, item: &Item, head: &str, holder: &str) -> Result<Progress> {
     let id = item.id;
     let url = item.pr_url.clone().unwrap_or_default();
-    let ttl = Duration::seconds(MERGE_TIMEOUT_SECS as i64 + 60);
+    let ttl = SignedDuration::from_secs(MERGE_TIMEOUT_SECS as i64 + 60);
     if lease::claim(&repo.hall, id, ACTOR, holder, ttl).is_err() {
         return Ok(Progress::Idle);
     }
@@ -1557,7 +1562,10 @@ fn merge(repo: &Repo, item: &Item, head: &str, holder: &str) -> Result<Progress>
     let runs = repo.hall.item_runs(id);
     let _ = std::fs::create_dir_all(&runs);
     let _ = std::fs::write(
-        runs.join(format!("{}-merge.log", Utc::now().format("%Y%m%dT%H%M%S"))),
+        runs.join(format!(
+            "{}-merge.log",
+            Timestamp::now().strftime("%Y%m%dT%H%M%S")
+        )),
         format!("$ {cmd}\n{}\n{}", run.stdout, run.stderr),
     );
     let r = match run.failure() {

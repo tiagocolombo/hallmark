@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -267,7 +267,7 @@ impl Applied {
 pub struct Plan {
     pub id: PlanId,
     pub state: PlanState,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub stories: Vec<Planned>,
     /// In the order to build them.
     pub decisions: Vec<Step>,
@@ -322,7 +322,7 @@ fn is_zero(usd: &f64) -> bool {
 pub struct PlanEvent {
     /// Schema version of the line.
     pub v: u32,
-    pub t: DateTime<Utc>,
+    pub t: Timestamp,
     pub actor: String,
     pub plan: PlanId,
     #[serde(flatten)]
@@ -720,7 +720,7 @@ pub fn record(hall: &Hall, actor: &str, made: intake::ListOutcome) -> Result<Pla
 fn event(actor: &str, id: PlanId, body: PlanBody) -> PlanEvent {
     PlanEvent {
         v: crate::event::EVENT_VERSION,
-        t: Utc::now(),
+        t: Timestamp::now(),
         actor: actor.to_string(),
         plan: id,
         body,
@@ -787,7 +787,7 @@ pub fn give_up(hall: &Hall, id: PlanId, reason: &str) -> Result<()> {
 
 /// The plans the daemon gave up on, with the reason and when. `root` is the
 /// hallmark dir.
-pub fn gave_up(root: &Path) -> Vec<(PlanId, String, DateTime<Utc>)> {
+pub fn gave_up(root: &Path) -> Vec<(PlanId, String, Timestamp)> {
     let Ok(plans) = root.join("plans").read_dir() else {
         return Vec::new();
     };
@@ -797,7 +797,7 @@ pub fn gave_up(root: &Path) -> Vec<(PlanId, String, DateTime<Utc>)> {
             let file = gave_up_file(root, id);
             let reason = std::fs::read_to_string(&file).ok()?;
             let at = file.metadata().and_then(|m| m.modified()).ok()?;
-            Some((id, reason, DateTime::<Utc>::from(at)))
+            Some((id, reason, Timestamp::try_from(at).ok()?))
         })
         .collect();
     v.sort();

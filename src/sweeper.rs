@@ -172,7 +172,7 @@ fn remove_worktree(
     let worktrees = git::worktrees(&repo.main_root)?;
     for (item, wt) in due {
         let key = item.id.to_string();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         if kept.tried.get(&key).is_some_and(|t| now - t < RETRY_AFTER) {
             continue;
         }
@@ -295,7 +295,7 @@ fn move_branch(
             continue;
         }
         let key = format!("{}:branch", item.id);
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         if kept.tried.get(&key).is_some_and(|t| now - t < RETRY_AFTER) {
             continue;
         }

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,7 @@ pub struct Note {
     pub actor: Option<String>,
     /// Findings still open (minors and nits) when it was approved.
     pub findings: Counts,
-    pub t: DateTime<Utc>,
+    pub t: Timestamp,
     /// Set when the approval was carried across a clean rebase with an
     /// identical patch (ADR 0030): the commit the review approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,7 +58,7 @@ pub fn strike(
         reviewer,
         actor: Some(actor.to_string()),
         findings,
-        t: Utc::now(),
+        t: Timestamp::now(),
         rebased_from: None,
     };
     let body = serde_json::to_string(&note)?;
@@ -101,7 +101,7 @@ pub fn carry(repo: &Repo, item: ItemId, from: &str, to: &str, actor: &str) -> Re
     })?;
     let note = Note {
         sha: to.to_string(),
-        t: Utc::now(),
+        t: Timestamp::now(),
         rebased_from: Some(from.to_string()),
         ..old
     };

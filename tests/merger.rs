@@ -1121,7 +1121,9 @@ fn a_merge_that_never_lands_is_held_and_retry_merges_again() {
     assert_eq!(events(&env, &id, "pr_merged").len(), 1);
 
     // The command exited 0, yet the PR is still open half an hour on.
-    let old = (chrono::Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
+    let old = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(30))
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string();
     edit_journal(&env, &id, |v| {
         if v["event"] == "pr_merged" {
             v["t"] = json!(old);
@@ -1685,7 +1687,11 @@ fn a_pr_whose_ci_never_reports_stops_claiming_its_files_when_the_watch_gives_up(
     assert_eq!(status_of(&q, &after)["status"], "waits_for", "{q}");
 
     // Shipped a day ago, after a green run on an earlier head.
-    let ago = |h| (chrono::Utc::now() - chrono::Duration::hours(h)).to_rfc3339();
+    let ago = |h| {
+        (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(h))
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string()
+    };
     let (shipped_at, green_at) = (ago(25), ago(26));
     edit_journal(&env, &silent, |v| {
         if v["event"] == "shipped" {
@@ -1983,7 +1989,9 @@ fn an_unreadable_tip_says_the_guard_is_off() {
 fn age_pending(env: &Env, secs: i64) {
     let state = env.repo.join(".git/hallmark/merger.json");
     let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
-    let old = (chrono::Utc::now() - chrono::Duration::seconds(secs)).to_rfc3339();
+    let old = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(secs))
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string();
     for (_, p) in v["pending"].as_object_mut().unwrap() {
         p[1] = json!(old);
     }

@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -96,8 +96,8 @@ impl DaemonOut {
     }
 }
 
-fn ago(t: DateTime<Utc>) -> String {
-    let s = (Utc::now() - t).num_seconds().max(0);
+fn ago(t: Timestamp) -> String {
+    let s = Timestamp::now().duration_since(t).as_secs().max(0);
     match s {
         0..=59 => format!("{s}s ago"),
         60..=3599 => format!("{}m ago", s / 60),
@@ -105,9 +105,9 @@ fn ago(t: DateTime<Utc>) -> String {
     }
 }
 
-fn hm(t: DateTime<Utc>) -> String {
-    t.with_timezone(&chrono::Local)
-        .format("%Y-%m-%d %H:%M")
+fn hm(t: Timestamp) -> String {
+    t.to_zoned(jiff::tz::TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M")
         .to_string()
 }
 
@@ -302,7 +302,7 @@ fn run_once(cwd: &Path, only: &[String], repo: Option<&str>) -> Result<Response>
             Err(e) => return Err(e),
         },
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     // Workers named with --only run even while paused: that is driving
     // them by hand.
     let in_force = state::update(|s| -> Result<_> {
@@ -311,7 +311,7 @@ fn run_once(cwd: &Path, only: &[String], repo: Option<&str>) -> Result<Response>
     })??;
     let paused = in_force.filter(|_| only.is_empty());
     let outcomes = daemon::pass_all(&targets, only, paused.as_ref(), &mut |_| {});
-    let new_pause = state::update(|s| daemon::record_pause(s, &outcomes, &[], Utc::now()))??;
+    let new_pause = state::update(|s| daemon::record_pause(s, &outcomes, &[], Timestamp::now()))??;
     let mut out = DaemonOut::new("run", state::instance_running());
     out.steps = outcomes.iter().flat_map(|o| o.steps.clone()).collect();
     out.repos = outcomes
@@ -323,7 +323,7 @@ fn run_once(cwd: &Path, only: &[String], repo: Option<&str>) -> Result<Response>
         out.note = Some(match p.until {
             Some(u) => format!(
                 "paused until {}: {}",
-                u.format("%Y-%m-%d %H:%M UTC"),
+                u.strftime("%Y-%m-%d %H:%M UTC"),
                 p.reason
             ),
             None => format!("paused: {}", p.reason),

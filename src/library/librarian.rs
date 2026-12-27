@@ -18,7 +18,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::civil::Date;
+use jiff::tz::{Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::learning::{self, Kind, Learning, Status};
@@ -527,7 +529,7 @@ pub fn distill(repo: &Repo, runner: &dyn Runner, id: ItemId) -> Result<Distill> 
         .structured()
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
-    let applied = store.with_lock(|| apply(repo, Some(&item), &proposals, Utc::now()))?;
+    let applied = store.with_lock(|| apply(repo, Some(&item), &proposals, Timestamp::now()))?;
     let e = Event::new(
         ACTOR,
         Some(id),
@@ -574,8 +576,8 @@ fn print_gazette(repo: &Repo, id: ItemId, prose: Option<&crate::gazette::Prose>)
     }
 }
 
-fn date(t: Option<DateTime<Utc>>) -> Option<chrono::NaiveDate> {
-    t.map(|t| t.date_naive())
+fn date(t: Option<Timestamp>) -> Option<Date> {
+    t.map(|t| t.to_zoned(TimeZone::UTC).date())
 }
 
 /// Brings `used` and `last_used` up to date from the journals (never
@@ -616,7 +618,7 @@ pub fn retirement_candidates(
     repo: &Repo,
     learnings: &[Located],
     stats: &HashMap<String, UseStats>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<(String, String)> {
     let after =
         crate::config::parse_duration(&repo.config.library.retire_after).unwrap_or(90 * 86_400);
@@ -639,14 +641,13 @@ pub fn retirement_candidates(
         }
         let file_last_used = x
             .last_used
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .map(|t| t.and_utc());
+            .and_then(|d| Offset::UTC.to_timestamp(d.at(0, 0, 0, 0)).ok());
         let reference = [s.last_used, file_last_used, l.modified]
             .into_iter()
             .flatten()
             .max();
         if let Some(r) = reference
-            && (now - r).num_seconds() > after
+            && now.duration_since(r).as_secs() > after
         {
             out.push((
                 x.id.clone(),
@@ -667,7 +668,7 @@ pub fn apply(
     repo: &Repo,
     source: Option<&Item>,
     props: &Proposals,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Applied> {
     let store = Store::of(repo);
     let current = store.read();
@@ -818,13 +819,13 @@ pub fn apply(
 }
 
 /// Marks `l` retired, saying when and why in its body.
-pub fn retire_text(l: &mut Learning, why: &str, now: DateTime<Utc>) {
+pub fn retire_text(l: &mut Learning, why: &str, now: Timestamp) {
     l.status = Status::Retired;
     let why = why.trim().trim_end_matches('.');
     l.body = format!(
         "{}\n\nRetired {}: {why}.",
         l.body.trim(),
-        now.format("%Y-%m-%d")
+        now.strftime("%Y-%m-%d")
     )
     .trim()
     .to_string();
@@ -836,7 +837,7 @@ const RETIRE_CHECK_EVERY: i64 = 24 * 3600;
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct TickState {
     #[serde(default)]
-    last_retire_check: Option<DateTime<Utc>>,
+    last_retire_check: Option<Timestamp>,
 }
 
 fn tick_state_path(repo: &Repo) -> std::path::PathBuf {
@@ -872,7 +873,7 @@ pub fn next_candidate(repo: &Repo) -> Result<Option<Item>> {
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
     if let Some(item) = next_candidate(repo)? {
-        let ttl = Duration::seconds(repo.config.budget.timeout_secs(Role::Librarian) + 300);
+        let ttl = SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Librarian) + 300);
         if crate::lease::claim(&repo.hall, item.id, "librarian", &ctx.holder, ttl).is_err() {
             return Ok(Progress::Idle);
         }
@@ -913,7 +914,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
             e.message
         )),
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let path = tick_state_path(repo);
     let mut st: TickState = std::fs::read_to_string(&path)
         .ok()
@@ -921,7 +922,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         .unwrap_or_default();
     if st
         .last_retire_check
-        .is_some_and(|t| (now - t).num_seconds() < RETIRE_CHECK_EVERY)
+        .is_some_and(|t| now.duration_since(t).as_secs() < RETIRE_CHECK_EVERY)
     {
         return Ok(Progress::Idle);
     }

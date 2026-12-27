@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -25,7 +25,7 @@ use crate::repo::Repo;
 pub struct StatsOut {
     /// The start of the window, when `--since` was given.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     /// True when live items are counted too (`--all`).
     pub all: bool,
     pub items: ItemStats,
@@ -129,7 +129,7 @@ impl Render for StatsOut {
         let mut s = String::new();
         let i = &self.items;
         let mut window = match self.since {
-            Some(t) => format!("since {}", t.format("%Y-%m-%d %H:%M UTC")),
+            Some(t) => format!("since {}", t.strftime("%Y-%m-%d %H:%M UTC")),
             None => "all time".into(),
         };
         if self.all {
@@ -253,7 +253,7 @@ pub fn stats(cwd: &Path, a: StatsArgs) -> Result<Response> {
             let secs = crate::config::parse_duration(s).ok_or_else(|| {
                 HallError::usage(format!("--since {s}: use a duration like 7d or 24h"))
             })?;
-            Some(Utc::now() - chrono::Duration::seconds(secs))
+            Some(Timestamp::now() - jiff::SignedDuration::from_secs(secs))
         }
     };
     let ix = repo.index()?;
@@ -293,7 +293,7 @@ pub fn stats(cwd: &Path, a: StatsArgs) -> Result<Response> {
 
 /// Whether the item falls in the `--since` window: a finished item by when
 /// it ended, a live one (only counted with `--all`) by its last update.
-fn in_window(item: &Item, since: Option<DateTime<Utc>>) -> bool {
+fn in_window(item: &Item, since: Option<Timestamp>) -> bool {
     let ended_at = if item.state.is_terminal() {
         item.state_since
     } else {
@@ -520,7 +520,7 @@ mod tests {
         assert!(out.render().contains("No items yet."));
     }
 
-    fn item(state: &str, parent: bool, ended: DateTime<Utc>) -> Item {
+    fn item(state: &str, parent: bool, ended: Timestamp) -> Item {
         let id = serde_json::to_value(crate::item::ItemId(1)).unwrap();
         let parent = if parent {
             serde_json::to_value(crate::item::ItemId(2)).unwrap()
@@ -539,8 +539,8 @@ mod tests {
 
     #[test]
     fn the_window_keeps_what_ended_inside_it() {
-        let now = Utc::now();
-        let day = chrono::Duration::days(1);
+        let now = Timestamp::now();
+        let day = jiff::SignedDuration::from_hours(24);
         let since = Some(now - day * 7);
         let old = item("closed", false, now - day * 30);
         let recent = item("closed", false, now - day);
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn a_merged_part_is_not_a_closed_item() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut out = empty();
         let mut t = Vec::new();
         let mut l = BTreeMap::new();

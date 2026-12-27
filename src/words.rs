@@ -9,7 +9,7 @@
 //! fails is retried with them. Everything is read from the journal, so a
 //! daemon restart loses nothing.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::error::Result;
 use crate::event::{Body, Event};
@@ -29,7 +29,7 @@ pub struct Words {
     /// `## What the person said`, then one line per reason.
     pub section: String,
     /// When the newest of them was given: what `delivered` records.
-    pub until: DateTime<Utc>,
+    pub until: Timestamp,
 }
 
 impl Words {
@@ -171,14 +171,12 @@ pub fn delivered(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     fn at(actor: &str, mins: i64, body: Body) -> Event {
         let mut e = Event::new(actor, Some(ItemId(1)), body);
-        e.t = DateTime::parse_from_rfc3339("2026-10-14T01:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
-            + Duration::minutes(mins);
+        e.t =
+            "2026-10-14T01:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_mins(mins);
         e
     }
 
@@ -213,7 +211,7 @@ mod tests {
         assert_eq!(pending(&events, "session"), None);
         // A reason given while that run went on is still pending.
         let mut later = pulled("agent", 0, "and keep the old one as an alias");
-        later.t = w.until + Duration::seconds(30);
+        later.t = w.until + SignedDuration::from_secs(30);
         events.insert(1, later);
         let w = pending(&events, "session").unwrap();
         assert!(w.section.contains("from their agent"), "{}", w.section);
@@ -278,7 +276,7 @@ mod tests {
             1,
             Body::ReasonsDelivered {
                 to: "fixer".into(),
-                until: events[0].t + Duration::minutes(1),
+                until: events[0].t + SignedDuration::from_mins(1),
             },
         ));
         assert!(pending(&events, "reviewer").is_some());

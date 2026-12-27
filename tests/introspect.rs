@@ -33,7 +33,7 @@ fn live(env: &Env, line: &str) {
     writeln!(
         f,
         "{} {line}",
-        chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
+        jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ")
     )
     .unwrap();
 }
@@ -381,7 +381,7 @@ fn run_file(
     env: &Env,
     id: &str,
     role: &str,
-    started: chrono::DateTime<chrono::Utc>,
+    started: jiff::Timestamp,
     end: Option<Option<&str>>,
 ) -> std::path::PathBuf {
     // The fixture's run began here; a resume command cds only into a
@@ -397,7 +397,10 @@ fn run_file(
         let e = hallmark::trace::RunEnd::new(4_000, Some(0), failure.map(String::from));
         text.push_str(&e.line());
     }
-    let path = runs_dir(env, id).join(format!("{}-{role}.jsonl", started.format("%Y%m%dT%H%M%S")));
+    let path = runs_dir(env, id).join(format!(
+        "{}-{role}.jsonl",
+        started.strftime("%Y%m%dT%H%M%S")
+    ));
     std::fs::write(&path, text).unwrap();
     path
 }
@@ -416,7 +419,7 @@ fn the_now_block_points_to_a_run_while_it_goes() {
     let env = Env::initialized();
     let id = in_review(&env, "Retry webhooks");
     let follow = format!("hall trace {id} --follow");
-    let utc = chrono::Utc::now;
+    let utc = jiff::Timestamp::now;
 
     // A stream without an end, but nothing holds the item: not running.
     let fresh = run_file(&env, &id, "reviewer", utc(), None);
@@ -432,7 +435,7 @@ fn the_now_block_points_to_a_run_while_it_goes() {
         &env,
         &id,
         "reviewer",
-        utc() - chrono::Duration::hours(1),
+        utc() - jiff::SignedDuration::from_hours(1),
         None,
     );
     let r = env.hall(&env.repo, &["next", "--role", "assayer", "--holder", "t"]);
@@ -501,7 +504,7 @@ fn a_run_failed_hold_offers_the_failed_run() {
     let trace = format!("hall trace {id}");
 
     // The last run hasn't ended: nothing to resume yet.
-    let path = run_file(&env, &id, "reviewer", chrono::Utc::now(), None);
+    let path = run_file(&env, &id, "reviewer", jiff::Timestamp::now(), None);
     let n = now(&env, &id);
     let cmds = commands(&n);
     assert!(!cmds.iter().any(|c| c.contains("claude --resume")), "{n}");
@@ -513,7 +516,7 @@ fn a_run_failed_hold_offers_the_failed_run() {
         &env,
         &id,
         "reviewer",
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
         Some(Some("timed out")),
     );
     let n = now(&env, &id);

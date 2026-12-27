@@ -173,7 +173,7 @@ pub struct GhComment {
         alias = "submittedAt",
         alias = "created_at"
     )]
-    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Option<jiff::Timestamp>,
     /// Reviews: the commit the review was left on.
     #[serde(default)]
     pub commit: Option<GhCommit>,

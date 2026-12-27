@@ -309,7 +309,7 @@ pub struct RegisteredRepo {
     #[serde(default)]
     pub origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Option<jiff::Timestamp>,
     /// The name before the last `hall project rename`, so running that
     /// rename again is recognised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,7 +417,7 @@ fn register(root: &Path, name: &str) -> Result<()> {
             autopilot: Autopilot::default(),
             memory: MemoryPlace::default(),
             origin: Origin::Added,
-            created_at: Some(chrono::Utc::now()),
+            created_at: Some(jiff::Timestamp::now()),
             previous_name: None,
         });
         reg.save()?;

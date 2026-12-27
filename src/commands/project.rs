@@ -320,7 +320,7 @@ fn new(
         autopilot,
         memory,
         origin: Origin::Created,
-        created_at: Some(chrono::Utc::now()),
+        created_at: Some(jiff::Timestamp::now()),
         previous_name: None,
     };
     upsert(entry.clone())?;
@@ -457,7 +457,7 @@ fn add(
         created_at: before
             .as_ref()
             .and_then(|b| b.created_at)
-            .or_else(|| Some(chrono::Utc::now())),
+            .or_else(|| Some(jiff::Timestamp::now())),
         previous_name,
     };
     let changed = before.as_ref() != Some(&entry);

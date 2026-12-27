@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -101,7 +101,7 @@ impl Render for StatusItem {
             for e in &self.recent {
                 s.push_str(&format!(
                     "  {} {:8} {}\n",
-                    e.t.format("%m-%d %H:%M"),
+                    e.t.strftime("%m-%d %H:%M"),
                     e.actor,
                     e.body.summary()
                 ));
@@ -199,7 +199,7 @@ impl Render for LogOut {
         for e in &self.events {
             s.push_str(&format!(
                 "  {} {:8} {}\n",
-                e.t.format("%m-%d %H:%M:%S"),
+                e.t.strftime("%m-%d %H:%M:%S"),
                 e.actor,
                 e.body.summary()
             ));
@@ -598,7 +598,7 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                 ev.push(match q.as_ref().and_then(|q| q.deadline) {
                     Some(t) => format!(
                         "default: {d}, used if nobody answers at {}",
-                        t.format("%H:%M UTC")
+                        t.strftime("%H:%M UTC")
                     ),
                     None => format!("default: {d}, recommended; nothing is used until you answer"),
                 });
@@ -795,7 +795,7 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
 pub struct UsageOut {
     pub by: UsageBy,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     pub rows: Vec<UsageRow>,
     pub total: UsageRow,
     /// With `--item`: its share of what planning cost, which is in no row
@@ -846,7 +846,7 @@ pub fn usage(cwd: &Path, a: UsageArgs) -> Result<Response> {
                     format!("--since {s}: use a duration like 7d or 24h"),
                 )
             })?;
-            Some(Utc::now() - Duration::seconds(secs))
+            Some(Timestamp::now() - SignedDuration::from_secs(secs))
         }
         None => None,
     };
@@ -938,7 +938,7 @@ pub fn reindex(cwd: &Path, force: bool) -> Result<Response> {
                 format!(
                     "a newer hall owns the index (item fields: {}; last synced {})",
                     fields.join(", "),
-                    at.to_rfc3339()
+                    at.display_with_offset(jiff::tz::Offset::UTC)
                 )
             })
             .unwrap_or_else(|| "a newer hall owns the index".into());

@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration as Std;
 
-use chrono::{DateTime, Duration, Utc};
 use hallmark::daemon::state::{self, DaemonState};
 use hallmark::event::{Body, CheckRun, Event, Usage, VerdictKind};
 use hallmark::findings::{Counts, Dispute, Finding, Lens, PriorRuling, PriorStatus, Severity};
 use hallmark::item::{HoldKind, ItemId};
 use hallmark::journal::{Hall, Ticket};
+use jiff::{SignedDuration, Timestamp};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -83,14 +83,14 @@ impl Repo {
         }
     }
 
-    fn at(&self, id: u32, actor: &str, t: DateTime<Utc>, body: Body) {
+    fn at(&self, id: u32, actor: &str, t: Timestamp, body: Body) {
         let mut e = Event::new(actor, Some(ItemId(id)), body);
         e.t = t;
         self.hall.append_item(ItemId(id), &e).unwrap();
     }
 
     fn now(&self, id: u32, actor: &str, body: Body) {
-        self.at(id, actor, Utc::now(), body);
+        self.at(id, actor, Timestamp::now(), body);
     }
 
     fn wt(&self, id: u32) -> PathBuf {
@@ -105,7 +105,7 @@ impl Repo {
         &self,
         id: u32,
         title: &str,
-        t: DateTime<Utc>,
+        t: Timestamp,
         request: Option<&str>,
         parent: Option<u32>,
     ) -> PathBuf {
@@ -146,7 +146,7 @@ impl Repo {
         wt
     }
 
-    fn talk(&self, id: u32, t: DateTime<Utc>, prompt: &str, turn: &str) {
+    fn talk(&self, id: u32, t: Timestamp, prompt: &str, turn: &str) {
         self.at(
             id,
             "you",
@@ -158,14 +158,14 @@ impl Repo {
         self.at(
             id,
             "agent",
-            t + Duration::minutes(4),
+            t + SignedDuration::from_mins(4),
             Body::Turn {
                 summary: turn.into(),
             },
         );
     }
 
-    fn work(&self, id: u32, t: DateTime<Utc>, file: &str, body: &str, msg: &str) -> String {
+    fn work(&self, id: u32, t: Timestamp, file: &str, body: &str, msg: &str) -> String {
         let sha = commit(&self.wt(id), file, body, msg);
         self.at(
             id,
@@ -183,7 +183,7 @@ impl Repo {
     fn usage(
         &self,
         id: u32,
-        t: DateTime<Utc>,
+        t: Timestamp,
         room: &str,
         role: &str,
         model: &str,
@@ -216,7 +216,7 @@ impl Repo {
         );
     }
 
-    fn ready(&self, id: u32, t: DateTime<Utc>, sha: &str, round: u32) {
+    fn ready(&self, id: u32, t: Timestamp, sha: &str, round: u32) {
         self.at(
             id,
             "you",
@@ -229,7 +229,7 @@ impl Repo {
         );
     }
 
-    fn checks(&self, id: u32, t: DateTime<Utc>, sha: &str, round: u32, passed: bool) {
+    fn checks(&self, id: u32, t: Timestamp, sha: &str, round: u32, passed: bool) {
         let mut runs = vec![
             run("cargo fmt --check", 0, 900),
             run("cargo clippy --all-targets -- -D warnings", 0, 41_000),
@@ -256,7 +256,7 @@ impl Repo {
     fn verdict(
         &self,
         id: u32,
-        t: DateTime<Utc>,
+        t: Timestamp,
         sha: &str,
         round: u32,
         escalated: bool,
@@ -281,7 +281,7 @@ impl Repo {
         };
         self.usage(
             id,
-            t - Duration::minutes(1),
+            t - SignedDuration::from_mins(1),
             "assay",
             "reviewer",
             "opus",
@@ -314,7 +314,7 @@ impl Repo {
     fn fixed(
         &self,
         id: u32,
-        t: DateTime<Utc>,
+        t: Timestamp,
         file: &str,
         body: &str,
         fixes: &[&str],
@@ -328,7 +328,7 @@ impl Repo {
         );
         self.usage(
             id,
-            t - Duration::minutes(1),
+            t - SignedDuration::from_mins(1),
             "repair",
             "fixer",
             "sonnet",
@@ -348,7 +348,7 @@ impl Repo {
         sha
     }
 
-    fn ship(&self, id: u32, t: DateTime<Utc>, sha: &str, round: u32, pr: u32) {
+    fn ship(&self, id: u32, t: Timestamp, sha: &str, round: u32, pr: u32) {
         self.at(
             id,
             "assayer",
@@ -361,7 +361,7 @@ impl Repo {
         self.at(
             id,
             "shipper",
-            t + Duration::minutes(1),
+            t + SignedDuration::from_mins(1),
             Body::Shipped {
                 sha: sha.into(),
                 pr_url: Some(format!("https://github.com/acme/{}/pull/{pr}", self.name)),
@@ -369,7 +369,7 @@ impl Repo {
         );
     }
 
-    fn queue(&self, id: u32, sha: &str, round: u32, t: DateTime<Utc>) {
+    fn queue(&self, id: u32, sha: &str, round: u32, t: Timestamp) {
         self.hall
             .queue(&Ticket {
                 id: ItemId(id),
@@ -450,8 +450,11 @@ fn new_repo(root: &Path, name: &str) -> Repo {
     Repo::open(&path)
 }
 
-fn ago(d: i64, h: i64, m: i64) -> DateTime<Utc> {
-    Utc::now() - Duration::days(d) - Duration::hours(h) - Duration::minutes(m)
+fn ago(d: i64, h: i64, m: i64) -> Timestamp {
+    Timestamp::now()
+        - SignedDuration::from_hours(d * 24)
+        - SignedDuration::from_hours(h)
+        - SignedDuration::from_mins(m)
 }
 
 fn seed(root: &Path) {
@@ -468,31 +471,31 @@ fn seed(root: &Path) {
     );
     r.talk(
         1,
-        t + Duration::minutes(2),
+        t + SignedDuration::from_mins(2),
         "Paginate the admin order list, 50 per page, keyset on created_at",
         "Added keyset pagination with a cursor and 9 tests.",
     );
     let s = r.work(
         1,
-        t + Duration::minutes(40),
+        t + SignedDuration::from_mins(40),
         "src/admin/orders.rs",
         "pub fn page(cursor: Option<Cursor>) -> Page { todo!() }\n",
         "feat: keyset pagination for admin orders",
     );
     r.usage(
         1,
-        t + Duration::minutes(41),
+        t + SignedDuration::from_mins(41),
         "workshop",
         "dev",
         "opus",
         640_000,
         5.1,
     );
-    r.ready(1, t + Duration::minutes(45), &s, 1);
-    r.checks(1, t + Duration::minutes(48), &s, 1, true);
+    r.ready(1, t + SignedDuration::from_mins(45), &s, 1);
+    r.checks(1, t + SignedDuration::from_mins(48), &s, 1, true);
     r.verdict(
         1,
-        t + Duration::minutes(60),
+        t + SignedDuration::from_mins(60),
         &s,
         1,
         false,
@@ -500,11 +503,11 @@ fn seed(root: &Path) {
         vec![],
         "Keyset pagination is correct and tested at the page edges.",
     );
-    r.ship(1, t + Duration::minutes(61), &s, 1, 184);
+    r.ship(1, t + SignedDuration::from_mins(61), &s, 1, 184);
     r.at(
         1,
         "shipper",
-        t + Duration::minutes(70),
+        t + SignedDuration::from_mins(70),
         Body::PrChecks {
             pr_url: "https://github.com/acme/storefront/pull/184".into(),
             passed: true,
@@ -516,7 +519,7 @@ fn seed(root: &Path) {
     r.at(
         1,
         "shipper",
-        t + Duration::hours(3),
+        t + SignedDuration::from_hours(3),
         Body::Delivered {
             pr_url: "https://github.com/acme/storefront/pull/184".into(),
             outcome: "merged".into(),
@@ -525,7 +528,7 @@ fn seed(root: &Path) {
     r.at(
         1,
         "librarian",
-        t + Duration::hours(3),
+        t + SignedDuration::from_hours(3),
         Body::Distilled {
             into: None,
             learnings: vec!["L-3".into(), "L-4".into()],
@@ -537,40 +540,40 @@ fn seed(root: &Path) {
     r.create(2, "Upgrade the Postgres driver", t, None, None);
     r.talk(
         2,
-        t + Duration::minutes(1),
+        t + SignedDuration::from_mins(1),
         "Upgrade tokio-postgres to 0.8 and fix the breaking changes",
         "Upgraded and migrated the row decoding.",
     );
     let s = r.work(
         2,
-        t + Duration::minutes(30),
+        t + SignedDuration::from_mins(30),
         "src/db.rs",
         "use tokio_postgres::Row;\n",
         "chore: upgrade tokio-postgres",
     );
     r.usage(
         2,
-        t + Duration::minutes(31),
+        t + SignedDuration::from_mins(31),
         "workshop",
         "dev",
         "opus",
         420_000,
         3.3,
     );
-    r.ready(2, t + Duration::minutes(33), &s, 1);
-    r.checks(2, t + Duration::minutes(36), &s, 1, false);
+    r.ready(2, t + SignedDuration::from_mins(33), &s, 1);
+    r.checks(2, t + SignedDuration::from_mins(36), &s, 1, false);
     let s = r.fixed(
         2,
-        t + Duration::minutes(50),
+        t + SignedDuration::from_mins(50),
         "src/db.rs",
         "use tokio_postgres::{Row, types::Json};\n",
         &["checks"],
         vec![],
     );
-    r.checks(2, t + Duration::minutes(53), &s, 2, true);
+    r.checks(2, t + SignedDuration::from_mins(53), &s, 2, true);
     r.verdict(
         2,
-        t + Duration::minutes(66),
+        t + SignedDuration::from_mins(66),
         &s,
         2,
         false,
@@ -578,11 +581,11 @@ fn seed(root: &Path) {
         vec![],
         "Driver upgrade is mechanical; decoding is covered by the existing tests.",
     );
-    r.ship(2, t + Duration::minutes(67), &s, 2, 186);
+    r.ship(2, t + SignedDuration::from_mins(67), &s, 2, 186);
     r.at(
         2,
         "shipper",
-        t + Duration::hours(5),
+        t + SignedDuration::from_hours(5),
         Body::Delivered {
             pr_url: "https://github.com/acme/storefront/pull/186".into(),
             outcome: "merged".into(),
@@ -594,41 +597,41 @@ fn seed(root: &Path) {
     r.create(3, "Tenant check in the invoice export", t, None, None);
     r.talk(
         3,
-        t + Duration::minutes(1),
+        t + SignedDuration::from_mins(1),
         "Add a CSV export of invoices for the billing page",
         "Export endpoint with streaming CSV and 6 tests.",
     );
     let s = r.work(
         3,
-        t + Duration::minutes(25),
+        t + SignedDuration::from_mins(25),
         "src/billing/export.rs",
         "pub fn export(q: Query) -> Csv { todo!() }\n",
         "feat: invoice CSV export",
     );
     r.usage(
         3,
-        t + Duration::minutes(26),
+        t + SignedDuration::from_mins(26),
         "workshop",
         "dev",
         "opus",
         380_000,
         3.0,
     );
-    r.ready(3, t + Duration::minutes(28), &s, 1);
-    r.checks(3, t + Duration::minutes(31), &s, 1, true);
-    r.verdict(3, t + Duration::minutes(45), &s, 1, false, vec![finding("F1", 1, Lens::SecurityTenancy, Severity::Blocker, "src/billing/export.rs", 18, "The export reads other tenants' invoices", "A user of tenant A passes tenant B's account ID and receives B's invoices: the query filters by account only.", "Scope the query by the session's tenant and add a cross-tenant test.")], vec![], "One blocker: the export query isn't scoped to the tenant.");
+    r.ready(3, t + SignedDuration::from_mins(28), &s, 1);
+    r.checks(3, t + SignedDuration::from_mins(31), &s, 1, true);
+    r.verdict(3, t + SignedDuration::from_mins(45), &s, 1, false, vec![finding("F1", 1, Lens::SecurityTenancy, Severity::Blocker, "src/billing/export.rs", 18, "The export reads other tenants' invoices", "A user of tenant A passes tenant B's account ID and receives B's invoices: the query filters by account only.", "Scope the query by the session's tenant and add a cross-tenant test.")], vec![], "One blocker: the export query isn't scoped to the tenant.");
     let s = r.fixed(
         3,
-        t + Duration::minutes(60),
+        t + SignedDuration::from_mins(60),
         "src/billing/export.rs",
         "pub fn export(tenant: TenantId, q: Query) -> Csv { todo!() }\n",
         &["F1"],
         vec![],
     );
-    r.checks(3, t + Duration::minutes(63), &s, 2, true);
+    r.checks(3, t + SignedDuration::from_mins(63), &s, 2, true);
     r.verdict(
         3,
-        t + Duration::minutes(72),
+        t + SignedDuration::from_mins(72),
         &s,
         2,
         false,
@@ -636,11 +639,11 @@ fn seed(root: &Path) {
         vec![prior("F1", PriorStatus::Fixed)],
         "F1 is fixed and covered by a cross-tenant test.",
     );
-    r.ship(3, t + Duration::minutes(73), &s, 2, 189);
+    r.ship(3, t + SignedDuration::from_mins(73), &s, 2, 189);
     r.at(
         3,
         "shipper",
-        t + Duration::minutes(85),
+        t + SignedDuration::from_mins(85),
         Body::PrChecks {
             pr_url: "https://github.com/acme/storefront/pull/189".into(),
             passed: true,
@@ -656,7 +659,7 @@ fn seed(root: &Path) {
     r.at(
         4,
         "you",
-        t + Duration::minutes(20),
+        t + SignedDuration::from_mins(20),
         Body::Dropped {
             reason: "superseded by H-0009".into(),
             worktree_removed: false,
@@ -674,61 +677,61 @@ fn seed(root: &Path) {
     );
     r.talk(
         5,
-        t + Duration::minutes(2),
+        t + SignedDuration::from_mins(2),
         "Retry failed webhook deliveries with exponential backoff and jitter",
         "Added a retry queue with backoff, capped at 6 attempts, and 14 tests.",
     );
     let s = r.work(
         5,
-        t + Duration::minutes(50),
+        t + SignedDuration::from_mins(50),
         "src/webhooks/retry.rs",
         include_str!("hall-demo-files/retry_v1.rs"),
         "feat: retry failed webhook deliveries",
     );
     r.usage(
         5,
-        t + Duration::minutes(51),
+        t + SignedDuration::from_mins(51),
         "workshop",
         "dev",
         "opus",
         910_000,
         7.4,
     );
-    r.ready(5, t + Duration::minutes(55), &s, 1);
-    r.checks(5, t + Duration::minutes(58), &s, 1, true);
-    r.verdict(5, t + Duration::minutes(75), &s, 1, false, vec![
+    r.ready(5, t + SignedDuration::from_mins(55), &s, 1);
+    r.checks(5, t + SignedDuration::from_mins(58), &s, 1, true);
+    r.verdict(5, t + SignedDuration::from_mins(75), &s, 1, false, vec![
         finding("F1", 1, Lens::Correctness, Severity::Major, "src/webhooks/retry.rs", 42, "Retries can deliver an event twice", "A delivery times out after the receiver got it; the retry sends it again and the receiver applies it twice.", "Send an idempotency key with each delivery and keep it across retries."),
         finding("F2", 1, Lens::Evidence, Severity::Minor, "tests/webhooks.rs", 88, "No test for the backoff cap", "Nothing shows that attempt 7 is never scheduled.", "Add a test that drives 7 failures and asserts the delivery is parked."),
     ], vec![], "Backoff is right; a timeout can still deliver twice.");
     let s = r.fixed(
         5,
-        t + Duration::minutes(100),
+        t + SignedDuration::from_mins(100),
         "src/webhooks/retry.rs",
         include_str!("hall-demo-files/retry_v2.rs"),
         &["F1", "F2"],
         vec![],
     );
-    r.checks(5, t + Duration::minutes(104), &s, 2, true);
+    r.checks(5, t + SignedDuration::from_mins(104), &s, 2, true);
 
     // H-0006: awaiting you, with a question.
     let t = ago(0, 1, 40);
     r.create(6, "CSV export for orders", t, None, None);
     r.talk(
         6,
-        t + Duration::minutes(1),
+        t + SignedDuration::from_mins(1),
         "Add a CSV export to the orders page",
         "Streaming CSV export with 11 tests.",
     );
     r.work(
         6,
-        t + Duration::minutes(30),
+        t + SignedDuration::from_mins(30),
         "src/orders/export.rs",
         "pub fn orders_csv() {}\n",
         "feat: orders CSV export",
     );
     r.usage(
         6,
-        t + Duration::minutes(31),
+        t + SignedDuration::from_mins(31),
         "workshop",
         "dev",
         "sonnet",
@@ -738,7 +741,7 @@ fn seed(root: &Path) {
     r.at(
         6,
         "agent",
-        t + Duration::minutes(33),
+        t + SignedDuration::from_mins(33),
         Body::ProposedReady {
             summary: "Streaming CSV export, 11 tests. One open choice: refunds.".into(),
             why: None,
@@ -751,14 +754,14 @@ fn seed(root: &Path) {
     r.at(
         6,
         "agent",
-        t + Duration::minutes(34),
+        t + SignedDuration::from_mins(34),
         Body::Question {
             qid,
             text: "Include refunded orders in the export?".into(),
             options: vec!["include".into(), "exclude".into()],
             default: Some("exclude".into()),
             wait: Some("4h".into()),
-            deadline: Some(t + Duration::minutes(34) + Duration::hours(4)),
+            deadline: Some(t + SignedDuration::from_mins(34) + SignedDuration::from_hours(4)),
         },
     );
 
@@ -774,14 +777,14 @@ fn seed(root: &Path) {
     r.create(
         8,
         "Rate limit: document the headers",
-        t + Duration::minutes(1),
+        t + SignedDuration::from_mins(1),
         None,
         Some(7),
     );
     r.at(
         7,
         "hall",
-        t + Duration::minutes(1),
+        t + SignedDuration::from_mins(1),
         Body::Planned {
             parallel: true,
             children: vec![ItemId(8)],
@@ -792,7 +795,7 @@ fn seed(root: &Path) {
     );
     r.usage(
         7,
-        t + Duration::minutes(1),
+        t + SignedDuration::from_mins(1),
         "front",
         "intake",
         "haiku",
@@ -801,20 +804,20 @@ fn seed(root: &Path) {
     );
     r.talk(
         7,
-        t + Duration::minutes(3),
+        t + SignedDuration::from_mins(3),
         "Token bucket per API key, 600 requests a minute, 429 with Retry-After",
         "Token bucket middleware in progress, 5 tests so far.",
     );
     r.work(
         7,
-        t + Duration::minutes(35),
+        t + SignedDuration::from_mins(35),
         "src/api/limit.rs",
         "pub struct Bucket { tokens: u32 }\n",
         "feat: token bucket per API key",
     );
     r.usage(
         7,
-        t + Duration::minutes(36),
+        t + SignedDuration::from_mins(36),
         "workshop",
         "dev",
         "opus",
@@ -823,7 +826,7 @@ fn seed(root: &Path) {
     );
     r.work(
         8,
-        t + Duration::minutes(20),
+        t + SignedDuration::from_mins(20),
         "docs/api/limits.md",
         "# Rate limits\n",
         "docs: rate limit headers",
@@ -834,28 +837,28 @@ fn seed(root: &Path) {
     r.create(9, "Rebuild the cart on the pricing engine", t, None, None);
     r.talk(
         9,
-        t + Duration::minutes(2),
+        t + SignedDuration::from_mins(2),
         "Move cart totals onto the new pricing engine",
         "Cart totals now come from pricing::quote, 22 tests.",
     );
     let s = r.work(
         9,
-        t + Duration::minutes(80),
+        t + SignedDuration::from_mins(80),
         "src/cart/totals.rs",
         "pub fn totals(cart: &Cart) -> Quote { todo!() }\n",
         "feat: cart totals from the pricing engine",
     );
     r.usage(
         9,
-        t + Duration::minutes(81),
+        t + SignedDuration::from_mins(81),
         "workshop",
         "dev",
         "opus",
         1_250_000,
         10.2,
     );
-    r.ready(9, t + Duration::minutes(85), &s, 1);
-    r.checks(9, t + Duration::minutes(89), &s, 1, true);
+    r.ready(9, t + SignedDuration::from_mins(85), &s, 1);
+    r.checks(9, t + SignedDuration::from_mins(89), &s, 1, true);
     r.verdict(9, ago(0, 0, 12), &s, 1, false, vec![
         finding("F1", 1, Lens::Correctness, Severity::Major, "src/cart/totals.rs", 57, "Discounts apply twice when a coupon and a sale overlap", "A 10% coupon on an item already on sale is applied to the sale price and again to the subtotal.", "Apply item-level discounts once, before order-level ones."),
         finding("F2", 1, Lens::Operability, Severity::Minor, "src/cart/totals.rs", 12, "No metric when the pricing engine falls back", "On a pricing timeout the cart silently uses list prices.", "Count fallbacks and log the cart ID."),
@@ -866,29 +869,29 @@ fn seed(root: &Path) {
     r.create(10, "Migrate order IDs to UUIDs", t, None, None);
     r.talk(
         10,
-        t + Duration::minutes(2),
+        t + SignedDuration::from_mins(2),
         "Migrate order IDs from bigint to UUIDv7",
         "Migration and backfill written, 8 tests.",
     );
     let mut s = r.work(
         10,
-        t + Duration::minutes(60),
+        t + SignedDuration::from_mins(60),
         "migrations/0042_order_uuid.sql",
         "ALTER TABLE orders ADD COLUMN uuid uuid;\n",
         "feat: order UUID migration",
     );
     r.usage(
         10,
-        t + Duration::minutes(61),
+        t + SignedDuration::from_mins(61),
         "workshop",
         "dev",
         "opus",
         700_000,
         5.6,
     );
-    r.ready(10, t + Duration::minutes(65), &s, 1);
+    r.ready(10, t + SignedDuration::from_mins(65), &s, 1);
     for round in 1..=3u32 {
-        let base = t + Duration::minutes(65 + 40 * round as i64);
+        let base = t + SignedDuration::from_mins(65 + 40 * round as i64);
         r.checks(10, base, &s, round, true);
         let f = if round == 1 {
             vec![finding(
@@ -912,7 +915,7 @@ fn seed(root: &Path) {
         };
         r.verdict(
             10,
-            base + Duration::minutes(12),
+            base + SignedDuration::from_mins(12),
             &s,
             round,
             round == 3,
@@ -923,7 +926,7 @@ fn seed(root: &Path) {
         if round < 3 {
             s = r.fixed(
                 10,
-                base + Duration::minutes(30),
+                base + SignedDuration::from_mins(30),
                 "migrations/0042_order_uuid.sql",
                 &format!("-- attempt {round}\nALTER TABLE orders ADD COLUMN uuid uuid;\n"),
                 &["F1"],
@@ -937,31 +940,31 @@ fn seed(root: &Path) {
     r.create(11, "Cache product images at the edge", t, None, None);
     r.talk(
         11,
-        t + Duration::minutes(2),
+        t + SignedDuration::from_mins(2),
         "Serve product images through the CDN with immutable cache headers",
         "Signed CDN URLs and cache headers, 7 tests.",
     );
     let s = r.work(
         11,
-        t + Duration::minutes(40),
+        t + SignedDuration::from_mins(40),
         "src/media/cdn.rs",
         "pub fn url(img: &Image) -> Url { todo!() }\n",
         "feat: product images through the CDN",
     );
     r.usage(
         11,
-        t + Duration::minutes(41),
+        t + SignedDuration::from_mins(41),
         "workshop",
         "dev",
         "opus",
         600_000,
         4.8,
     );
-    r.ready(11, t + Duration::minutes(45), &s, 1);
-    r.checks(11, t + Duration::minutes(48), &s, 1, true);
+    r.ready(11, t + SignedDuration::from_mins(45), &s, 1);
+    r.checks(11, t + SignedDuration::from_mins(48), &s, 1, true);
     r.verdict(
         11,
-        t + Duration::minutes(62),
+        t + SignedDuration::from_mins(62),
         &s,
         1,
         false,
@@ -981,7 +984,7 @@ fn seed(root: &Path) {
     );
     r.fixed(
         11,
-        t + Duration::minutes(80),
+        t + SignedDuration::from_mins(80),
         "src/media/cdn.rs",
         "pub fn url(img: &Image, ttl: Duration) -> Url { todo!() }\n",
         &["F1"],
@@ -990,7 +993,7 @@ fn seed(root: &Path) {
     r.at(
         11,
         "hall",
-        t + Duration::minutes(81),
+        t + SignedDuration::from_mins(81),
         Body::Held {
             kind: HoldKind::Budget,
             reason: "reached its 800k token cap (812k)".into(),
@@ -1002,20 +1005,20 @@ fn seed(root: &Path) {
     r.create(12, "Search autocomplete", t, None, None);
     r.talk(
         12,
-        t + Duration::minutes(1),
+        t + SignedDuration::from_mins(1),
         "Add autocomplete to the product search box, prefix match, top 8",
         "Prefix index and endpoint with 12 tests.",
     );
     r.work(
         12,
-        t + Duration::minutes(30),
+        t + SignedDuration::from_mins(30),
         "src/search/suggest.rs",
         "pub fn suggest(prefix: &str) -> Vec<String> { vec![] }\n",
         "feat: search autocomplete",
     );
     r.usage(
         12,
-        t + Duration::minutes(31),
+        t + SignedDuration::from_mins(31),
         "workshop",
         "dev",
         "sonnet",
@@ -1039,25 +1042,25 @@ fn seed(root: &Path) {
     r.create(13, "Gift card balance endpoint", t, None, None);
     let s = r.work(
         13,
-        t + Duration::minutes(30),
+        t + SignedDuration::from_mins(30),
         "src/billing/export.rs",
         "pub fn balance() {}\n",
         "feat: gift card balance endpoint",
     );
     r.usage(
         13,
-        t + Duration::minutes(31),
+        t + SignedDuration::from_mins(31),
         "workshop",
         "dev",
         "opus",
         260_000,
         2.1,
     );
-    r.ready(13, t + Duration::minutes(33), &s, 1);
-    r.checks(13, t + Duration::minutes(36), &s, 1, true);
+    r.ready(13, t + SignedDuration::from_mins(33), &s, 1);
+    r.checks(13, t + SignedDuration::from_mins(36), &s, 1, true);
     r.verdict(
         13,
-        t + Duration::minutes(50),
+        t + SignedDuration::from_mins(50),
         &s,
         1,
         false,
@@ -1065,11 +1068,11 @@ fn seed(root: &Path) {
         vec![],
         "Balance reads are tenant-scoped and tested.",
     );
-    r.ship(13, t + Duration::minutes(51), &s, 1, 190);
+    r.ship(13, t + SignedDuration::from_mins(51), &s, 1, 190);
     r.at(
         13,
         "shipper",
-        t + Duration::minutes(62),
+        t + SignedDuration::from_mins(62),
         Body::PrChecks {
             pr_url: "https://github.com/acme/storefront/pull/190".into(),
             passed: true,
@@ -1082,25 +1085,25 @@ fn seed(root: &Path) {
     r.create(14, "Order status webhooks", t, None, None);
     let s = r.work(
         14,
-        t + Duration::minutes(30),
+        t + SignedDuration::from_mins(30),
         "src/orders/hooks.rs",
         "pub fn notify() {}\n",
         "feat: order status webhooks",
     );
     r.usage(
         14,
-        t + Duration::minutes(31),
+        t + SignedDuration::from_mins(31),
         "workshop",
         "dev",
         "opus",
         310_000,
         2.4,
     );
-    r.ready(14, t + Duration::minutes(33), &s, 1);
-    r.checks(14, t + Duration::minutes(36), &s, 1, true);
+    r.ready(14, t + SignedDuration::from_mins(33), &s, 1);
+    r.checks(14, t + SignedDuration::from_mins(36), &s, 1, true);
     r.verdict(
         14,
-        t + Duration::minutes(52),
+        t + SignedDuration::from_mins(52),
         &s,
         1,
         false,
@@ -1108,14 +1111,14 @@ fn seed(root: &Path) {
         vec![],
         "Webhooks are signed and retried; tests cover both.",
     );
-    r.ship(14, t + Duration::minutes(53), &s, 1, 191);
+    r.ship(14, t + SignedDuration::from_mins(53), &s, 1, 191);
 
     // The merger is on, and this is the plan of its last pass (the demo has
     // no real merger to make one).
     hall_cli(&r.path, &["config", "set", "merge.mode", "auto"]);
     let pr = |n: u32| format!("https://github.com/acme/storefront/pull/{n}");
     let plan = serde_json::json!({
-        "last": Utc::now(),
+        "last": Timestamp::now(),
         "items": {},
         "queue": [
             {"position": 1, "item": "H-0003", "title": "Tenant check in the invoice export", "pr_url": pr(189), "base": "main",
@@ -1134,25 +1137,25 @@ fn seed(root: &Path) {
     b.create(1, "Proration for mid-cycle plan changes", t, None, None);
     let s = b.work(
         1,
-        t + Duration::minutes(40),
+        t + SignedDuration::from_mins(40),
         "src/proration.rs",
         "pub fn prorate() {}\n",
         "feat: proration",
     );
     b.usage(
         1,
-        t + Duration::minutes(41),
+        t + SignedDuration::from_mins(41),
         "workshop",
         "dev",
         "opus",
         500_000,
         4.0,
     );
-    b.ready(1, t + Duration::minutes(45), &s, 1);
-    b.checks(1, t + Duration::minutes(48), &s, 1, true);
+    b.ready(1, t + SignedDuration::from_mins(45), &s, 1);
+    b.checks(1, t + SignedDuration::from_mins(48), &s, 1, true);
     b.verdict(
         1,
-        t + Duration::minutes(60),
+        t + SignedDuration::from_mins(60),
         &s,
         1,
         false,
@@ -1160,12 +1163,12 @@ fn seed(root: &Path) {
         vec![],
         "Proration matches the spec table.",
     );
-    b.ship(1, t + Duration::minutes(61), &s, 1, 77);
+    b.ship(1, t + SignedDuration::from_mins(61), &s, 1, 77);
     let t = ago(0, 0, 30);
     b.create(2, "Dunning emails after failed payments", t, None, None);
     b.work(
         2,
-        t + Duration::minutes(20),
+        t + SignedDuration::from_mins(20),
         "src/dunning.rs",
         "pub fn schedule() {}\n",
         "feat: dunning schedule",
@@ -1175,10 +1178,10 @@ fn seed(root: &Path) {
 }
 
 fn heartbeat(current: Option<&str>) {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut s = state::load().unwrap_or_else(|| DaemonState {
         pid: 48213,
-        started_at: Some(now - Duration::hours(6)),
+        started_at: Some(now - SignedDuration::from_hours(6)),
         wanted: true,
         ..Default::default()
     });
@@ -1228,7 +1231,7 @@ fn animate(root: &Path) {
             note: Some("nothing left to confirm".into()),
         },
     );
-    r.queue(12, &s12, 1, Utc::now());
+    r.queue(12, &s12, 1, Timestamp::now());
     r.hall.live("assayer: running gates for H-0012 round 1");
     tick(3, Some("running gates for H-0012 round 1"));
 
@@ -1236,7 +1239,7 @@ fn animate(root: &Path) {
     let s5 = head(5);
     r.verdict(
         5,
-        Utc::now(),
+        Timestamp::now(),
         &s5,
         2,
         false,
@@ -1250,13 +1253,13 @@ fn animate(root: &Path) {
     r.hall
         .live("assayer: H-0005 approved in round 2; hallmark struck on its commit");
     tick(3, Some("shipping H-0005"));
-    r.ship(5, Utc::now(), &s5, 2, 193);
+    r.ship(5, Timestamp::now(), &s5, 2, 193);
     r.hall
         .live("shipper: rebased H-0005 onto origin/main; opened PR #193");
     tick(3, None);
 
     // H-0012: checks pass, review starts.
-    r.checks(12, Utc::now(), &s12, 1, true);
+    r.checks(12, Timestamp::now(), &s12, 1, true);
     r.hall
         .live("assayer: cargo test --all-targets passed in 58s");
     r.hall.live("assayer: reviewing H-0012 round 1 with opus");
@@ -1265,7 +1268,7 @@ fn animate(root: &Path) {
     // H-0009: the fixer commits, checks run again.
     let s9 = r.fixed(
         9,
-        Utc::now(),
+        Timestamp::now(),
         "src/cart/totals.rs",
         "pub fn totals(cart: &Cart) -> Quote { /* item discounts first */ todo!() }\n",
         &["F1", "F2"],
@@ -1274,7 +1277,7 @@ fn animate(root: &Path) {
     r.hall
         .live("fixer: H-0009 fixed F1, F2; back to checks, round 2");
     tick(3, None);
-    r.checks(9, Utc::now(), &s9, 2, true);
+    r.checks(9, Timestamp::now(), &s9, 2, true);
     r.hall
         .live("assayer: H-0009 round 2 gates passed; queued for review");
     tick(3, None);
@@ -1290,7 +1293,7 @@ fn animate(root: &Path) {
             options: vec!["key".into(), "ip".into()],
             default: Some("ip".into()),
             wait: Some("2h".into()),
-            deadline: Some(Utc::now() + Duration::hours(2)),
+            deadline: Some(Timestamp::now() + SignedDuration::from_hours(2)),
         },
     );
     r.hall
@@ -1300,7 +1303,7 @@ fn animate(root: &Path) {
     // H-0012: review asks for changes.
     r.verdict(
         12,
-        Utc::now(),
+        Timestamp::now(),
         &s12,
         1,
         false,

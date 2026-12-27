@@ -306,7 +306,7 @@ impl Project {
         let root = std::env::temp_dir().join(format!(
             "hallmark-eval-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_micros()
+            jiff::Timestamp::now().as_microsecond()
         ));
         std::fs::create_dir(&root)?;
         let p = Project(crate::paths::normalize(&root));

@@ -96,7 +96,7 @@ pub struct PlansOut {
 pub struct PlanLine {
     pub id: PlanId,
     pub state: PlanState,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     pub stories: usize,
     pub decisions: usize,
     /// The stories' titles.
@@ -414,7 +414,7 @@ mod tests {
                 held: vec![],
                 replan_failed: vec![],
                 state: PlanState::Proposed,
-                created_at: chrono::DateTime::UNIX_EPOCH,
+                created_at: jiff::Timestamp::UNIX_EPOCH,
                 stories: vec![story(1, "Retry"), story(2, "Export"), story(3, "Cap")],
                 decisions: vec![
                     step(1, Decision::New, None, vec![1, 3], vec![], Some(40)),
@@ -454,7 +454,7 @@ mod tests {
         let line = |n, titles: &[&str]| PlanLine {
             id: PlanId(n),
             state: PlanState::Proposed,
-            created_at: chrono::DateTime::UNIX_EPOCH,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
             stories: titles.len(),
             decisions: 1,
             titles: titles.iter().map(|t| t.to_string()).collect(),
@@ -474,7 +474,7 @@ mod tests {
             shares: Default::default(),
             id: PlanId(1),
             state: PlanState::Proposed,
-            created_at: chrono::DateTime::UNIX_EPOCH,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
             stories: vec![Planned {
                 n: 1,
                 request: "Cap".into(),

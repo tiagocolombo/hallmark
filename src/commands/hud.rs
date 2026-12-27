@@ -3,7 +3,8 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
+use jiff::tz::{Offset, TimeZone};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -50,7 +51,7 @@ pub struct HudItem {
     pub stuck: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<ItemId>,
-    pub state_since: DateTime<Utc>,
+    pub state_since: Timestamp,
     /// What it is doing now, and for how long ("Checks, round 1: running
     /// gate 2/3 … (1m)").
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,7 +96,7 @@ pub struct HudDaemon {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub until: Option<DateTime<Utc>>,
+    pub until: Option<Timestamp>,
     /// What it is doing now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
@@ -183,10 +184,14 @@ pub fn hud(cwd: &Path, a: HudArgs) -> Result<Response> {
         current: state.and_then(|s| s.current),
     };
 
-    let midnight = Utc::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|t| t.and_utc());
+    let midnight = Offset::UTC
+        .to_timestamp(
+            Timestamp::now()
+                .to_zoned(TimeZone::UTC)
+                .date()
+                .at(0, 0, 0, 0),
+        )
+        .ok();
     let all_today = ix.usage(UsageBy::Day, midnight, None)?;
     let loop_spent = crate::budget::daily_spent(&ix, &crate::budget::today());
     let daily = repo

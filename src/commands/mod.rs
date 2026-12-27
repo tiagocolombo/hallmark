@@ -36,7 +36,7 @@ pub mod update;
 pub mod watch;
 pub mod wizard;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -88,7 +88,7 @@ pub struct ItemView {
     pub delivered: Option<String>,
     /// When `delivered` was recorded: the merge or the close.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub delivered_at: Option<DateTime<Utc>>,
+    pub delivered_at: Option<Timestamp>,
     /// A shipped PR the Delivery office still watches (open, top-level item).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub watched: bool,
@@ -119,8 +119,8 @@ pub struct ItemView {
     /// a backlog item).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waits_for: Vec<ItemId>,
-    pub created_at: DateTime<Utc>,
-    pub state_since: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub state_since: Timestamp,
 }
 
 impl From<&Item> for ItemView {
@@ -275,8 +275,8 @@ pub fn next_for(item: &Item) -> Vec<String> {
 }
 
 /// "12m", "3h 05m", "2d".
-pub fn age(since: DateTime<Utc>) -> String {
-    age_secs((Utc::now() - since).num_seconds())
+pub fn age(since: Timestamp) -> String {
+    age_secs(Timestamp::now().duration_since(since).as_secs())
 }
 
 /// A duration in seconds, as `age` writes it.

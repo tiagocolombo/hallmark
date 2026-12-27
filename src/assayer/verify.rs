@@ -11,7 +11,7 @@
 //! reviewer's rulings on earlier rounds, and when it can't run the verdict
 //! stands as the reviewer gave it.
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Role;
@@ -134,7 +134,7 @@ pub fn verify(
     let _ = std::fs::write(
         dir.join(format!(
             "{}-verifier-r{}.prompt.md",
-            Utc::now().format("%Y%m%dT%H%M%S"),
+            Timestamp::now().strftime("%Y%m%dT%H%M%S"),
             item.round
         )),
         &prompt,

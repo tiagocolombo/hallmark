@@ -305,7 +305,7 @@ fn a_runs_steps_come_back_as_lines_before_the_reply() {
     std::fs::create_dir_all(&runs).unwrap();
     let end = hallmark::trace::RunEnd {
         kind: "hall_run_end".into(),
-        t: chrono::Utc::now(),
+        t: jiff::Timestamp::now(),
         duration_ms: 4_000,
         exit_code: Some(0),
         failure: None,
@@ -741,7 +741,7 @@ fn an_items_story_is_in_its_journal_and_on_its_page() {
     // What the Lead writes when it folds another request in (ADR 0068).
     let journal = env.repo.join(".git/hallmark/items/H-0001/events.jsonl");
     let added = serde_json::json!({
-        "v": 1, "t": chrono::Utc::now().to_rfc3339(), "actor": "you", "item": "H-0001",
+        "v": 1, "t": jiff::Timestamp::now().to_string(), "actor": "you", "item": "H-0001",
         "event": "scope_added", "request": "Log each retry", "criteria": ["Each retry is logged"]
     });
     let mut text = std::fs::read_to_string(&journal).unwrap();

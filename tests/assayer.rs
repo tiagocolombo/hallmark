@@ -833,9 +833,8 @@ fn the_lease_is_renewed_before_the_security_pass() {
     tick(&env, &script);
     tick(&env, &script);
     let seen: Value = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
-    let expires: chrono::DateTime<chrono::Utc> =
-        serde_json::from_value(seen["expires"].clone()).unwrap();
-    assert!(expires > chrono::Utc::now(), "{seen}");
+    let expires: jiff::Timestamp = serde_json::from_value(seen["expires"].clone()).unwrap();
+    assert!(expires > jiff::Timestamp::now(), "{seen}");
 }
 
 #[cfg(unix)]
@@ -2882,7 +2881,7 @@ fn a_hit_on_the_log_being_rewritten_is_not_served() {
         os: key.os.clone(),
         item: id.clone(),
         sha: sha.clone(),
-        at: chrono::Utc::now(),
+        at: jiff::Timestamp::now(),
         exit_code: 0,
         duration_ms: 1,
         log: Some(format!("items/{id}/checks/r1.log")),
@@ -2990,7 +2989,7 @@ fn a_cache_that_cant_be_written_fails_no_check() {
 /// Appends a `scope_added` event the Lead would have written (ADR 0068).
 fn add_scope(env: &Env, id: &str, request: &str, criteria: &[&str]) {
     let line = json!({
-        "v": 1, "t": chrono::Utc::now().to_rfc3339(), "actor": "you", "item": id,
+        "v": 1, "t": jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(), "actor": "you", "item": id,
         "event": "scope_added", "request": request, "criteria": criteria
     });
     let p = env
