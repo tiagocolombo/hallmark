@@ -1422,10 +1422,13 @@ mod tests {
         let plan = record(
             &hall,
             "you",
-            vec![planned(1, Some(""))],
-            vec![alone(1, 1, vec![], "x")],
-            vec![],
-            &[],
+            intake::ListOutcome {
+                stories: vec![planned(1, Some(""))],
+                decisions: vec![alone(1, 1, vec![], "x")],
+                changed: vec![],
+                raw: vec![],
+                cost_usd: 0.0,
+            },
         )
         .unwrap();
         let made = || intake::ListOutcome {
@@ -1433,6 +1436,7 @@ mod tests {
             decisions: vec![alone(1, 1, vec![], "x")],
             changed: vec![],
             raw: vec![],
+            cost_usd: 0.0,
         };
         assert!(record_again(&hall, "you", plan.id, &[1], made()).unwrap());
         let len = || std::fs::metadata(journal(&hall, plan.id)).unwrap().len();

@@ -469,6 +469,7 @@ mod tests {
         use crate::intake::{Decision, Story};
         use crate::plans::{Asked, Held, Planned, Step};
         let plan = Plan {
+            cost_usd: 0.0,
             id: PlanId(1),
             state: PlanState::Proposed,
             created_at: chrono::DateTime::UNIX_EPOCH,

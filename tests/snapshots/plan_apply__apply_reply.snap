@@ -37,6 +37,7 @@ expression: r.json
         "reason": "it fits; H-0002 was dropped since, so use `hall new` if you still want it"
       }
     ],
+    "cost_usd": 0.002,
     "created_at": "[time]",
     "decisions": [
       {
