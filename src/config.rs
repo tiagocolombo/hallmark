@@ -866,8 +866,9 @@ pub struct Intake {
     /// At most this many parallel parts.
     pub max_parts: u32,
     /// The Lead folds a request into an open item only while the item's
-    /// diff plus the request's estimate stays under this many lines
-    /// (ADR 0068).
+    /// diff plus the request's estimate stays under this many lines, and
+    /// `hall plan` cuts a story estimated over it into slices, at the cost
+    /// of one more run (ADR 0068).
     pub max_item_lines: u32,
 }
 
