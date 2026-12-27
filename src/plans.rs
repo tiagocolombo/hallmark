@@ -216,6 +216,10 @@ pub struct Step {
     /// review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<crate::slices::Slice>,
+    /// A new project's foundation: its stack and what every other decision
+    /// is built on, so each of them waits for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foundation: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -490,7 +494,60 @@ fn replace(
             }
         }
     }
-    refuse_circles(steps, first, applied)
+    let changed = refuse_circles(steps, first, applied);
+    wait_for_foundation(steps);
+    changed
+}
+
+/// Puts a brief's foundation story in a decision of its own, which waits for
+/// nothing, whatever the Lead made of it.
+pub fn lay_foundation(raw: Vec<RawStep>) -> Vec<RawStep> {
+    let mut raw = set_aside(raw, &[intake::FOUNDATION]);
+    for r in &mut raw {
+        if r.stories == [i64::from(intake::FOUNDATION)] {
+            r.after.clear();
+            r.reason = "Everything else is built on it.".into();
+            // The Lead was told to leave it out.
+            r.estimate_lines = 0;
+        }
+    }
+    raw
+}
+
+/// Makes the decision on a brief's foundation the first one, marks it, and
+/// makes every other new item wait for it.
+pub fn foundation_first(steps: &mut Vec<Step>) {
+    let Some(at) = steps.iter().position(|s| s.stories == [intake::FOUNDATION]) else {
+        return;
+    };
+    let mut step = steps.remove(at);
+    step.foundation = true;
+    steps.insert(0, step);
+    let now: BTreeMap<u32, u32> = steps.iter().map(|s| s.n).zip(1..).collect();
+    for s in steps.iter_mut() {
+        s.n = now[&s.n];
+        for a in &mut s.after {
+            if let After::Decision(n) = a {
+                *n = now.get(n).copied().unwrap_or(*n);
+            }
+        }
+        s.after.sort();
+    }
+    wait_for_foundation(steps);
+}
+
+/// In a plan with a foundation, every decision that makes an item comes after
+/// it, directly or through another one.
+fn wait_for_foundation(steps: &mut [Step]) {
+    let Some(first) = steps.iter().find(|s| s.foundation).map(|s| s.n) else {
+        return;
+    };
+    for i in 0..steps.len() {
+        let s = &steps[i];
+        if s.decision != Decision::Duplicate && !leads_to(steps, s.n, first) {
+            steps[i].after.insert(0, After::Decision(first));
+        }
+    }
 }
 
 /// Turns each merge that waits for itself into a new item, the ones planned
@@ -910,6 +967,17 @@ pub fn claim(hall: &Hall, id: PlanId) -> Result<Option<std::fs::File>> {
     Ok(lock.try_lock().is_ok().then_some(lock))
 }
 
+/// Claims the planning of the project's brief, as [`claim`] does a plan's.
+pub fn claim_brief(hall: &Hall) -> Result<Option<std::fs::File>> {
+    std::fs::create_dir_all(hall.plans_dir())?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(hall.plans_dir().join("brief"))?;
+    Ok(lock.try_lock().is_ok().then_some(lock))
+}
+
 /// Records that one decision was carried out.
 pub fn record_applied(hall: &Hall, actor: &str, id: PlanId, a: &Applied) -> Result<()> {
     let body = PlanBody::Applied(a.clone());
@@ -1143,6 +1211,7 @@ pub fn check(raw: Vec<RawStep>, titles: &[&str], c: &Checks) -> (Vec<Step>, Vec<
                 approach: r.approach.trim().to_string(),
                 reason: r.reason.trim().to_string(),
                 slice: None,
+                foundation: false,
             });
             continue;
         };
@@ -1259,6 +1328,7 @@ fn alone(n: u32, s: u32, after: Vec<After>, why: &str) -> Step {
         approach: String::new(),
         reason: format!("{why}; planned as one new item"),
         slice: None,
+        foundation: false,
     }
 }
 
@@ -1334,6 +1404,7 @@ mod tests {
             approach: String::new(),
             reason: String::new(),
             slice: None,
+            foundation: false,
         };
         let story = |n| Planned {
             n,

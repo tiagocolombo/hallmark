@@ -11,12 +11,15 @@ use serde::Serialize;
 
 use crate::cli::{InitArgs, ProjectAction, ProjectArgs};
 use crate::commands::new::shell_quote;
+use crate::commands::plan::{PlanOut, next_steps};
 use crate::config::UserConfig;
 use crate::error::{ErrorCode, HallError, Result};
 use crate::git;
+use crate::intake;
 use crate::output::{Mode, Render, Response};
 use crate::paths;
-use crate::repo::Repo;
+use crate::plans::{self, Plan};
+use crate::repo::{Repo, actor};
 
 use super::init::{Autopilot, MemoryPlace, Origin, RegisteredRepo, Registry, Target};
 
@@ -33,7 +36,7 @@ const FALLBACK_NAME: &str = "Hallmark";
 const FALLBACK_EMAIL: &str = "hallmark@localhost";
 
 /// The reply of every `hall project` command.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ProjectOut {
     /// `new`, `add`, `list`, `remove` or `rename`.
     pub action: String,
@@ -48,6 +51,15 @@ pub struct ProjectOut {
     /// Where the brief is kept (`new` with a brief).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The plan made from the brief: the foundation, then the stories in it,
+    /// or the Product Manager's questions (`new` with a brief). Nothing is
+    /// created from it until `hall plan apply`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
+    /// Why the brief isn't planned. The project and the brief are kept, and
+    /// the same `hall project new` plans it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning_failed: Option<String>,
     /// The projects root new projects go in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
@@ -102,6 +114,19 @@ impl Render for ProjectOut {
                 }
                 if let Some(b) = &self.brief {
                     s.push_str(&format!("Brief: {b}\n"));
+                }
+                if let Some(p) = &self.plan {
+                    s.push('\n');
+                    s.push_str(
+                        &PlanOut {
+                            created: true,
+                            plan: p.clone(),
+                        }
+                        .render(),
+                    );
+                }
+                if let Some(why) = &self.planning_failed {
+                    s.push_str(&format!("The brief isn't planned: {why}\n"));
                 }
             }
         }
@@ -195,12 +220,78 @@ fn reply(action: &str, changed: bool, entry: &RegisteredRepo, next: Vec<String>)
             action: action.into(),
             changed,
             project: Some(line(entry)),
-            projects: vec![],
-            brief: None,
-            root: None,
+            ..Default::default()
         },
         next,
     )
+}
+
+/// The reply of `new`, once the project is registered: with a brief, its
+/// plan, made now if it has none. Whatever stops the planning, the project
+/// and the brief stay, and the reply says how to plan it again.
+fn made(entry: &RegisteredRepo, changed: bool) -> Result<Response> {
+    let mut out = ProjectOut {
+        action: "new".into(),
+        changed,
+        project: Some(line(entry)),
+        ..Default::default()
+    };
+    let mut next = next_for(entry);
+    // A project that can't be read says so in its status.
+    let Ok(repo) = Repo::discover(Path::new(&entry.path)) else {
+        return Ok(Response::new(out, next));
+    };
+    let path = repo.hall.root.join(BRIEF);
+    let Ok(brief) = fs::read_to_string(&path) else {
+        return Ok(Response::new(out, next));
+    };
+    out.brief = Some(paths::display(&path));
+    if !brief.trim().is_empty() {
+        let cd = next.remove(0);
+        match plan_brief(&repo, &brief) {
+            Ok((plan, planned_now)) => {
+                out.changed |= planned_now;
+                next = next_steps(&plan);
+                out.plan = Some(plan);
+            }
+            Err(e) => {
+                next = e.next;
+                next.retain(|n| !n.starts_with("hall plan"));
+                next.push(again(entry));
+                out.planning_failed = Some(e.message);
+            }
+        }
+        next.insert(0, cd);
+    }
+    Ok(Response::new(out, next))
+}
+
+/// The plan of a project's brief, and whether this call made it. It is the
+/// one plan with a foundation, so a second call finds it and no model runs.
+fn plan_brief(repo: &Repo, brief: &str) -> Result<(Plan, bool)> {
+    // Two calls at once would both pay for a plan.
+    let lock = plans::claim_brief(&repo.hall)?;
+    let found = plans::all(&repo.hall)
+        .into_iter()
+        .find(|p| p.decisions.iter().any(|d| d.foundation));
+    if let Some(p) = found {
+        return Ok((plans::with_answers(&repo.index()?, p)?, false));
+    }
+    if lock.is_none() {
+        return Err(HallError::new(
+            ErrorCode::WrongState,
+            "another `hall project new` is planning it now",
+        ));
+    }
+    let made = intake::plan_list(repo, &[brief.to_string()], intake::From::Brief)
+        .map_err(|stop| stop.error)?;
+    Ok((plans::record(&repo.hall, &actor(), made)?, true))
+}
+
+/// The command that plans a project's brief again.
+fn again(e: &RegisteredRepo) -> String {
+    let path = shell_quote(&e.path);
+    format!("hall project new {} --path {path}", shell_quote(&e.name))
 }
 
 fn not_found(name: &str) -> HallError {
@@ -241,13 +332,9 @@ fn new(
                 "hall project list".into(),
             ]));
         }
-        // Already made: the same reply, nothing touched.
+        // Already made: the same reply. Only a brief with no plan is planned.
         if e.origin == Origin::Created && e.path == paths::display(&dir) {
-            let mut r = reply("new", false, e, next_for(e));
-            if dir_of_brief(&dir).is_some_and(|b| b.is_file()) {
-                r = with_brief(r, &dir);
-            }
-            return Ok(r);
+            return made(e, false);
         }
         return Err(HallError::usage(format!(
             "a project named `{name}` is already registered at {}",
@@ -325,27 +412,7 @@ fn new(
     };
     upsert(entry.clone())?;
     fs::remove_file(&unfinished)?;
-    let mut r = reply("new", true, &entry, next_for(&entry));
-    if repo.hall.root.join(BRIEF).is_file() {
-        r = with_brief(r, &repo.main_root);
-    }
-    Ok(r)
-}
-
-fn dir_of_brief(dir: &Path) -> Option<PathBuf> {
-    Repo::discover(dir).ok().map(|r| r.hall.root.join(BRIEF))
-}
-
-/// Adds the brief's path to a reply.
-fn with_brief(mut r: Response, dir: &Path) -> Response {
-    if let Some(b) = dir_of_brief(dir) {
-        let shown = paths::display(&b);
-        r.value["brief"] = serde_json::Value::String(shown.clone());
-        r.text = r
-            .text
-            .replacen("\nnext:", &format!("Brief: {shown}\n\nnext:"), 1);
-    }
-    r
+    made(&entry, true)
 }
 
 fn next_for(e: &RegisteredRepo) -> Vec<String> {
@@ -472,11 +539,9 @@ fn list() -> Result<Response> {
     let root = UserConfig::load()?.projects.root_dir();
     let out = ProjectOut {
         action: "list".into(),
-        changed: false,
-        project: None,
         projects: reg.repos.iter().map(line).collect(),
-        brief: None,
         root: Some(paths::display(&root)),
+        ..Default::default()
     };
     let next = if reg.repos.is_empty() {
         vec![
@@ -586,9 +651,7 @@ mod tests {
                 entry: entry.clone(),
                 status: "missing".into(),
             }),
-            projects: vec![],
-            brief: None,
-            root: None,
+            ..Default::default()
         };
         let row = format!(
             "{:16} {:9} {:9} {:7} /repos/app  (missing)",
@@ -610,28 +673,5 @@ mod tests {
                 "app", "github", "assisted", "added"
             )
         );
-    }
-
-    #[test]
-    fn the_brief_line_goes_before_next() {
-        let dir = tempfile::tempdir().unwrap();
-        git::run(dir.path(), &["init", "-q"]).unwrap();
-        let r = Response::new(
-            ProjectOut {
-                action: "list".into(),
-                changed: false,
-                project: None,
-                projects: vec![],
-                brief: None,
-                root: None,
-            },
-            vec!["hall project list".into()],
-        );
-        let r = with_brief(r, dir.path());
-        let brief = r.value["brief"].as_str().unwrap().to_string();
-        assert!(brief.ends_with(BRIEF), "{brief}");
-        let (before, after) = r.text.split_once("\nnext:").unwrap();
-        assert!(before.contains(&format!("Brief: {brief}\n")), "{}", r.text);
-        assert!(after.contains("hall project list"), "{}", r.text);
     }
 }

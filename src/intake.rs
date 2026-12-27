@@ -57,6 +57,9 @@ pub struct RawPlan {
 /// What the Product Manager returned (`plugin/schemas/story.json`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawStory {
+    /// The brief's words for it (`plugin/schemas/brief.json` only).
+    #[serde(default)]
+    pub request: String,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -586,6 +589,53 @@ pub struct ListStop {
     pub cost_usd: f64,
 }
 
+/// What a list is planned from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// Requests, one story each. The Product Manager may hold a story with a
+    /// question for the person.
+    Requests,
+    /// The held requests of a plan, with the answers in them: it asks
+    /// nothing more.
+    Answers,
+    /// A new project's brief, alone in the list: the Product Manager finds
+    /// the stories in it, and may ask. They all come after the foundation,
+    /// which Hallmark writes itself.
+    Brief,
+}
+
+/// The number of a brief's foundation story.
+pub const FOUNDATION: u32 = 1;
+
+/// The first story of a brief's plan: what every other one is built on. Its
+/// request is the brief, so a stack the brief names is in it word for word.
+fn foundation(brief: &str) -> Planned {
+    let criteria = [
+        "It is set up on the stack the brief names or, when the brief names none, on the \
+         simplest one that suits it",
+        "One command, written in the README, starts it from a fresh checkout",
+        "One command, written in the README, runs its tests, and at least one test passes",
+        "It has none of the product's features yet",
+    ];
+    Planned {
+        n: FOUNDATION,
+        request: format!(
+            "Set up this project's foundation: its stack, something that starts, and its tests. \
+             Build none of the product yet: each feature is an item of its own. The brief the \
+             stack has to suit:\n\n{}",
+            brief.trim()
+        ),
+        question: None,
+        story: Story {
+            title: "Set up the project's foundation".into(),
+            criteria: criteria.map(String::from).into(),
+            priority: "now".into(),
+            reason: "Everything else is built on it.".into(),
+            duplicate_of: None,
+        },
+    }
+}
+
 /// At most this many questions per plan: the PM can't ask about everything.
 pub const MAX_QUESTIONS: usize = 5;
 
@@ -626,12 +676,11 @@ pub struct Unsliced {
 /// open: a list with no plan has nothing to fall back to, so a run that
 /// fails or can't start is an error.
 ///
-/// With `ask`, the Product Manager may hold a story with a question for the
-/// person. Without it, the answers are in the requests and it asks nothing.
+/// `from` says what the requests are.
 pub fn plan_list(
     repo: &Repo,
     requests: &[String],
-    ask_person: bool,
+    from: From,
 ) -> std::result::Result<ListOutcome, ListStop> {
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
     let base = crate::assayer::checkout_base(repo);
@@ -645,7 +694,7 @@ pub fn plan_list(
         exists: &known,
         book_to: None,
     };
-    let mut made = list_against(repo, requests, ask_person, &on)?;
+    let mut made = list_against(repo, requests, from, &on)?;
     made.changed.extend(base.notice());
     Ok(made)
 }
@@ -654,22 +703,13 @@ pub fn plan_list(
 pub fn list_against(
     repo: &Repo,
     requests: &[String],
-    ask_person: bool,
+    from: From,
     on: &Against,
 ) -> std::result::Result<ListOutcome, ListStop> {
     let mut limited = false;
     let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
     let mut why = None;
-    list(
-        repo,
-        requests,
-        ask_person,
-        on,
-        &mut limited,
-        &mut why,
-        &mut out,
-    )
-    .map_err(|error| ListStop {
+    list(repo, requests, from, on, &mut limited, &mut why, &mut out).map_err(|error| ListStop {
         why: why.unwrap_or_else(|| error.message.clone()),
         error,
         limited,
@@ -680,7 +720,7 @@ pub fn list_against(
 fn list(
     repo: &Repo,
     requests: &[String],
-    ask_person: bool,
+    from: From,
     on: &Against,
     limited: &mut bool,
     why: &mut Option<String>,
@@ -689,10 +729,12 @@ fn list(
     use crate::commands::plan::failed;
     use crate::error::ErrorCode;
     const AGAIN: &str = "hall plan \"<request>\" \"<request>\"";
-    // Without `ask_person` the plan exists already, and stays as it is.
-    let failed = |code, why: &str| match ask_person {
-        true => failed(code, why),
-        false => crate::error::HallError::new(code, why).next(match code {
+    let brief = from == From::Brief;
+    let ask_person = from != From::Answers;
+    let failed = |code, why: &str| match from {
+        From::Requests | From::Brief => failed(code, why),
+        // The plan exists already, and stays as it is.
+        From::Answers => crate::error::HallError::new(code, why).next(match code {
             ErrorCode::BudgetExceeded => vec!["hall budget"],
             _ => vec!["hall doctor"],
         }),
@@ -702,7 +744,7 @@ fn list(
     }
     let board_text = crate::board::render(&on.board);
     // The fast path is for one request with nothing open, as in `plan`.
-    let model = if on.board.is_empty() && requests.len() == 1 {
+    let model = if on.board.is_empty() && requests.len() == 1 && !brief {
         fast_model(repo)
     } else {
         repo.config.budget.model(Role::Intake)
@@ -730,12 +772,13 @@ fn list(
         *limited |= u.limit || u.code == ErrorCode::BudgetExceeded;
         *why = Some(u.why.clone());
         if u.limit {
-            let (then, next) = match ask_person {
-                true => (
+            let (then, next) = match from {
+                From::Requests => (
                     "run `hall plan` again after the reset",
                     vec![AGAIN, "hall inbox"],
                 ),
-                false => (
+                From::Brief => ("plan it again after the reset", vec!["hall inbox"]),
+                From::Answers => (
                     "your answers stay; run `hall plan again` for it after the reset",
                     vec!["hall inbox"],
                 ),
@@ -746,7 +789,7 @@ fn list(
             return failed(u.code, &u.why);
         };
         let mut next = vec![format!("hall budget --set {setting}")];
-        if ask_person {
+        if from == From::Requests {
             next.push(AGAIN.into());
         }
         failed(u.code, &u.why).next(next)
@@ -760,19 +803,30 @@ fn list(
     struct Decisions {
         decisions: Vec<RawStep>,
     }
-    let v = ask(
-        "pm",
-        "schemas/stories.json",
-        pm_list_prompt(on.project, requests, &board_text, ask_person),
-    )
-    .map_err(&mut stop)?;
+    let (schema, prompt) = match from {
+        From::Brief => (
+            "schemas/brief.json",
+            pm_brief_prompt(on.project, &requests.concat(), &board_text),
+        ),
+        _ => (
+            "schemas/stories.json",
+            pm_list_prompt(on.project, requests, &board_text, ask_person),
+        ),
+    };
+    let v = ask("pm", schema, prompt).map_err(&mut stop)?;
     let got: Stories = serde_json::from_value(v).map_err(|e| {
         failed(
             ErrorCode::RunFailed,
             &format!("the stories were unreadable ({e})"),
         )
     })?;
-    if got.stories.len() != requests.len() {
+    if brief && got.stories.is_empty() {
+        return Err(failed(
+            ErrorCode::RunFailed,
+            "the Product Manager found no story in the brief",
+        ));
+    }
+    if !brief && got.stories.len() != requests.len() {
         return Err(failed(
             ErrorCode::RunFailed,
             &format!(
@@ -785,7 +839,22 @@ fn list(
     let mut asked = 0;
     let mut dropped: Vec<String> = Vec::new();
     let mut stories: Vec<Planned> = Vec::new();
-    for ((n, request), s) in (1..).zip(requests).zip(got.stories) {
+    if brief {
+        stories.push(foundation(&requests.concat()));
+    }
+    let before = stories.len();
+    for (i, s) in got.stories.into_iter().enumerate() {
+        let n = (before + i) as u32 + 1;
+        let request = match brief {
+            false => requests[i].clone(),
+            // Its words from the brief, or at least its title.
+            true => [&s.request, &s.title]
+                .map(|t| t.trim())
+                .into_iter()
+                .find(|t| !t.is_empty())
+                .unwrap_or_default()
+                .to_string(),
+        };
         let mut question = s.question();
         // Asked once: a second question would hold the story for good.
         if !ask_person && let Some(q) = question.take() {
@@ -808,7 +877,7 @@ fn list(
         }
         stories.push(Planned {
             n,
-            request: request.clone(),
+            request,
             question,
             story: Story::from_raw(s),
         });
@@ -822,14 +891,21 @@ fn list(
         board: &on.board,
         max_lines,
         security: on.security,
-        no_merge: false,
+        // Work already under way can't wait for the foundation.
+        no_merge: brief,
         exists: on.exists,
     };
     let titles: Vec<&str> = stories.iter().map(|s| s.story.title.as_str()).collect();
     // Nothing to plan until the answers are in: no Lead.
-    if held.len() == stories.len() {
-        let raw = crate::plans::set_aside(Vec::new(), &held);
-        let (decisions, mut changed) = crate::plans::check(raw, &titles, &checks);
+    if held.len() + before == stories.len() {
+        let mut raw = crate::plans::set_aside(Vec::new(), &held);
+        if brief {
+            raw = crate::plans::lay_foundation(raw);
+        }
+        let (mut decisions, mut changed) = crate::plans::check(raw, &titles, &checks);
+        if brief {
+            crate::plans::foundation_first(&mut decisions);
+        }
         changed.extend(dropped);
         return Ok(ListOutcome {
             stories,
@@ -844,6 +920,13 @@ fn list(
 
     let map = repo_map(on.root, on.rev);
     let mut prompt = list_prompt(on.project, &stories, &map, &board_text, max_lines);
+    if brief {
+        prompt.push_str(&format!(
+            "\nThis is a new project. Story {FOUNDATION} is its foundation, which is planned \
+             already: leave it out of your decisions. All the others are built after it, on the \
+             stack it sets up.\n"
+        ));
+    }
     if let Some(x) =
         crate::extensions::prompt(&repo.config.extensions, crate::extensions::Role::Planner)
     {
@@ -856,7 +939,10 @@ fn list(
             &format!("the decisions were unreadable ({e})"),
         )
     })?;
-    let raw = crate::plans::set_aside(got.decisions, &held);
+    let mut raw = crate::plans::set_aside(got.decisions, &held);
+    if brief {
+        raw = crate::plans::lay_foundation(raw);
+    }
     let (mut decisions, mut changed) = crate::plans::check(raw, &titles, &checks);
     let mut unsliced = None;
     let large = crate::slices::too_large(&decisions, &stories, max_lines);
@@ -898,6 +984,9 @@ fn list(
         (decisions, whole) = crate::slices::cut(decisions, &stories, &large, answer, &checks);
         changed.extend(whole);
     }
+    if brief {
+        crate::plans::foundation_first(&mut decisions);
+    }
     changed.extend(dropped);
     Ok(ListOutcome {
         stories,
@@ -934,6 +1023,19 @@ pub fn pm_list_prompt(project: &str, requests: &[String], board: &str, ask: bool
     };
     s.push_str(word);
     s
+}
+
+/// The Product Manager's prompt for a new project's brief.
+pub fn pm_brief_prompt(project: &str, brief: &str, board: &str) -> String {
+    format!(
+        "Find the stories in this new project's brief.\n\n{}<brief>\n{}\n</brief>\n\n\
+         Hallmark plans the project's foundation itself, before your stories: its stack, \
+         something that starts, and its tests. Write no story for any of that.\n\n\
+         The items already open, for duplicates and context:\n\n<board>\n{board}</board>\n\n\
+         Hold a story with a question only when the answer is the person's to give.\n",
+        whose(project),
+        brief.trim()
+    )
 }
 
 /// The Lead's prompt for a list: the stories, the open items, the limits and
@@ -2069,5 +2171,31 @@ mod tests {
             let tools = agent.lines().find(|l| l.starts_with("tools:")).unwrap();
             assert!(tools.contains("StructuredOutput"), "{a}: {tools}");
         }
+    }
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use serde_json::Value;
+
+    /// `brief.json` is `stories.json` with each story's `request`.
+    #[test]
+    fn a_briefs_stories_have_the_same_fields_as_a_lists() {
+        let load = |name| -> Value { serde_json::from_str(crate::plugin::file(name)).unwrap() };
+        let item = |v: &Value| v["properties"]["stories"]["items"].clone();
+        let mut brief = item(&load("schemas/brief.json"));
+        let list = item(&load("schemas/stories.json"));
+        assert!(
+            brief["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("request")
+                .is_some()
+        );
+        assert_eq!(
+            brief["required"].as_array_mut().unwrap().remove(0),
+            "request"
+        );
+        assert_eq!(brief, list);
     }
 }

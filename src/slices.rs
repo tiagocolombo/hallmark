@@ -201,6 +201,7 @@ pub fn cut(
                     title: s.title.trim().to_string(),
                     criteria: clean(&s.criteria),
                 }),
+                foundation: false,
             });
         }
         if slices.is_empty() {
@@ -310,6 +311,7 @@ mod tests {
             approach: String::new(),
             reason: "why".into(),
             slice: None,
+            foundation: false,
         }
     }
 

@@ -78,6 +78,10 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("../plugin/schemas/story.json"),
     ),
     (
+        "schemas/brief.json",
+        include_str!("../plugin/schemas/brief.json"),
+    ),
+    (
         "schemas/stories.json",
         include_str!("../plugin/schemas/stories.json"),
     ),

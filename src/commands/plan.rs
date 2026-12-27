@@ -152,7 +152,7 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
         .next([format!("hall plan {id}")]));
     }
     let requests = requests(&a)?;
-    let made = intake::plan_list(&repo, &requests, true).map_err(|s| s.error)?;
+    let made = intake::plan_list(&repo, &requests, intake::From::Requests).map_err(|s| s.error)?;
     let plan = plans::record(&repo.hall, &actor(), made)?;
     Ok(shown(plan, true))
 }
@@ -181,9 +181,15 @@ pub fn replan_failure(plan: &Plan) -> Option<String> {
 }
 
 fn shown(plan: Plan, created: bool) -> Response {
-    let next = match plan.state {
+    let next = next_steps(&plan);
+    Response::new(PlanOut { created, plan }, next)
+}
+
+/// What to run with a plan at hand.
+pub fn next_steps(plan: &Plan) -> Vec<String> {
+    match plan.state {
         PlanState::Proposed if !plan.held.is_empty() => {
-            let mut next = answers(&plan);
+            let mut next = answers(plan);
             next.extend([
                 format!("hall plan apply {}", plan.id),
                 format!("hall plan {}", plan.id),
@@ -196,8 +202,7 @@ fn shown(plan: Plan, created: bool) -> Response {
             "hall plan --open".to_string(),
         ],
         PlanState::Applied => vec!["hall next --start".into(), "hall status --open".into()],
-    };
-    Response::new(PlanOut { created, plan }, next)
+    }
 }
 
 /// The requests given as arguments, or one per paragraph of `--file`.
@@ -403,6 +408,7 @@ mod tests {
             },
             reason: "It fits.".into(),
             slice: None,
+            foundation: false,
         };
         let mut out = PlanOut {
             created: true,
@@ -498,6 +504,7 @@ mod tests {
                 decision: Decision::New,
                 target: None,
                 slice: None,
+                foundation: false,
                 stories: vec![1],
                 after: vec![],
                 paths: vec![],
