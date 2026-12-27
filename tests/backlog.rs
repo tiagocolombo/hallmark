@@ -42,6 +42,9 @@ fn as_you() {
         // SAFETY: set once, before any in-process command reads them; the
         // other tests run `hall` with their own environment.
         unsafe {
+            // The inbox count asks about the daemon under `HALL_HOME`.
+            let home = std::env::temp_dir().join(format!("hall-backlog-{}", std::process::id()));
+            std::env::set_var("HALL_HOME", home);
             for k in ["HALL_HEADLESS", "HALL_ACTOR", "CLAUDECODE"] {
                 std::env::remove_var(k);
             }

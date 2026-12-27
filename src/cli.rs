@@ -739,6 +739,12 @@ pub struct StatsArgs {
 /// `hall plan prioritize`.
 #[derive(Debug, Subcommand)]
 pub enum PlanAction {
+    /// Make the plan's items, all in the backlog. Uses no model, and can be
+    /// run again after it was interrupted.
+    Apply {
+        /// The plan (P-3).
+        id: String,
+    },
     /// Set an open item's priority; a plan never changes yours.
     Prioritize {
         id: String,
@@ -1254,7 +1260,7 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Start(_)
             | Cmd::Hud(_),
         ) => true,
-        Some(Cmd::Plan(a)) => a.action.is_some(),
+        Some(Cmd::Plan(a)) => matches!(a.action, Some(PlanAction::Prioritize { .. })),
         Some(Cmd::Gazette(a)) => !a.open,
         Some(Cmd::New(a)) => !a.open,
         Some(Cmd::Adopt(a)) => a.pr.is_some(),
@@ -1357,6 +1363,7 @@ mod web_tests {
         assert!(ok(&["start", "H-0001"]));
         assert!(ok(&["plan", "prioritize", "H-0001", "now"]));
         assert!(!ok(&["plan", "x"]));
+        assert!(!ok(&["plan", "apply", "P-1"]));
         assert!(!ok(&["plan", "--open"]));
         let dir = std::env::temp_dir();
         let args = ["start".to_string(), "H-0001".to_string()];

@@ -336,6 +336,17 @@ pub struct Backlogged {
     pub estimate_lines: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<ItemId>,
+    /// The plan's decision that made it (`hall plan apply`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanStep>,
+}
+
+/// One decision of a recorded plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanStep {
+    pub plan: crate::plans::PlanId,
+    /// Its number: 2 for `D2`.
+    pub decision: u32,
 }
 
 impl Item {

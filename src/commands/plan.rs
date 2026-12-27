@@ -8,6 +8,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::apply::ApplyOut;
 use super::{ItemView, next_for};
 use crate::cli::{PlanAction, PlanArgs};
 use crate::error::{ErrorCode, HallError, Result};
@@ -30,6 +31,7 @@ pub enum PlanReply {
     One(PlanOut),
     List(PlansOut),
     Prioritized(Box<PrioritizedOut>),
+    Applied(ApplyOut),
 }
 
 /// What `hall plan prioritize` returns.
@@ -104,8 +106,12 @@ pub struct PlanLine {
 pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
-    if let Some(PlanAction::Prioritize { id, priority }) = &a.action {
-        return prioritize(&repo, id, priority.as_str());
+    match &a.action {
+        Some(PlanAction::Prioritize { id, priority }) => {
+            return prioritize(&repo, id, priority.as_str());
+        }
+        Some(PlanAction::Apply { id }) => return super::apply::apply(&repo, id),
+        None => {}
     }
     if a.open {
         let plans: Vec<PlanLine> = plans::all(&repo.hall)
@@ -158,11 +164,14 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
 }
 
 fn shown(plan: Plan, created: bool) -> Response {
-    let next = vec![
-        format!("hall plan {}", plan.id),
-        "hall plan --open".to_string(),
-        "hall new \"<request>\"".into(),
-    ];
+    let next = match plan.state {
+        PlanState::Proposed => vec![
+            format!("hall plan apply {}", plan.id),
+            format!("hall plan {}", plan.id),
+            "hall plan --open".to_string(),
+        ],
+        PlanState::Applied => vec!["hall next --start".into(), "hall status --open".into()],
+    };
     Response::new(PlanOut { created, plan }, next)
 }
 
@@ -225,12 +234,17 @@ impl Render for PlanOut {
     fn render(&self) -> String {
         let p = &self.plan;
         let mut s = format!(
-            "{} · {} stor{} in {} decision{} · proposed, nothing is created yet\n",
+            "{} · {} stor{} in {} decision{} · {}\n",
             p.id,
             p.stories.len(),
             if p.stories.len() == 1 { "y" } else { "ies" },
             p.decisions.len(),
             if p.decisions.len() == 1 { "" } else { "s" },
+            match (p.state, p.applied.len()) {
+                (PlanState::Applied, _) => "applied".to_string(),
+                (_, 0) => "proposed, nothing is created yet".into(),
+                (_, n) => format!("{n} applied, the rest not yet"),
+            },
         );
         for d in &p.decisions {
             let _ = write!(s, "\nD{} {}", d.n, d.decision.as_str().replace('_', "-"));
@@ -244,7 +258,12 @@ impl Render for PlanOut {
                 let after: Vec<String> = d.after.iter().map(|a| a.to_string()).collect();
                 let _ = write!(s, " · after {}", after.join(", "));
             }
-            let _ = writeln!(s, "\n   {}", d.reason);
+            let done = p.applied.iter().find(|a| a.decision == d.n);
+            if let Some(a) = done {
+                let _ = write!(s, " · {}", a.line());
+            }
+            // What applying says replaces it: why a merge became a new item.
+            let _ = writeln!(s, "\n   {}", done.map_or(&d.reason, |a| &a.reason));
             if !d.approach.is_empty() {
                 let _ = writeln!(s, "   approach: {}", d.approach);
             }
@@ -324,6 +343,7 @@ mod tests {
             created: true,
             plan: Plan {
                 id: PlanId(1),
+                applied: vec![],
                 state: PlanState::Proposed,
                 created_at: chrono::DateTime::UNIX_EPOCH,
                 stories: vec![story(1, "Retry"), story(2, "Export"), story(3, "Cap")],

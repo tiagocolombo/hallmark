@@ -183,6 +183,21 @@ expression: v
       "usage": "hall plan [OPTIONS] [REQUESTS]...\n       hall plan <COMMAND>"
     },
     {
+      "about": "Make the plan's items, all in the backlog. Uses no model, and can be run again after it was interrupted",
+      "args": [
+        {
+          "help": "The plan (P-3)",
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        }
+      ],
+      "name": "plan apply",
+      "schema": "hall schema plan",
+      "usage": "hall plan apply [OPTIONS] <ID>"
+    },
+    {
       "about": "Set an open item's priority; a plan never changes yours",
       "args": [
         {

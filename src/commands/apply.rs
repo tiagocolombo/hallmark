@@ -1,0 +1,376 @@
+//! `hall plan apply` (ADR 0068): makes a recorded plan's items, all in the
+//! backlog, with no model run.
+//!
+//! Each decision is recorded in the plan's journal once it is done, and what
+//! it wrote to an item names the plan and the decision. So an apply that
+//! stopped between the two finds its own work and never does it twice.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use super::new::{backlogged, follows, scope_into, title_from};
+use crate::board::{self, Card};
+use crate::error::Result;
+use crate::event::Body;
+use crate::intake::{self, Checks, Decision, RawPlan};
+use crate::item::{Backlogged, ItemId, PlanStep, State};
+use crate::journal::ev;
+use crate::output::{Render, Response, clip};
+use crate::plans::{self, After, Applied, Outcome, Plan, PlanId, PlanState, Planned, Step};
+use crate::repo::{Repo, actor};
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ApplyOut {
+    /// False when the plan was already applied: this call did nothing.
+    pub changed: bool,
+    pub plan: Plan,
+}
+
+impl Render for ApplyOut {
+    fn render(&self) -> String {
+        let p = &self.plan;
+        let mut s = if self.changed {
+            format!("Applied {}. New items are in the backlog.\n\n", p.id)
+        } else {
+            format!("{} was already applied; nothing was created.\n\n", p.id)
+        };
+        for a in &p.applied {
+            let _ = writeln!(s, "D{} {}", a.decision, a.line());
+            if let Some(d) = p.decisions.iter().find(|d| d.n == a.decision) {
+                let _ = writeln!(s, "   {}", title(&stories(p, d)));
+            }
+            let _ = writeln!(s, "   {}", a.reason);
+        }
+        s
+    }
+}
+
+pub fn apply(repo: &Repo, id: &str) -> Result<Response> {
+    let id: PlanId = id.parse()?;
+    let plan = plans::load(&repo.hall, id)?;
+    if plan.state == PlanState::Applied {
+        return Ok(reply(plan, false));
+    }
+    // The diffs are read before the lock; states are read again under it.
+    let targets: Vec<ItemId> = plan
+        .decisions
+        .iter()
+        .filter(|d| d.decision == Decision::Merge)
+        .filter_map(|d| d.target)
+        .collect();
+    let mut board = board::of(repo, &targets);
+
+    let (plan, changed) = repo.hall.with_repo_lock(|| {
+        // Another apply may have gone on meanwhile.
+        let mut plan = plans::load(&repo.hall, id)?;
+        if plan.state == PlanState::Applied {
+            return Ok((plan, false));
+        }
+        let mut found = found(repo, &plan)?;
+        for i in order(&plan.decisions) {
+            let step = plan.decisions[i].clone();
+            let known = plan.applied.iter().find(|a| a.decision == step.n).cloned();
+            let done = match known {
+                Some(a) => a,
+                None => {
+                    let a = match found.remove(&step.n) {
+                        Some(a) => a,
+                        None => carry_out(repo, &plan, &step, &board)?,
+                    };
+                    plans::record_applied(&repo.hall, &actor(), id, &a)?;
+                    plan.applied.push(a.clone());
+                    a
+                }
+            };
+            // What merges into the same item adds up.
+            if done.outcome == Outcome::Merged
+                && let Some(card) = board.iter_mut().find(|c| c.id == done.item)
+            {
+                card.lines += step.estimate_lines.unwrap_or(0);
+            }
+        }
+        Ok((plans::load(&repo.hall, id)?, true))
+    })?;
+    Ok(reply(plan, changed))
+}
+
+fn reply(plan: Plan, changed: bool) -> Response {
+    // What was merged is in started work now: someone has to build it.
+    let mut next: Vec<String> = Vec::new();
+    for a in &plan.applied {
+        let show = format!("hall status {}", a.item);
+        if a.outcome == Outcome::Merged && !next.contains(&show) {
+            next.push(show);
+        }
+    }
+    next.extend([
+        "hall next --start".to_string(),
+        "hall status --open".into(),
+        format!("hall plan {}", plan.id),
+    ]);
+    Response::new(ApplyOut { changed, plan }, next)
+}
+
+/// The decisions in the plan's order, except that one comes after those it
+/// waits for: their items must exist to be named.
+fn order(steps: &[Step]) -> Vec<usize> {
+    let mut left: Vec<usize> = (0..steps.len()).collect();
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let waits = |i: usize| {
+            steps[i].after.iter().any(|a| match a {
+                After::Decision(n) => left.iter().any(|&j| j != i && steps[j].n == *n),
+                After::Item(_) => false,
+            })
+        };
+        // The checks leave no circle; one would still come out in order.
+        let at = left.iter().position(|&i| !waits(i)).unwrap_or(0);
+        out.push(left.remove(at));
+    }
+    out
+}
+
+/// What an interrupted apply wrote to items without recording it.
+fn found(repo: &Repo, plan: &Plan) -> Result<BTreeMap<u32, Applied>> {
+    let targets: Vec<ItemId> = plan.decisions.iter().filter_map(|d| d.target).collect();
+    let mut out = BTreeMap::new();
+    // Only an item made since the plan, or one it names, can hold its work.
+    for item in repo
+        .index()?
+        .items(true)?
+        .iter()
+        .filter(|i| i.created_at >= plan.created_at || targets.contains(&i.id))
+    {
+        let events = repo.hall.read_item(item.id)?;
+        let planned = events.iter().find_map(|e| match &e.body {
+            Body::Planned { reason, .. } => reason.clone(),
+            _ => None,
+        });
+        for e in &events {
+            let (step, outcome, reason) = match &e.body {
+                Body::Created {
+                    backlog: Some(b), ..
+                } => (b.plan, Outcome::Created, planned.clone()),
+                Body::ScopeAdded { plan, reason, .. } => (*plan, Outcome::Merged, reason.clone()),
+                _ => continue,
+            };
+            if let Some(step) = step.filter(|s| s.plan == plan.id) {
+                let done = Applied {
+                    decision: step.decision,
+                    outcome,
+                    item: item.id,
+                    reason: reason.unwrap_or_else(|| "made by an interrupted apply".into()),
+                };
+                out.insert(step.decision, done);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn stories<'a>(plan: &'a Plan, step: &Step) -> Vec<&'a Planned> {
+    plan.stories
+        .iter()
+        .filter(|s| step.stories.contains(&s.n))
+        .collect()
+}
+
+fn title(stories: &[&Planned]) -> String {
+    let titles: Vec<String> = stories.iter().map(|s| name(s)).collect();
+    clip(&titles.join("; "), 72)
+}
+
+/// The story's title, or else its request's first line, as `hall new` has it.
+fn name(p: &Planned) -> String {
+    match p.story.title.trim() {
+        "" => title_from(&p.request),
+        t => t.to_string(),
+    }
+}
+
+/// The stories' requests as typed, then the Lead's advice.
+fn request(stories: &[&Planned], approach: &str) -> String {
+    let mut s = match stories {
+        [one] => one.request.trim().to_string(),
+        many => many
+            .iter()
+            .map(|p| format!("{}:\n{}", name(p), p.request.trim()))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    };
+    if !approach.is_empty() {
+        let _ = write!(s, "\n\nThe Lead's advice (not a requirement): {approach}");
+    }
+    s
+}
+
+/// The most urgent of the stories' priorities.
+fn priority(stories: &[&Planned]) -> Option<String> {
+    ["now", "next", "later"]
+        .into_iter()
+        .find(|p| stories.iter().any(|s| s.story.priority == *p))
+        .map(String::from)
+}
+
+/// The items this step waits for: `D2` is the item that decision made, was
+/// added to or found. A part's work arrives with its parent.
+fn after(repo: &Repo, plan: &Plan, step: &Step) -> Result<Vec<ItemId>> {
+    let made = |n: u32| plan.applied.iter().find(|a| a.decision == n);
+    let named = step.after.iter().filter_map(|a| match a {
+        After::Item(id) => Some(*id),
+        After::Decision(n) => made(*n).map(|a| a.item),
+    });
+    // A follow-up waits for what it builds on, as `hall new --backlog` has it.
+    let follows = step.target.filter(|_| step.decision == Decision::FollowUp);
+    let mut ids: Vec<ItemId> = Vec::new();
+    for id in named.chain(follows) {
+        let id = repo.hall.load_item(id)?.parent.unwrap_or(id);
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Does one decision. Call under the repo lock.
+fn carry_out(repo: &Repo, plan: &Plan, step: &Step, board: &[Card]) -> Result<Applied> {
+    let done = |outcome, item, reason| Applied {
+        decision: step.n,
+        outcome,
+        item,
+        reason,
+    };
+    let mark = PlanStep {
+        plan: plan.id,
+        decision: step.n,
+    };
+    let stories = stories(plan, step);
+    let criteria: Vec<String> = stories
+        .iter()
+        .flat_map(|s| s.story.criteria.iter().cloned())
+        .collect();
+    let mut request = request(&stories, &step.approach);
+    let mut after = after(repo, plan, step)?;
+    let mut decision = step.decision;
+    let mut reason = step.reason.clone();
+
+    match (step.decision, step.target) {
+        (Decision::Duplicate, Some(target)) => {
+            if repo.hall.load_item(target)?.state == State::Dropped {
+                reason = format!(
+                    "{reason}; {target} was dropped since, so use `hall new` if you still want it"
+                );
+            }
+            return Ok(done(Outcome::Duplicate, target, reason));
+        }
+        (Decision::Merge, Some(target)) => {
+            // A started item can't be made to wait, so its scope says it.
+            let first: Vec<ItemId> = after.iter().copied().filter(|i| *i != target).collect();
+            let scope = if first.is_empty() {
+                request.clone()
+            } else {
+                format!(
+                    "{request}\n\nThis part needs {} first.",
+                    super::id_list(&first)
+                )
+            };
+            let merged = match still_merges(repo, step, board) {
+                Err(why) => Err(why),
+                Ok(()) => scope_into(repo, target, &scope, criteria.clone(), &reason, Some(mark))?
+                    .ok_or_else(|| format!("{target} left development")),
+            };
+            match merged {
+                Ok(_) => return Ok(done(Outcome::Merged, target, reason)),
+                Err(why) => {
+                    reason = format!("{why}; made one new item instead");
+                    // While the target is open its work isn't on the base,
+                    // so the new item follows it.
+                    let item = repo.hall.load_item(target)?;
+                    if item.state.is_terminal() {
+                        decision = Decision::New;
+                    } else {
+                        decision = Decision::FollowUp;
+                        request = follows(repo, target, &request, true);
+                        let first = item.parent.unwrap_or(target);
+                        if !after.contains(&first) {
+                            after.push(first);
+                        }
+                    }
+                }
+            }
+        }
+        (Decision::FollowUp, Some(target)) => request = follows(repo, target, &request, true),
+        _ => decision = Decision::New,
+    }
+
+    let item = backlogged(
+        repo,
+        title(&stories),
+        request,
+        criteria,
+        Backlogged {
+            priority: priority(&stories),
+            estimate_lines: step.estimate_lines,
+            after,
+            plan: Some(mark),
+        },
+    )?;
+    let planned = Body::Planned {
+        parallel: false,
+        children: Vec::new(),
+        reason: Some(reason.clone()),
+        decision: Some(decision.as_str().to_string()),
+        target: step.target.filter(|_| decision == Decision::FollowUp),
+    };
+    repo.hall
+        .append_item(item.id, &ev(&actor(), Some(item.id), planned))?;
+    Ok(done(Outcome::Created, item.id, reason))
+}
+
+/// The rules `hall new` merges by, against the target as it is now.
+fn still_merges(repo: &Repo, step: &Step, board: &[Card]) -> std::result::Result<(), String> {
+    let raw = RawPlan {
+        decision: step.decision.as_str().into(),
+        target: step.target.map(|t| t.to_string()).unwrap_or_default(),
+        paths: step.paths.clone(),
+        estimate_lines: step.estimate_lines.unwrap_or(0),
+        ..Default::default()
+    };
+    let checks = Checks {
+        board,
+        max_lines: repo.config.intake.max_item_lines as u64,
+        security: &repo.config.security_review,
+        no_merge: false,
+        exists: &|_| true,
+    };
+    intake::check(&raw, &checks).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decision_comes_after_the_ones_it_waits_for() {
+        let step = |n, after: &[u32]| Step {
+            n,
+            decision: Decision::New,
+            target: None,
+            stories: vec![n],
+            after: after.iter().map(|d| After::Decision(*d)).collect(),
+            paths: vec![],
+            estimate_lines: None,
+            approach: String::new(),
+            reason: String::new(),
+        };
+        let plan = [step(1, &[]), step(2, &[1]), step(3, &[])];
+        assert_eq!(order(&plan), [0, 1, 2]);
+        let plan = [step(1, &[3]), step(2, &[]), step(3, &[])];
+        assert_eq!(order(&plan), [1, 2, 0]);
+        // A circle can't be recorded; it still ends.
+        assert_eq!(order(&[step(1, &[2]), step(2, &[1])]), [0, 1]);
+    }
+}

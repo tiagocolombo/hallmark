@@ -1,6 +1,7 @@
 //! One module per group of commands. Each returns a [`Response`] whose data
 //! type is also registered in `meta::schema`.
 
+pub mod apply;
 pub mod ask;
 pub mod budget;
 pub mod config;
