@@ -85,6 +85,10 @@ question, and a plan holds at most five.
 - `default`: the answer you recommend. When there are options, one of them
   word for word.
 
+Hold every request in the list that the answer would change, each with the
+question: only held stories are planned again. When two requests contradict
+each other, hold both.
+
 A story with a question has an empty `criteria` list: it is planned again
 once they answer. When the prompt says the questions were answered, the
 answers are in the requests: write the criteria from them and ask nothing
