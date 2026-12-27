@@ -1,0 +1,33 @@
+---
+source: tests/plan.rs
+expression: open.json
+---
+{
+  "next": [
+    "hall plan P-0002"
+  ],
+  "plans": [
+    {
+      "created_at": "[time]",
+      "decisions": 2,
+      "id": "P-0001",
+      "state": "proposed",
+      "stories": 3,
+      "titles": [
+        "Retry webhooks",
+        "Show retries",
+        "Cap retries"
+      ]
+    },
+    {
+      "created_at": "[time]",
+      "decisions": 1,
+      "id": "P-0002",
+      "state": "proposed",
+      "stories": 1,
+      "titles": [
+        "Export"
+      ]
+    }
+  ]
+}

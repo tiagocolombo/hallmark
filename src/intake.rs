@@ -252,11 +252,12 @@ pub fn runner_available() -> bool {
 /// What one planning run gave.
 enum Ran {
     Answered(serde_json::Value),
-    /// It ran and failed, or answered nothing usable: the reason.
-    Failed(String),
-    /// It hit Claude's usage limit, and the loop is paused: the reason. The
-    /// next run would hit it too.
-    Limited(String),
+    /// It ran and failed, or answered nothing usable: the reason, and the
+    /// `[budget.intake]` setting that stopped it, when one did.
+    Failed(String, Option<&'static str>),
+    /// It hit Claude's usage limit: the reason, and whether the loop was
+    /// paused. The next run would hit it too.
+    Limited(String, bool),
     /// It never started (the budget, no runner): the reason. The next run
     /// wouldn't start either.
     Skipped(String),
@@ -302,7 +303,7 @@ fn run(
             out.spent(&o);
             match o.structured() {
                 Some(v) => Ran::Answered(v.clone()),
-                None => Ran::Failed(format!("{who} returned no answer")),
+                None => Ran::Failed(format!("{who} returned no answer"), None),
             }
         }
         Ok(Metered::Failed {
@@ -310,8 +311,7 @@ fn run(
         }) => {
             out.raw.push((role.to_string(), outcome.stream_text()));
             out.spent(&outcome);
-            let mut reason = format!("{who}'s run failed: {}", failure.describe());
-            let limited = matches!(failure, Failure::RateLimited { .. });
+            let reason = format!("{who}'s run failed: {}", failure.describe());
             if let Failure::RateLimited { until } = &failure {
                 // Pause the loop like any other limit hit, so the inbox and
                 // notifications say so; the plan isn't retried by itself.
@@ -326,18 +326,14 @@ fn run(
                         now,
                     )
                 });
-                if matches!(began, Ok(Ok(_))) && on.book_to.is_none() {
-                    reason.push_str(
-                        "; the request stays one item: to plan it again, `hall drop` it and \
-                         run `hall new` again after the reset",
-                    );
-                }
+                return Ran::Limited(reason, matches!(began, Ok(Ok(_))));
             }
-            if limited {
-                Ran::Limited(reason)
-            } else {
-                Ran::Failed(reason)
-            }
+            let setting = match failure {
+                Failure::Budget => Some("intake.max_usd=<usd>"),
+                Failure::Timeout => Some("intake.timeout=<duration>"),
+                _ => None,
+            };
+            Ran::Failed(reason, setting)
         }
         Ok(Metered::Blocked(stop)) => Ran::Skipped(format!("{who} did not run: {}", stop.reason)),
         Err(e) => Ran::Skipped(format!("{who} could not run: {}", e.message)),
@@ -406,12 +402,13 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
             }
         },
         // Without a story the item has no criteria; the Lead still plans.
-        Ran::Failed(reason) => {
+        Ran::Failed(reason, _) => {
             out.failed = Some(reason);
             None
         }
         // The Lead would stop the same way.
-        Ran::Limited(reason) => {
+        Ran::Limited(reason, paused) => {
+            let reason = limited(on, reason, paused);
             out.plan = Plan::single(true, reason.clone());
             return out.stop(&reason);
         }
@@ -463,11 +460,12 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
                 Plan::single(true, reason)
             }
         },
-        Ran::Failed(reason) => {
+        Ran::Failed(reason, _) => {
             out.failed = Some(reason.clone());
             Plan::single(true, reason)
         }
-        Ran::Limited(reason) => {
+        Ran::Limited(reason, paused) => {
+            let reason = limited(on, reason, paused);
             out = out.stop(&reason);
             Plan::single(true, reason)
         }
@@ -479,6 +477,17 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
     plan.story = story;
     out.plan = plan;
     out
+}
+
+/// A limit hit's reason for `hall new`, which leaves one item behind.
+fn limited(on: &Against, reason: String, paused: bool) -> String {
+    if !paused || on.book_to.is_some() {
+        return reason;
+    }
+    format!(
+        "{reason}; the request stays one item: to plan it again, `hall drop` it and run \
+         `hall new` again after the reset"
+    )
 }
 
 impl Outcome {
@@ -524,6 +533,7 @@ pub struct ListOutcome {
 pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListOutcome> {
     use crate::commands::plan::failed;
     use crate::error::ErrorCode;
+    const AGAIN: &str = "hall plan \"<request>\" \"<request>\"";
     if !runner_available() {
         return Err(failed(ErrorCode::CommandFailed, "claude was not found"));
     }
@@ -552,9 +562,16 @@ pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListO
             .map_err(|stop| failed(ErrorCode::BudgetExceeded, &stop.reason))?;
         match run(repo, &on, role, role, schema, &model, prompt, &mut out) {
             Ran::Answered(v) => Ok(v),
-            Ran::Failed(why) | Ran::Limited(why) | Ran::Skipped(why) => {
-                Err(failed(ErrorCode::RunFailed, &why))
+            Ran::Limited(why, _) => Err(failed(
+                ErrorCode::RunFailed,
+                &format!("{why}; run `hall plan` again after the reset"),
+            )
+            .next([AGAIN, "hall inbox"])),
+            Ran::Failed(why, Some(setting)) => {
+                let set = format!("hall budget --set {setting}");
+                Err(failed(ErrorCode::RunFailed, &why).next([set.as_str(), AGAIN]))
             }
+            Ran::Failed(why, None) | Ran::Skipped(why) => Err(failed(ErrorCode::RunFailed, &why)),
         }
     };
 
@@ -720,10 +737,14 @@ pub fn pm_prompt(project: &str, request: &str, board: &str) -> String {
 /// Which project the request is about: the planners work for Hallmark, but
 /// "we" in a request is never Hallmark (unless that is the project).
 fn whose(project: &str) -> String {
+    let not = if project.eq_ignore_ascii_case("hallmark") {
+        ""
+    } else {
+        ", not Hallmark, the tool you work in"
+    };
     format!(
         "You plan for the project \"{project}\", the repository in your working directory. \
-         \"We\", \"our\" and \"the app\" in a request mean that project, not Hallmark, the tool \
-         you work in.\n\n"
+         \"We\", \"our\" and \"the app\" in a request mean that project{not}.\n\n"
     )
 }
 
@@ -1521,6 +1542,25 @@ mod tests {
     }
 
     #[test]
+    fn every_prompt_names_the_project() {
+        for p in [
+            pm_prompt("shop", "a", ""),
+            prompt("shop", "a", "", 3),
+            pm_list_prompt("shop", &["a".into()], ""),
+            list_prompt("shop", &[], "", "", 400),
+        ] {
+            assert!(p.contains("You plan for the project \"shop\""), "{p}");
+            assert!(
+                p.contains("mean that project, not Hallmark, the tool you work in."),
+                "{p}"
+            );
+        }
+        // Hallmark's own repository: no contradiction.
+        let p = pm_prompt("hallmark", "a", "");
+        assert!(p.contains("mean that project.\n"), "{p}");
+    }
+
+    #[test]
     fn overlapping_paths() {
         assert!(overlap("src/api", "src/api/users.rs"));
         assert!(overlap("src/api/users.rs", "src/api"));
@@ -1637,6 +1677,37 @@ mod tests {
         // Claude Code's --json-schema validator rejects a draft 2020-12
         // `$schema` key ("no schema with key or ref"), and the run fails.
         assert!(v.get("$schema").is_none());
+        // A list's schemas: the fake runner reads none, so a renamed field
+        // would only show in a real run.
+        for (file, list, required) in [
+            (
+                "schemas/stories.json",
+                "stories",
+                serde_json::json!(["title", "criteria", "priority", "duplicate_of", "reason"]),
+            ),
+            (
+                "schemas/decisions.json",
+                "decisions",
+                serde_json::json!([
+                    "stories",
+                    "decision",
+                    "target",
+                    "after",
+                    "paths",
+                    "estimate_lines",
+                    "approach",
+                    "reason"
+                ]),
+            ),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(crate::plugin::file(file)).unwrap();
+            assert!(v.get("$schema").is_none(), "{file}");
+            assert_eq!(v["required"], serde_json::json!([list]), "{file}");
+            assert_eq!(
+                v["properties"][list]["items"]["required"], required,
+                "{file}"
+            );
+        }
         // An agent with a `tools:` list must allow StructuredOutput, or a
         // --json-schema run answers in prose and has no structured_output.
         for a in ["agents/intake.md", "agents/pm.md"] {

@@ -80,6 +80,16 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
         let plan = plans::load(&repo.hall, id)?;
         return Ok(shown(plan, false));
     }
+    // Among several, a plan's ID is a mistake, not a request to pay for.
+    if a.file.is_none()
+        && a.requests.len() > 1
+        && let Some(id) = a.requests.iter().find_map(|r| r.parse::<PlanId>().ok())
+    {
+        return Err(HallError::usage(format!(
+            "{id} is a plan's ID, not a request; show one plan at a time"
+        ))
+        .next([format!("hall plan {id}")]));
+    }
     let requests = requests(&a)?;
     let made = intake::plan_list(&repo, &requests)?;
     let plan = plans::record(
@@ -155,15 +165,6 @@ fn paragraphs(text: &str) -> Vec<String> {
         }
     }
     out
-}
-
-impl Render for PlanReply {
-    fn render(&self) -> String {
-        match self {
-            PlanReply::One(o) => o.render(),
-            PlanReply::List(l) => l.render(),
-        }
-    }
 }
 
 impl Render for PlanOut {
@@ -294,6 +295,18 @@ mod tests {
                 .starts_with("P-0001 · 1 story in 1 decision · ")
         );
         assert_eq!(PlansOut { plans: vec![] }.render(), "No open plans.\n");
+        let line = |n, titles: &[&str]| PlanLine {
+            id: PlanId(n),
+            state: PlanState::Proposed,
+            created_at: chrono::DateTime::UNIX_EPOCH,
+            stories: titles.len(),
+            decisions: 1,
+            titles: titles.iter().map(|t| t.to_string()).collect(),
+        };
+        let list = PlansOut {
+            plans: vec![line(1, &["Retry", "Export"]), line(2, &["Cap"])],
+        };
+        assert_eq!(list.render(), "P-0001  Retry · Export\nP-0002  Cap\n");
     }
 
     #[test]

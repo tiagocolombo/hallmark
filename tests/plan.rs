@@ -68,6 +68,8 @@ fn a_list_becomes_one_recorded_plan_and_no_items() {
     let calls = env.fake_calls();
     let roles: Vec<&str> = calls.iter().map(|c| c["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["pm", "intake"]);
+    // A list runs on the full model, even with nothing open.
+    assert!(calls.iter().all(|c| c["model"] == "sonnet"), "{calls:?}");
     let prompt = |i: usize| calls[i]["prompt"].as_str().unwrap();
     for want in ["<request n=\"3\">\nStop at 6", "You plan for the project"] {
         assert!(prompt(0).contains(want), "{}", prompt(0));
@@ -124,6 +126,7 @@ fn a_plan_is_shown_again_and_listed() {
         .map(|p| p["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["P-0001", "P-0002"]);
+    assert_json_snapshot!("plans_open", open.json, { ".plans[].created_at" => "[time]" });
 
     let r = env.hall(&env.repo, &["plan", "P-9"]);
     assert_eq!(r.code, 3, "{}", r.stdout);
@@ -159,6 +162,115 @@ fn a_file_has_one_request_per_paragraph() {
             "Stop at 6"
         ]
     );
+}
+
+#[test]
+fn a_file_of_dash_is_stdin() {
+    let env = Env::initialized();
+    let script = env.script(json!([
+        pm(&[story("One", &["a"]), story("Two", &["b"])]),
+        lead(json!([])),
+    ]));
+    let out = env
+        .cmd(&env.repo)
+        .args(["plan", "--file", "-"])
+        .env("HALL_RUNNER", format!("fake:{}", script.display()))
+        .write_stdin("Retry webhooks\n\nShow the retries\n")
+        .output()
+        .unwrap();
+    let r = common::reply(out);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let s = &r.json["plan"]["stories"];
+    assert_eq!(s[0]["request"], "Retry webhooks", "{}", r.stdout);
+    assert_eq!(s[1]["request"], "Show the retries");
+}
+
+#[test]
+fn a_list_is_planned_against_the_open_items() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["new", "Retry deliveries", "--no-split"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let wt = std::path::PathBuf::from(r.json["worktree"].as_str().unwrap());
+    common::commit_file(&wt, "hooks.rs", "fn retry() {}\n");
+    let before = env.journal("H-0001");
+    let r = env.hall_fake(
+        &env.repo,
+        &env.script(json!([
+            pm(&[story("Cap", &["a"]), story("Show", &["b"])]),
+            lead(json!([
+                step(&[1], "merge", "H-0001", &[]),
+                step(&[2], "follow_up", "H-0001", &[]),
+            ])),
+        ])),
+        &["plan", "Cap retries", "Show retries"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let d = &r.json["plan"]["decisions"];
+    for (i, kind) in ["merge", "follow_up"].into_iter().enumerate() {
+        assert_eq!(d[i]["decision"], kind, "{}", r.stdout);
+        assert_eq!(d[i]["target"], "H-0001");
+    }
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 2);
+    for c in &calls {
+        let prompt = c["prompt"].as_str().unwrap();
+        assert!(prompt.contains("- H-0001 [development]"), "{prompt}");
+        assert_eq!(c["model"], "sonnet");
+    }
+    assert_eq!(env.journal("H-0001"), before);
+}
+
+#[test]
+fn a_planner_extension_reaches_the_lead() {
+    let env = Env::initialized();
+    let r = env.hall(
+        &env.repo,
+        &["extensions", "enable", "mattpocock", "--role", "planner"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    made(&env);
+    let calls = env.fake_calls();
+    let prompt = calls[1]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("## Extensions\n"), "{prompt}");
+}
+
+#[test]
+fn a_plan_takes_thirty_requests() {
+    let env = Env::initialized();
+    let many: Vec<String> = (0..30).map(|i| format!("Request {i}")).collect();
+    let mut args = vec!["plan"];
+    args.extend(many.iter().map(String::as_str));
+    let stories: Vec<Value> = many.iter().map(|t| story(t, &["a"])).collect();
+    let script = env.script(json!([pm(&stories), lead(json!([]))]));
+    let r = env.hall_fake(&env.repo, &script, &args);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["plan"]["stories"].as_array().unwrap().len(), 30);
+}
+
+#[test]
+fn a_limit_or_a_cap_says_how_to_go_on() {
+    for role in ["pm", "intake"] {
+        for (fail, want) in [
+            ("rate_limit", "run `hall plan` again after the reset"),
+            ("budget", "hall budget --set intake.max_usd="),
+            ("timeout", "hall budget --set intake.timeout="),
+        ] {
+            let env = Env::initialized();
+            let failing = json!({"role": role, "fail": fail});
+            let script = if role == "pm" {
+                json!([failing])
+            } else {
+                json!([pm(&[story("One", &["a"])]), failing])
+            };
+            let r = env.hall_fake(&env.repo, &env.script(script), &["plan", "One"]);
+            let e = &r.json["error"];
+            assert_eq!(e["code"], "RUN_FAILED", "{}", r.stdout);
+            assert!(!r.stdout.contains("hall drop"), "{}", r.stdout);
+            assert!(e.to_string().contains(want), "{role} {}", r.stdout);
+            let paused = env.repo_journal().iter().any(|ev| ev["event"] == "paused");
+            assert_eq!(paused, fail == "rate_limit", "{role} {fail}");
+        }
+    }
 }
 
 #[test]
@@ -233,4 +345,11 @@ fn a_plan_needs_requests_and_only_one_source() {
         assert_eq!(r.code, 2, "{args:?}: {}", r.stdout);
         assert_eq!(r.json["error"]["code"], "USAGE");
     }
+    // A plan's ID among several words isn't planned as a request.
+    for args in [&["plan", "P-1", "P-2"][..], &["plan", "apply", "P-1"]] {
+        let r = env.hall_fake(&env.repo, &env.script(three()), args);
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stdout);
+        assert_eq!(r.json["error"]["next"], json!(["hall plan P-0001"]));
+    }
+    assert!(env.fake_calls().is_empty());
 }
