@@ -414,7 +414,7 @@ pub enum Body {
     },
     /// A model run failed: timeout, budget, error, or no structured output.
     RunFailed {
-        /// reviewer, fixer, intake, librarian, resume.
+        /// reviewer, fixer, builder, intake, librarian, resume.
         role: String,
         reason: String,
         /// 1 for the first failure in a row, 2 for the retry.
@@ -597,7 +597,7 @@ pub enum Body {
     /// A run was given the person's reasons up to `until` (`words`, ADR
     /// 0044), so later runs aren't.
     ReasonsDelivered {
-        /// reviewer, fixer, delivery, resume or session.
+        /// reviewer, fixer, builder, delivery, resume or session.
         to: String,
         /// When the newest reason it was given was recorded.
         until: Timestamp,
@@ -1258,12 +1258,15 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         item.updated_at = e.t;
         // Taking an item back without saying what to change, or reopening
         // it, takes it over: the Builder leaves it (ADR 0084).
-        if e.actor == "you"
-            && matches!(
-                e.body,
-                Body::PulledBack { reason: None } | Body::Reopened { .. }
-            )
-        {
+        // A Claude session does either for a person, as `agent`.
+        let takes_over = match &e.body {
+            Body::PulledBack { reason } => {
+                !reason.as_deref().is_some_and(crate::words::says_something)
+            }
+            Body::Reopened { .. } => true,
+            _ => false,
+        };
+        if takes_over && matches!(e.actor.as_str(), "you" | "agent") {
             item.attended = true;
         }
         if let Some(action) = e.body.action() {

@@ -8,6 +8,7 @@
 //! failed. The next tick retries once; the second failure holds the item.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -78,22 +79,22 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         );
     }
     let events = repo.hall.read_item(id)?;
-    // Proof a run started here, however it ended: a rate limit or a daemon
-    // that died records no failure.
-    let ran_before = ran_since(repo, id, item.state_since);
     // Changes no Builder run left are someone's work, never ours to commit:
-    // new files too, which `git::dirty_files` leaves out.
-    let dirty: Vec<String> = crate::git::run(&wt, &["status", "--porcelain"])?
-        .lines()
-        .map(|l| l.get(3..).unwrap_or(l).to_string())
+    // any written after its last run here ended.
+    let dirty = changed(&wt)?;
+    let last = last_run(repo, id, item.state_since);
+    let theirs: Vec<&str> = dirty
+        .iter()
+        .filter(|f| last.is_none_or(|end| written(&wt, f).is_none_or(|t| t > end)))
+        .map(String::as_str)
         .collect();
-    if !dirty.is_empty() && !ran_before {
+    if !theirs.is_empty() {
         return hold(
             repo,
             item,
             format!(
                 "someone is changing its worktree ({}); the Builder leaves it alone",
-                dirty.join(", ")
+                theirs.join(", ")
             ),
         );
     }
@@ -162,19 +163,46 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     }
 }
 
-/// Whether a Builder run started on `id` since `since`: its stream file
-/// is made before the run starts.
-fn ran_since(repo: &Repo, id: ItemId, since: Timestamp) -> bool {
-    let Ok(runs) = std::fs::read_dir(repo.hall.item_runs(id)) else {
-        return false;
-    };
+/// The worktree's uncommitted files, new ones too (`git::dirty_files` leaves
+/// those out), each by name so that each has its own time.
+fn changed(wt: &Path) -> Result<Vec<String>> {
+    let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
+    let out = crate::git::run(wt, &args)?;
+    let mut entries = out.split('\0');
+    let mut files = Vec::new();
+    while let Some(e) = entries.next() {
+        let Some(file) = e.get(3..) else { continue };
+        files.push(file.to_string());
+        // A rename or copy is followed by where it came from.
+        if e.starts_with(['R', 'C']) {
+            entries.next();
+        }
+    }
+    Ok(files)
+}
+
+/// When `file` was last written; for a deleted one, its directory.
+fn written(wt: &Path, file: &str) -> Option<SystemTime> {
+    wt.join(file)
+        .ancestors()
+        .find_map(|p| p.symlink_metadata().ok())?
+        .modified()
+        .ok()
+}
+
+/// When the last Builder run on `id` since `since` last wrote to its stream:
+/// its end, however it ended. A rate limit or a daemon that died records no
+/// failure, so the stream is the proof a run was here.
+fn last_run(repo: &Repo, id: ItemId, since: Timestamp) -> Option<SystemTime> {
+    let runs = std::fs::read_dir(repo.hall.item_runs(id)).ok()?;
     let suffix = format!("-{ACTOR}.jsonl");
     // Some file systems stamp a file a moment behind the clock.
     let since = since - SignedDuration::from_secs(1);
     runs.flatten()
         .filter(|f| f.file_name().to_string_lossy().ends_with(&suffix))
-        .filter_map(|f| Timestamp::try_from(f.metadata().ok()?.modified().ok()?).ok())
-        .any(|t| t >= since)
+        .filter_map(|f| f.metadata().ok()?.modified().ok())
+        .filter(|t| Timestamp::try_from(*t).is_ok_and(|t| t >= since))
+        .max()
 }
 
 fn hold(repo: &Repo, item: &Item, reason: String) -> Result<Progress> {

@@ -378,10 +378,12 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
 
 - **Off by default.** It spends model usage with nobody watching.
 - **What it leaves alone:** an item any Claude Code session has worked on, one
-  you pulled back without a reason or reopened, an adopted branch, the
-  parallel parts of a split item, and an item started in the last minute (your
-  session may be about to join it). A worktree with changes it didn't make is
-  held for you. A pull-back with a reason goes to the Builder, with your words.
+  you or your session pulled back without a reason (`p` in the terminal app
+  gives none) or reopened, an adopted branch, the parallel parts of a split
+  item, and an item started in the last minute (your session may be about to
+  join it). A worktree with changes it didn't make, including any written after
+  its last run ended, is held for you. A pull-back with a reason goes to the
+  Builder, with your words.
 - **Its own skill:** the run gets the base branch's
   `.hallmark/skills/hallmark/SKILL.md`, as your session does.
 - **Budget:** a build counts toward the item's `per_item`. One over about $2

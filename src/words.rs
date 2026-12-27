@@ -23,6 +23,13 @@ const CANNED: &[&str] = &[
     "nothing left to confirm",
 ];
 
+/// Whether `text` tells the next run anything: not empty, and not filled in
+/// by Hallmark.
+pub fn says_something(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && !CANNED.contains(&text)
+}
+
 /// The reasons no run has been given yet, as a prompt section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words {
@@ -69,7 +76,7 @@ fn reason(e: &Event) -> Option<(&'static str, &str)> {
         _ => return None,
     };
     let text = text.trim();
-    (!text.is_empty() && !CANNED.contains(&text)).then_some((command, text))
+    says_something(text).then_some((command, text))
 }
 
 /// The reasons given since the last run that was handed some, oldest first;

@@ -226,8 +226,8 @@ later commit has no note. The note is JSON: the item, the commit, the round, the
 reviewer's model, the findings still open, and `actor`, who approved it:
 `assayer`, or `you` when a person recorded the verdict with `hall verdict` (a
 human override). Notes struck before `actor` existed don't have it. Agents may
-not run `hall verdict`, and the fixer's headless run may not run `hall ready`,
-`hall retry` or `hall drop` either.
+not run `hall verdict`, and the fixer's and the Builder's headless runs may not
+run `hall ready`, `hall retry` or `hall drop` either.
 
 A note on `HEAD` is a hallmark only when Hallmark struck it (ADR 0045), because
 anyone with git can write a note. The push gate checks three things:

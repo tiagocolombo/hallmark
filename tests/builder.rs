@@ -6,6 +6,7 @@ use crate::common::{Env, assert_confined, git, p};
 use hallmark::event::{Body, Event, Usage};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 /// A repo with the Builder on.
 fn on() -> Env {
@@ -164,6 +165,60 @@ fn changes_the_builder_did_not_make_hold_the_item() {
     assert!(env.fake_calls().is_empty());
 }
 
+/// Sets when `file` was last written, `secs` from now.
+fn written_at(file: &Path, secs: i64) {
+    let by = Duration::from_secs(secs.unsigned_abs());
+    let now = SystemTime::now();
+    let t = if secs < 0 { now - by } else { now + by };
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.set_modified(t).unwrap();
+}
+
+#[test]
+fn a_run_from_before_the_item_moved_explains_no_changes() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let script = env.script(json!([builds(), builds()]));
+    pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks");
+    // The run was an hour ago, and your file is older still.
+    let runs = hall(&env).item_runs(id.parse().unwrap());
+    for f in std::fs::read_dir(runs).unwrap() {
+        let f = f.unwrap().path();
+        if f.to_string_lossy().ends_with("-builder.jsonl") {
+            written_at(&f, -3600);
+        }
+    }
+    let r = env.hall(&wt, &["pull-back", "--reason", "rename it"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    std::fs::write(wt.join("mine.rs"), "// by hand\n").unwrap();
+    written_at(&wt.join("mine.rs"), -7200);
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("mine.rs"), "{step}");
+    assert_eq!(events(&env, &id, "held").len(), 1);
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
+fn edits_made_after_the_last_run_hold_the_item() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let script = env.script(json!([
+        {"role": "builder", "files": {"half.rs": "// half\n"}, "fail": "rate_limit"},
+        builds(),
+    ]));
+    pass(&env, &script);
+    std::fs::write(wt.join("mine.rs"), "// by hand\n").unwrap();
+    written_at(&wt.join("mine.rs"), 60);
+    let step = pass_at(&env, &script, 600);
+    assert!(
+        what(&step).contains("mine.rs") && !what(&step).contains("half.rs"),
+        "{step}"
+    );
+    assert_eq!(events(&env, &id, "held").len(), 1);
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
 #[test]
 fn two_failed_runs_hold_the_item() {
     let env = on();
@@ -200,6 +255,7 @@ fn two_failed_runs_hold_the_item() {
     assert_eq!(env.fake_calls().len(), 2);
     let r = env.hall(&wt, &["retry", "--reason", "the registry is allowed now"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(r.stdout.contains("picks it up again"), "{}", r.stdout);
     let step = pass(&env, &script);
     assert!(what(&step).contains("built"), "{step}");
     let prompt = env.fake_calls()[2]["prompt"].as_str().unwrap().to_string();
@@ -269,6 +325,70 @@ fn a_run_cut_off_by_the_plan_limit_is_gone_on_with() {
 }
 
 #[test]
+fn retry_leaves_delivery_office_work_to_the_loop() {
+    let env = on();
+    let requests = [
+        Body::RebaseRequested {
+            onto: "main".into(),
+            reason: "moved".into(),
+            files: Vec::new(),
+        },
+        Body::FeedbackRequested {
+            pr_url: "u".into(),
+            comments: Vec::new(),
+            until: jiff::Timestamp::now(),
+        },
+        Body::CiFixRequested {
+            pr_url: "u".into(),
+            failing: Vec::new(),
+        },
+    ];
+    for request in requests {
+        let (id, wt) = env.new_item("Retry webhooks");
+        append(&env, &id, "agent", Body::SessionBound {});
+        append(&env, &id, "shipper", request);
+        append(
+            &env,
+            &id,
+            "shipper",
+            Body::Held {
+                kind: hallmark::item::HoldKind::Other,
+                reason: "stuck".into(),
+            },
+        );
+        let r = env.hall(&wt, &["retry", "--reason", "go on"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        assert!(r.stdout.contains("picks it up again"), "{}", r.stdout);
+        assert_eq!(env.hall(&wt, &["drop", "--reason", "done"]).code, 0);
+    }
+}
+
+#[test]
+fn an_item_pulled_out_of_review_is_left_alone() {
+    let env = on();
+    let script = env.script(json!([builds(), builds()]));
+    let (id, wt) = env.new_item("Retry webhooks");
+    pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks");
+    // `p` in the terminal app, on the only item.
+    let registry = env.root.join("repos.json");
+    let mut app = hallmark::tui::app::App::load(&env.repo, &registry);
+    app.pull_back();
+    assert_eq!(state(&env, &id), "development");
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "idle", "{step}");
+    assert_eq!(env.fake_calls().len(), 1);
+    assert_eq!(env.hall(&wt, &["drop", "--reason", "done"]).code, 0);
+
+    // A Claude session in the main checkout does it for you.
+    let (id, _) = env.new_item("Cap the retries");
+    append(&env, &id, "agent", Body::PulledBack { reason: None });
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "idle", "{step}");
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
 fn an_item_you_take_back_or_reopen_is_left_alone() {
     let env = on();
     let script = env.script(json!([builds()]));
@@ -316,11 +436,11 @@ fn never_two_runs_on_one_item() {
     let env = on();
     let (id, _) = env.new_item("Retry webhooks");
     let lease = env.repo.join(format!(".git/hallmark/leases/{id}.json"));
-    let seen = env.repo.join(".git/seen-lease.json");
+    let seen = env.repo.join(".git/seen-status");
     let mut run = builds();
     run["run"].as_array_mut().unwrap().insert(
         0,
-        json!(format!("cp \"{}\" \"{}\"", lease.display(), seen.display())),
+        json!(format!("{{hall}} status {id} > \"{}\"", seen.display())),
     );
     let script = env.script(json!([run]));
 
@@ -334,7 +454,7 @@ fn never_two_runs_on_one_item() {
     // Its own run works under a lease, and gives it back.
     pass(&env, &script);
     let held = std::fs::read_to_string(&seen).unwrap();
-    assert!(held.contains("\"role\": \"builder\""), "{held}");
+    assert!(held.contains("Building"), "{held}");
     assert!(!lease.exists());
 }
 
