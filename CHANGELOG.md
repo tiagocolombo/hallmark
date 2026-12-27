@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.48](https://github.com/tiagocolombo/hallmark/compare/v0.3.47...v0.3.48) - 2026-12-27
+
+### Added
+
+- Show a planned item's details in hall web. Opening any item from the Ka… ([#242](https://github.com/tiagocolombo/hallmark/pull/242))
+
 ## [0.3.47](https://github.com/tiagocolombo/hallmark/compare/v0.3.46...v0.3.47) - 2026-12-27
 
 ### Added
