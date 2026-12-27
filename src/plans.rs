@@ -414,9 +414,16 @@ fn replace(
         let theirs = old
             .iter()
             .filter(|o| o.stories.iter().any(|s| mine.contains(s)));
+        let merged_into = steps[i]
+            .target
+            .filter(|_| steps[i].decision == Decision::Merge);
         for a in theirs.flat_map(|o| now(&o.after)) {
-            // Stories grouped now may have waited for each other.
-            let circle = matches!(a, After::Decision(n) if leads_to(steps, n, steps[i].n));
+            // Stories grouped now may have waited for each other. A merge
+            // has no need to wait for the item it joins.
+            let circle = match a {
+                After::Decision(n) => leads_to(steps, n, steps[i].n),
+                After::Item(id) => merged_into == Some(id),
+            };
             if !circle && !steps[i].after.contains(&a) {
                 steps[i].after.push(a);
             }
@@ -727,6 +734,13 @@ pub fn stop_waiting(hall: &Hall, id: PlanId) {
     let _ = std::fs::remove_file(waiting(hall, id));
 }
 
+/// Nothing is left to plan again: the daemon doesn't look, and the inbox no
+/// longer says it gave up.
+pub fn settled(hall: &Hall, id: PlanId) {
+    stop_waiting(hall, id);
+    let _ = std::fs::remove_file(gave_up_file(&hall.root, id));
+}
+
 /// Records the held stories planned again. `stories` and `decisions` are
 /// numbered from 1 among themselves; `held` has the stories' own numbers.
 /// False when the plan holds none of them any more: another run was first.
@@ -781,8 +795,7 @@ pub fn record_again(
         };
         hall.append(&journal(hall, id), &event(actor, id, body))?;
         save_runs(hall, id, &made.raw);
-        stop_waiting(hall, id);
-        let _ = std::fs::remove_file(gave_up_file(&hall.root, id));
+        settled(hall, id);
         Ok(true)
     })
 }
@@ -1289,6 +1302,52 @@ mod tests {
         assert_eq!(steps[1].target, None);
         assert_eq!(steps[1].after, [After::Decision(1)]);
         assert!(changed[0].contains("waits for itself"), "{changed:?}");
+    }
+
+    #[test]
+    fn a_merge_planned_again_drops_an_old_wait_for_its_target() {
+        let target: ItemId = "H-0001".parse().unwrap();
+        let mut stories = [planned(1, Some("Q-1"))];
+        let mut steps = vec![alone(1, 1, vec![After::Item(target)], "x")];
+        let mut merge = alone(2, 1, vec![], "x");
+        merge.decision = Decision::Merge;
+        merge.target = Some(target);
+        let changed = replace(
+            &mut stories,
+            &mut steps,
+            &[planned(1, None)],
+            std::slice::from_ref(&merge),
+            &[],
+        );
+        assert_eq!(steps, [merge]);
+        assert!(changed.is_empty(), "{changed:?}");
+    }
+
+    /// D2 merges into H-0001 after the held D1, which is planned again as a
+    /// follow-up of H-0001: the older merge would now wait for itself.
+    #[test]
+    fn an_older_merge_cannot_wait_for_a_follow_up_of_its_target() {
+        let target: ItemId = "H-0001".parse().unwrap();
+        let mut stories = [planned(1, Some("Q-1")), planned(2, None)];
+        let mut merge = alone(2, 2, vec![After::Decision(1)], "x");
+        merge.decision = Decision::Merge;
+        merge.target = Some(target);
+        let mut steps = vec![alone(1, 1, vec![], "x"), merge];
+        let mut follow = alone(3, 1, vec![], "x");
+        follow.decision = Decision::FollowUp;
+        follow.target = Some(target);
+        let changed = replace(
+            &mut stories,
+            &mut steps,
+            &[planned(1, None)],
+            &[follow],
+            &[],
+        );
+        assert_eq!(steps[0].decision, Decision::New);
+        assert_eq!(steps[0].target, None);
+        assert_eq!(steps[0].after, [After::Decision(3)]);
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert!(changed[0].starts_with("D2 is a new item"), "{changed:?}");
     }
 
     #[test]
