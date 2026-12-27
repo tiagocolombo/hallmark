@@ -604,3 +604,44 @@ under `tests/fixtures/antigravity/`, with paths sanitized.
   receipt (ADR 0087) and the M2 target can't be measured per issue.
 - The sample is small (5 Lead runs, most requests made with `--no-split`).
   M2 measures it again on a bootstrapped repository.
+
+## S4. The planners' baseline
+
+- Date: 2026-12-26. `hall eval --role pm` (H-0124): 40 labelled requests
+  planned once each. With an empty board (30 cases) both roles ran on Haiku
+  5.5; with open items (10 cases) on Opus 5.6.
+- It cost $0.48 and took 86 seconds, four cases at a time: about $0.001 a
+  request on Haiku and $0.045 on Opus.
+
+| Check | Right |
+| --- | --- |
+| Duplicate | 39 of 39 |
+| Priority | 26 of 26 |
+| Details kept | 59 of 59 |
+| Unclear | 25 of 25 |
+| Decision, after hall's checks | 28 of 28 |
+
+- **The labels were corrected after the run.** It first scored three misses,
+  and in each the answer was right and the label wrong: a wording of
+  "single use" that wasn't listed, a follow-up whose target wasn't labelled,
+  and a duplicate scored on a request that only asks for news. The table
+  counts them corrected.
+- **Some detail wordings were tightened in review, after the run.** Words like
+  "order", "any", "old" or "0" matched answers that had lost the detail. The
+  run wasn't repeated, so "Details kept" is the looser labels' count: take a
+  new baseline before comparing against it.
+- **Today's planner has no room left on these checks,** so they guard
+  against getting worse. They can't show that grooming helps.
+- **What it can't do shows in the answers.** The five features labelled
+  `map` or `questions` (a marketplace, teams and roles, notifications, a PDF
+  invoice, search) all got 3 to 6 criteria, with the open decisions settled
+  by guessing, and none asked anything. Requests for research and design got
+  criteria and a normal item too. Questions got no criteria, but still
+  became items, except one called a duplicate. The type and the method
+  (ADR 0092) are the checks to add when the planners return them, and what
+  grooming has to improve.
+- **"We" is taken for Hallmark.** The marketplace's criteria spoke of
+  "Hallmark's commission": the Product Manager's prompt says it works for
+  Hallmark and never names the project it plans for.
+- One run a case, so a difference of one or two later may be noise: run a
+  changed case again before reading anything into it.

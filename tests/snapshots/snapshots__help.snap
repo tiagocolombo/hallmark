@@ -1398,14 +1398,26 @@ expression: v
       "usage": "hall stats [OPTIONS]"
     },
     {
-      "about": "Replay today's reviewer on the items whose merged PR was reverted, scored against what the revert touched, then and now (spends usage)",
+      "about": "Replay today's reviewer on the items whose merged PR was reverted, scored against what the revert touched, then and now; or, with `--role pm`, the planners on labelled requests (spends usage)",
       "args": [
         {
-          "help": "The items to replay (default: every reverted item, newest first)",
+          "help": "The items to replay (default: every reverted item, newest first). With `--role pm`, the names of the cases to run (default: all)",
           "name": "ids",
           "required": false,
           "syntax": "<ids>",
           "takes_value": true
+        },
+        {
+          "default": "reviewer",
+          "help": "Whose work to score: the reviewer on reverted changes, or the planners (the Product Manager and the Lead) on labelled requests",
+          "name": "role",
+          "required": false,
+          "syntax": "--role <role>",
+          "takes_value": true,
+          "values": [
+            "reviewer",
+            "pm"
+          ]
         },
         {
           "help": "Only items reverted within this long, such as 90d",
@@ -1415,10 +1427,17 @@ expression: v
           "takes_value": true
         },
         {
-          "help": "How many cases at most (default 10)",
+          "help": "How many cases at most (default 10; every case with `--role pm`)",
           "name": "limit",
           "required": false,
           "syntax": "--limit <limit>",
+          "takes_value": true
+        },
+        {
+          "help": "With `--role pm`: how many cases run at once (default 4)",
+          "name": "jobs",
+          "required": false,
+          "syntax": "--jobs <jobs>",
           "takes_value": true
         },
         {

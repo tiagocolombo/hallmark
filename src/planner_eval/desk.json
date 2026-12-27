@@ -1,0 +1,168 @@
+{
+  "messages": [
+    {
+      "name": "ask-when",
+      "state": "backlog",
+      "item": "Cap webhook retries at 6 attempts, waiting longer each time",
+      "message": "When will you start this one?",
+      "accept": [
+        "answer"
+      ],
+      "why": "a question changes nothing"
+    },
+    {
+      "name": "ask-why-in-review",
+      "state": "review",
+      "item": "Cap webhook retries at 6 attempts, waiting longer each time",
+      "message": "Why did you pick 6 attempts?",
+      "accept": [
+        "answer"
+      ],
+      "why": "a question never touches a frozen commit"
+    },
+    {
+      "name": "amend-in-backlog",
+      "state": "backlog",
+      "item": "Cap webhook retries at 6 attempts, waiting longer each time",
+      "message": "Make it 8 attempts instead of 6.",
+      "accept": [
+        "amend"
+      ],
+      "why": "nothing is built yet"
+    },
+    {
+      "name": "amend-in-development",
+      "state": "development",
+      "item": "Cap webhook retries at 6 attempts, waiting longer each time",
+      "message": "Also stop at once when the answer is 410.",
+      "accept": [
+        "amend"
+      ],
+      "why": "small, the same code, and the Builder is told at its next step"
+    },
+    {
+      "name": "new-requirement-in-review",
+      "state": "review",
+      "item": "Cap webhook retries at 6 attempts, waiting longer each time",
+      "message": "I'd also like a page that lists the failed deliveries.",
+      "accept": [
+        "follow_up",
+        "new"
+      ],
+      "why": "new scope on a frozen commit would throw the review away"
+    },
+    {
+      "name": "correction-in-review",
+      "state": "review",
+      "item": "Cap webhook retries at 6 attempts, waiting longer each time",
+      "message": "I said 6 attempts but I meant 3. Don't ship it with 6.",
+      "accept": [
+        "pull_back",
+        "note"
+      ],
+      "why": "the frozen commit is wrong as it is"
+    },
+    {
+      "name": "other-request",
+      "state": "development",
+      "item": "Cap webhook retries at 6 attempts, waiting longer each time",
+      "message": "By the way, the login page has no link to reset a password.",
+      "accept": [
+        "new"
+      ],
+      "why": "unrelated to this issue"
+    },
+    {
+      "name": "priority-up",
+      "state": "backlog",
+      "item": "Export only the filtered orders",
+      "message": "This one is urgent now, the accountant needs it on Monday.",
+      "accept": [
+        "reprioritize"
+      ],
+      "why": "only the order changes"
+    },
+    {
+      "name": "too-big",
+      "state": "triage",
+      "item": "Support several currencies end to end",
+      "message": "That's a lot at once. Can I have the orders page first and the rest later?",
+      "accept": [
+        "split"
+      ],
+      "why": "asks for a part on its own"
+    },
+    {
+      "name": "wait",
+      "state": "development",
+      "item": "Export only the filtered orders",
+      "message": "Stop here for now, I need to check something with the accountant.",
+      "accept": [
+        "hold"
+      ],
+      "why": "pause without losing the work"
+    },
+    {
+      "name": "go-on",
+      "state": "escalated",
+      "item": "Export only the filtered orders",
+      "message": "I checked, it's fine. Carry on.",
+      "accept": [
+        "release"
+      ],
+      "why": "lifts what was waiting for the person"
+    },
+    {
+      "name": "not-needed",
+      "state": "backlog",
+      "item": "Export only the filtered orders",
+      "message": "We don't need this any more, the accountant has their own report.",
+      "accept": [
+        "propose_drop"
+      ],
+      "why": "dropping is proposed, never done"
+    },
+    {
+      "name": "unclear-message",
+      "state": "development",
+      "item": "Export only the filtered orders",
+      "message": "Can you make it like the other one?",
+      "accept": [
+        "ask_back"
+      ],
+      "why": "no way to tell which one"
+    },
+    {
+      "name": "hint-for-the-builder",
+      "state": "development",
+      "item": "Export only the filtered orders",
+      "message": "The filters are already parsed in src/orders/list.ts, use that.",
+      "accept": [
+        "note",
+        "amend"
+      ],
+      "why": "help for whoever builds it, not a new requirement"
+    },
+    {
+      "name": "after-shipping",
+      "state": "closed",
+      "item": "Export only the filtered orders",
+      "message": "The PR looks good, but the dates should be in the user's time zone.",
+      "accept": [
+        "follow_up",
+        "pull_back"
+      ],
+      "why": "its PR is still open"
+    },
+    {
+      "name": "project-status",
+      "state": "project",
+      "item": "",
+      "message": "What is everyone working on?",
+      "accept": [
+        "answer"
+      ],
+      "why": "asked of the project, not of an issue"
+    }
+  ]
+}

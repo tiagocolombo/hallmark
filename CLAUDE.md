@@ -110,6 +110,8 @@ src/
   watchman.rs, assayer/, fixer.rs, shipper.rs, resume.rs, notify/,
   library/       the workers
   intake.rs      the Front Desk's plan: parallel parts (ADR 0024)
+  planner_eval/  the planners' labelled requests and their scores, for
+                 `hall eval --role pm` (ADR 0087)
   budget.rs      budget checks at four levels (ADR 0016)
   stamp.rs       the hallmark note
   skills.rs      repo skills from .hallmark/skills on the base (ADR 0037)
