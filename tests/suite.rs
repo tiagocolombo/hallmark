@@ -3,7 +3,6 @@
 //! runs one file's. `tui.rs` is a program of its own: it holds a daemon's
 //! lock for as long as it runs.
 
-#[cfg(unix)]
 mod c_support;
 mod common;
 
