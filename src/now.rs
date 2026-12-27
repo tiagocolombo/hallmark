@@ -294,6 +294,21 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
                 ),
             ];
         }
+        State::Backlog => {
+            n.status = "queued".into();
+            n.doing = match item.after.as_slice() {
+                [] => "In the backlog, not started".into(),
+                ids => format!("In the backlog, after {}", crate::commands::id_list(ids)),
+            };
+            n.actions = vec![
+                act(format!("hall start {id}"), "make its branch and worktree"),
+                act(
+                    format!("hall plan prioritize {id} now"),
+                    "put it first; next and later work too",
+                ),
+                act(format!("hall drop {id} --reason \"<why>\""), "drop it"),
+            ];
+        }
         State::Development => {
             n.status = "working".into();
             n.doing = format!("In development in {}", item.worktree);

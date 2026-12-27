@@ -238,6 +238,7 @@ fn a_worktree_a_live_item_still_uses_is_kept() {
             pr_head: None,
             own_worktree: Some(true),
             criteria: vec![],
+            backlog: None,
         },
     );
     env.hall(&env.repo, &["reindex"]);
@@ -544,6 +545,7 @@ fn a_branch_a_live_item_builds_on_stays() {
             pr_head: None,
             own_worktree: Some(true),
             criteria: vec![],
+            backlog: None,
         },
     );
     env.hall(&env.repo, &["reindex"]);

@@ -106,6 +106,10 @@ fn add_children_lines(cards: &mut [Card]) {
 /// `git diff --numstat <base>...<branch>`: the files the branch changed
 /// since it left its base. A binary file counts as one line.
 fn diff(repo: &Repo, base: &str, branch: &str) -> (Vec<Changed>, u64) {
+    // Nothing yet in the backlog; `<base>...` would compare with HEAD.
+    if branch.is_empty() {
+        return (Vec::new(), 0);
+    }
     let root = &repo.main_root;
     let from = [format!("origin/{base}"), base.to_string()]
         .into_iter()

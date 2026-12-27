@@ -29,10 +29,19 @@ impl Render for StatusList {
         if self.items.is_empty() {
             return format!("{}: no open items. Inbox: {}.\n", self.repo, self.inbox);
         }
+        let backlog = self
+            .items
+            .iter()
+            .filter(|i| i.state == State::Backlog)
+            .count();
         let mut s = format!(
-            "{} · {} open · inbox {}\n\n",
+            "{} · {} open{} · inbox {}\n\n",
             self.repo,
-            self.items.len(),
+            self.items.len() - backlog,
+            match backlog {
+                0 => String::new(),
+                n => format!(" · {n} in the backlog"),
+            },
             self.inbox
         );
         for st in State::ALL {
@@ -42,7 +51,13 @@ impl Render for StatusList {
             }
             s.push_str(&format!("{} ({})\n", st.label().to_uppercase(), rows.len()));
             for i in rows {
-                let round = if i.round > 0 {
+                let round = if st == State::Backlog {
+                    let waits = match i.waits_for.as_slice() {
+                        [] => String::new(),
+                        ids => format!(" · waits for {}", super::id_list(ids)),
+                    };
+                    format!(" · {}{waits}", i.priority.as_deref().unwrap_or("next"))
+                } else if i.round > 0 {
                     format!(" r{}", i.round)
                 } else {
                     String::new()
@@ -119,14 +134,20 @@ pub fn status(cwd: &Path, id: Option<&str>, all: bool, open: bool, bare: bool) -
         let now = crate::now::now(&repo, &item, &live, &events);
         let next: Vec<String> = now.actions.iter().map(|a| a.command.clone()).collect();
         let out = StatusItem {
-            item: ItemView::from(&item),
+            item: view(&ix, &item),
             usage,
             recent,
             now,
         };
         return Ok(Response::new(out, next));
     }
-    let items: Vec<ItemView> = ix.items(all)?.iter().map(ItemView::from).collect();
+    let all_items = ix.items(all)?;
+    // The backlog first, in the order it starts.
+    let items: Vec<ItemView> = crate::backlog::ordered(&all_items)
+        .into_iter()
+        .chain(all_items.iter().filter(|i| i.state != State::Backlog))
+        .map(|i| view(&ix, i))
+        .collect();
     let inbox = ix.inbox()?.len();
     let mut next = vec!["hall new \"<request>\"".to_string(), "hall inbox".into()];
     if bare {
@@ -143,6 +164,15 @@ pub fn status(cwd: &Path, id: Option<&str>, all: bool, open: bool, bare: bool) -
         },
         next,
     ))
+}
+
+/// The item, with what it still waits for when it is in the backlog.
+fn view(ix: &Index, item: &crate::item::Item) -> ItemView {
+    let mut v = ItemView::from(item);
+    if item.state == State::Backlog {
+        v.waits_for = crate::backlog::waits_for(ix, item);
+    }
+    v
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

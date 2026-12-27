@@ -674,6 +674,7 @@ fn its_start_line_and_reply_have_schemas() {
 fn the_kanban_board_maps_states_to_stages() {
     let js = include_str!("../src/web/assets/app.js");
     for needle in [
+        "(i) => i.state === 'backlog'",
         "i.state === 'development' || i.state === 'awaiting_you'",
         "i.state === 'fixing' || i.state === 'escalated'",
         "i.state === 'closed' && i.watched",

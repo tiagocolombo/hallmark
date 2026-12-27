@@ -95,7 +95,9 @@ impl Repo {
         let dir = paths::normalize(dir);
         items
             .iter()
-            .filter(|i| !i.state.is_terminal())
+            // A backlog item has no worktree, and an empty path holds every
+            // directory.
+            .filter(|i| !i.state.is_terminal() && !i.worktree.is_empty())
             .filter(|i| paths::is_within(&dir, &paths::normalize(Path::new(&i.worktree))))
             .max_by_key(|i| i.worktree.len())
             .cloned()

@@ -140,6 +140,7 @@ impl Repo {
                 pr_url: None,
                 pr_head: None,
                 criteria: vec![],
+                backlog: None,
             },
         );
         wt

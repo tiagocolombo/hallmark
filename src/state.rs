@@ -10,6 +10,8 @@ use crate::item::State;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    /// A backlog item gets its branch and worktree (`hall start`).
+    Start,
     /// The dev agent thinks it's done (`hall propose-ready`).
     ProposeReady,
     /// You send it to review (`hall ready`): freezes the commit.
@@ -45,7 +47,8 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 15] = [
+    pub const ALL: [Action; 16] = [
+        Action::Start,
         Action::ProposeReady,
         Action::Ready,
         Action::PullBack,
@@ -80,6 +83,8 @@ pub fn next(from: State, action: Action) -> Option<State> {
     match (from, action) {
         // Dropped at any time, with a reason.
         (_, A::Drop) => Some(S::Dropped),
+
+        (S::Backlog, A::Start) => Some(S::Development),
 
         (S::Development, A::ProposeReady) => Some(S::AwaitingYou),
         (S::Development | S::AwaitingYou, A::Ready) => Some(S::Checks),
@@ -130,6 +135,8 @@ mod tests {
     fn table() -> HashMap<(State, Action), State> {
         let mut t = HashMap::new();
         let rows: &[(State, Action, State)] = &[
+            (S::Backlog, A::Start, S::Development),
+            (S::Backlog, A::Drop, S::Dropped),
             (S::Development, A::ProposeReady, S::AwaitingYou),
             (S::Development, A::Ready, S::Checks),
             (S::Development, A::Drop, S::Dropped),
@@ -198,12 +205,12 @@ mod tests {
         for from in State::ALL.into_iter().filter(|s| !s.is_terminal()) {
             assert_eq!(next(from, A::Drop), Some(S::Dropped));
         }
-        // Every state except Development is the target of some transition;
-        // Development is where items are created.
+        // Every state is the target of some transition, except Backlog and
+        // Development, where items are created.
         let targets: Vec<State> = table().values().copied().collect();
         for s in State::ALL {
             assert!(
-                s == S::Development || targets.contains(&s),
+                matches!(s, S::Backlog | S::Development) || targets.contains(&s),
                 "{s:?} unreachable"
             );
         }

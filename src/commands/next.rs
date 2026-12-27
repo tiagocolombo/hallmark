@@ -14,6 +14,15 @@ use crate::lease::{self, Lease};
 use crate::output::{Render, Response};
 use crate::repo::{Repo, actor};
 
+/// `hall next --role` claims work; `hall next --start` starts an item.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)] // For `hall schema next`.
+pub enum NextReply {
+    Work(Box<NextOut>),
+    Start(super::start::StartReply),
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NextOut {
     pub role: String,
@@ -58,7 +67,11 @@ fn holder(a: &NextArgs) -> String {
 pub fn next(cwd: &Path, a: NextArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
-    let role = a.role.as_str();
+    // Clap asks for a role unless `--start` is there.
+    let Some(work_role) = a.role else {
+        return super::start::next(&repo);
+    };
+    let role = work_role.as_str();
     let ttl = crate::config::parse_duration(&a.ttl)
         .map(Duration::seconds)
         .ok_or_else(|| HallError::usage(format!("--ttl {}: use a duration like 30m", a.ttl)))?;
@@ -97,7 +110,7 @@ pub fn next(cwd: &Path, a: NextArgs) -> Result<Response> {
     }
     let next = match &claimed {
         None => vec!["hall status".to_string(), "hall inbox".into()],
-        Some((item, _)) => match a.role {
+        Some((item, _)) => match work_role {
             WorkRole::Fixer => vec![
                 format!("hall findings {}", item.id),
                 format!("hall fixed <finding ids> --item {}", item.id),

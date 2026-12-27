@@ -131,6 +131,21 @@ expression: v
           "required": false,
           "syntax": "--branch <branch>",
           "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Put the item in the backlog: planned, with no branch or worktree until `hall start`",
+          "name": "backlog",
+          "required": false,
+          "syntax": "--backlog",
+          "takes_value": false
+        },
+        {
+          "help": "With --backlog: the items this one waits for (H-0001,H-0002)",
+          "name": "after",
+          "required": false,
+          "syntax": "--after <after>",
+          "takes_value": true
         }
       ],
       "name": "new",
@@ -165,7 +180,55 @@ expression: v
       ],
       "name": "plan",
       "schema": "hall schema plan",
-      "usage": "hall plan [OPTIONS] [REQUESTS]..."
+      "usage": "hall plan [OPTIONS] [REQUESTS]...\n       hall plan <COMMAND>"
+    },
+    {
+      "about": "Set an open item's priority; a plan never changes yours",
+      "args": [
+        {
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        },
+        {
+          "name": "priority",
+          "required": true,
+          "syntax": "<priority>",
+          "takes_value": true,
+          "values": [
+            "now",
+            "next",
+            "later"
+          ]
+        }
+      ],
+      "name": "plan prioritize",
+      "schema": "hall schema plan",
+      "usage": "hall plan prioritize [OPTIONS] <ID> <PRIORITY>"
+    },
+    {
+      "about": "Start a backlog item: make its branch and worktree",
+      "args": [
+        {
+          "help": "The backlog item",
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Start it even when `[plan] wip` items are in progress",
+          "name": "force",
+          "required": false,
+          "syntax": "--force",
+          "takes_value": false
+        }
+      ],
+      "name": "start",
+      "schema": "hall schema start",
+      "usage": "hall start [OPTIONS] <ID>"
     },
     {
       "about": "Turn the current branch, or an open PR, into an item; reopens a shipped one",
@@ -1208,7 +1271,7 @@ expression: v
       "args": [
         {
           "name": "role",
-          "required": true,
+          "required": false,
           "syntax": "--role <role>",
           "takes_value": true,
           "values": [
@@ -1216,6 +1279,14 @@ expression: v
             "fixer",
             "shipper"
           ]
+        },
+        {
+          "default": "false",
+          "help": "Start the next backlog item: the first that waits for nothing, by priority, then age",
+          "name": "start",
+          "required": false,
+          "syntax": "--start",
+          "takes_value": false
         },
         {
           "help": "Claim this item rather than the next one",
@@ -1250,7 +1321,7 @@ expression: v
       ],
       "name": "next",
       "schema": "hall schema next",
-      "usage": "hall next [OPTIONS] --role <ROLE>"
+      "usage": "hall next [OPTIONS]"
     },
     {
       "about": "Open findings and failing checks for an item (fixer)",
@@ -2077,6 +2148,14 @@ expression: v
     },
     {
       "code": "WRONG_STATE",
+      "exit": 4
+    },
+    {
+      "code": "WAITING",
+      "exit": 4
+    },
+    {
+      "code": "WIP_FULL",
       "exit": 4
     },
     {

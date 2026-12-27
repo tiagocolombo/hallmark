@@ -771,6 +771,7 @@ fn tag(item: &Item) -> (String, Color) {
         return ("stuck".into(), STOP);
     }
     match item.state {
+        State::Backlog => ("backlog".into(), DIM),
         State::Development => (String::new(), DIM),
         State::AwaitingYou => ("needs you".into(), BRASS),
         State::Escalated => (format!("escalated ×{}", item.rejects), STOP),

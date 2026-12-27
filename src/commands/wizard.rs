@@ -271,6 +271,10 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "intake.max_item_lines",
                 "Fold a request into an open item only below this many lines",
             ),
+            (
+                "plan.wip",
+                "Items in progress before `hall start` refuses another (0: no limit)",
+            ),
         ],
     ),
     (
@@ -1357,7 +1361,7 @@ mod tests {
             "",  // push_allow
         ]);
         answers.extend([""; 8]); // merging
-        answers.extend([""; 3]); // the Front Desk
+        answers.extend([""; 4]); // the Front Desk
         answers.extend([
             "",     // review model
             "",     // fix model

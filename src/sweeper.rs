@@ -352,6 +352,7 @@ mod tests {
                 pr_head: None,
                 own_worktree: Some(own),
                 criteria: vec![],
+                backlog: None,
             },
         );
         let mut i = crate::event::fold(ItemId(1), &[e]).unwrap();

@@ -104,6 +104,14 @@ impl Usage {
     }
 }
 
+/// Who set an item's priority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrioritizedBy {
+    You,
+    Plan,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Body {
@@ -145,6 +153,26 @@ pub enum Body {
         /// request (ADR 0068): what done means.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         criteria: Vec<String>,
+        /// Made in the backlog: no branch or worktree until `started`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backlog: Option<crate::item::Backlogged>,
+    },
+    /// A backlog item was started: its branch and worktree were made.
+    Started {
+        branch: String,
+        worktree: String,
+        base: String,
+        /// The item whose open PR the branch stacks on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stacked_on: Option<ItemId>,
+        /// Where the branch starts, and why.
+        reason: String,
+    },
+    /// The item's priority changed: now, next or later. Yours is never
+    /// changed by a plan.
+    Prioritized {
+        priority: String,
+        by: PrioritizedBy,
     },
     /// The Lead folded another request into this item's scope (ADR 0068).
     /// State doesn't change; everything that reads the item's request reads
@@ -608,6 +636,8 @@ impl Body {
     pub fn name(&self) -> &'static str {
         match self {
             Body::Created { .. } => "created",
+            Body::Started { .. } => "started",
+            Body::Prioritized { .. } => "prioritized",
             Body::Prompt { .. } => "prompt",
             Body::Turn { .. } => "turn",
             Body::Commit { .. } => "commit",
@@ -667,6 +697,7 @@ impl Body {
     /// The state-machine action this event records, if any.
     pub fn action(&self) -> Option<Action> {
         Some(match self {
+            Body::Started { .. } => Action::Start,
             Body::ProposedReady { .. } => Action::ProposeReady,
             Body::Ready { .. } => Action::Ready,
             Body::PulledBack { .. } => Action::PullBack,
@@ -714,14 +745,24 @@ impl Body {
                 title,
                 adopted,
                 issue,
+                backlog,
                 ..
             } => {
-                let how = if *adopted { "adopted" } else { "created" };
+                let how = match backlog {
+                    Some(_) => "added to the backlog",
+                    None if *adopted => "adopted",
+                    None => "created",
+                };
                 match issue {
                     Some(i) => format!("{how} from #{} · \"{}\"", i.number, c(title, 60)),
                     None => format!("{how} · \"{}\"", c(title, 60)),
                 }
             }
+            Body::Started { reason, .. } => format!("started · {}", c(reason, 80)),
+            Body::Prioritized { priority, by } => match by {
+                PrioritizedBy::You => format!("priority {priority} · set by you"),
+                PrioritizedBy::Plan => format!("priority {priority} · set by a plan"),
+            },
             Body::Prompt { text } => format!("prompt · \"{}\"", c(text, 70)),
             Body::Turn { summary } => format!("turn · {}", c(summary, 70)),
             Body::Commit {
@@ -1119,6 +1160,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         pr_url,
         pr_head,
         own_worktree,
+        backlog,
         ..
     } = &first.body
     else {
@@ -1129,7 +1171,10 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
     let mut item = Item {
         id,
         title: title.clone(),
-        state: State::Development,
+        state: match backlog {
+            Some(_) => State::Backlog,
+            None => State::Development,
+        },
         branch: branch.clone(),
         worktree: worktree.clone(),
         base: base.clone(),
@@ -1171,6 +1216,13 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         swept: false,
         branch_ref: None,
         has_criteria: criteria_of(events).iter().any(|c| !c.trim().is_empty()),
+        priority: backlog.as_ref().and_then(|b| b.priority.clone()),
+        priority_by_you: false,
+        estimate_lines: backlog.as_ref().and_then(|b| b.estimate_lines),
+        after: backlog
+            .as_ref()
+            .map(|b| b.after.clone())
+            .unwrap_or_default(),
     };
     let mut ledger = Ledger::default();
     for e in it {
@@ -1202,6 +1254,25 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         }
         ledger.apply(&e.body);
         match &e.body {
+            Body::Started {
+                branch,
+                worktree,
+                base,
+                ..
+            } => {
+                item.branch = branch.clone();
+                item.worktree = worktree.clone();
+                item.base = base.clone();
+            }
+            // Your call stands, whatever a later plan says.
+            Body::Prioritized {
+                by: PrioritizedBy::Plan,
+                ..
+            } if item.priority_by_you => {}
+            Body::Prioritized { priority, by } => {
+                item.priority = Some(priority.clone());
+                item.priority_by_you = *by == PrioritizedBy::You;
+            }
             Body::ProposedReady { summary, .. } => item.summary = Some(summary.clone()),
             Body::Ready { sha, round, .. } => {
                 item.frozen_sha = Some(sha.clone());
@@ -1401,6 +1472,7 @@ mod tests {
             pr_head: None,
             own_worktree: Some(true),
             criteria: vec![],
+            backlog: None,
         })
     }
 
@@ -1935,6 +2007,29 @@ mod tests {
         assert!(fold(ItemId(1), &events).unwrap().stuck_since.is_some());
         events.push(ev(Body::Prompt { text: "hi".into() }));
         assert!(fold(ItemId(1), &events).unwrap().stuck_since.is_none());
+    }
+
+    #[test]
+    fn a_plan_never_changes_your_priority() {
+        let mut events = vec![created()];
+        if let Body::Created { backlog, .. } = &mut events[0].body {
+            *backlog = Some(crate::item::Backlogged {
+                priority: Some("next".into()),
+                ..Default::default()
+            });
+        }
+        let mut set = |priority: &str, by| {
+            events.push(ev(Body::Prioritized {
+                priority: priority.into(),
+                by,
+            }));
+            let i = fold(ItemId(1), &events).unwrap();
+            (i.priority.unwrap(), i.priority_by_you)
+        };
+        assert_eq!(set("later", PrioritizedBy::Plan), ("later".into(), false));
+        assert_eq!(set("now", PrioritizedBy::You), ("now".into(), true));
+        assert_eq!(set("later", PrioritizedBy::Plan), ("now".into(), true));
+        assert_eq!(set("next", PrioritizedBy::You), ("next".into(), true));
     }
 
     #[test]

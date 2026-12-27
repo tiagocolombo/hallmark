@@ -8,9 +8,13 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::PlanArgs;
+use super::{ItemView, next_for};
+use crate::cli::{PlanAction, PlanArgs};
 use crate::error::{ErrorCode, HallError, Result};
+use crate::event::{Body, PrioritizedBy};
 use crate::intake;
+use crate::item::ItemId;
+use crate::journal::ev;
 use crate::output::{Render, Response, clip};
 use crate::plans::{self, Plan, PlanId, PlanState};
 use crate::repo::{Repo, actor};
@@ -25,6 +29,53 @@ const MAX_REQUESTS: usize = 30;
 pub enum PlanReply {
     One(PlanOut),
     List(PlansOut),
+    Prioritized(Box<PrioritizedOut>),
+}
+
+/// What `hall plan prioritize` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrioritizedOut {
+    #[serde(flatten)]
+    pub item: ItemView,
+    /// False when you had already set this priority.
+    pub changed: bool,
+}
+
+impl Render for PrioritizedOut {
+    fn render(&self) -> String {
+        self.item.render()
+    }
+}
+
+/// `hall plan prioritize <id> <priority>`: your call, kept over any plan's.
+fn prioritize(repo: &Repo, id: &str, priority: &str) -> Result<Response> {
+    let id: ItemId = id.parse()?;
+    crate::repo::deny_fixer("plan prioritize", id)?;
+    let (item, changed) = repo.hall.transact(id, |item, _| {
+        if item.state.is_terminal() {
+            return Err(super::flow::wrong_state(
+                item,
+                "its priority no longer matters",
+            ));
+        }
+        if item.priority_by_you && item.priority.as_deref() == Some(priority) {
+            return Ok((vec![], false));
+        }
+        let e = ev(
+            &actor(),
+            Some(id),
+            Body::Prioritized {
+                priority: priority.to_string(),
+                by: PrioritizedBy::You,
+            },
+        );
+        Ok((vec![e], true))
+    })?;
+    let out = PrioritizedOut {
+        item: ItemView::from(&item),
+        changed,
+    };
+    Ok(Response::new(out, next_for(&item)))
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -53,6 +104,9 @@ pub struct PlanLine {
 pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
+    if let Some(PlanAction::Prioritize { id, priority }) = &a.action {
+        return prioritize(&repo, id, priority.as_str());
+    }
     if a.open {
         let plans: Vec<PlanLine> = plans::all(&repo.hall)
             .iter()
@@ -165,6 +219,16 @@ fn paragraphs(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+impl Render for PlanReply {
+    fn render(&self) -> String {
+        match self {
+            PlanReply::One(o) => o.render(),
+            PlanReply::List(l) => l.render(),
+            PlanReply::Prioritized(p) => p.render(),
+        }
+    }
 }
 
 impl Render for PlanOut {

@@ -29,6 +29,10 @@ pub enum ErrorCode {
     PlanNotFound,
     /// The action is not allowed in the item's current state.
     WrongState,
+    /// The backlog item waits for one that isn't finished (`hall start`).
+    Waiting,
+    /// `[plan] wip` items are already in progress (`hall start`).
+    WipFull,
     /// The item is in the review loop at a different commit.
     ItemInReview,
     /// The worktree has uncommitted changes.
@@ -60,7 +64,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 24] = [
+    pub const ALL: [ErrorCode; 26] = [
         ErrorCode::Usage,
         ErrorCode::NotARepo,
         ErrorCode::NotInitialized,
@@ -71,6 +75,8 @@ impl ErrorCode {
         ErrorCode::ProjectNotFound,
         ErrorCode::PlanNotFound,
         ErrorCode::WrongState,
+        ErrorCode::Waiting,
+        ErrorCode::WipFull,
         ErrorCode::ItemInReview,
         ErrorCode::DirtyWorktree,
         ErrorCode::AlreadyAnswered,
@@ -104,6 +110,8 @@ impl ErrorCode {
             | ErrorCode::ProjectNotFound
             | ErrorCode::PlanNotFound => 3,
             ErrorCode::WrongState
+            | ErrorCode::Waiting
+            | ErrorCode::WipFull
             | ErrorCode::ItemInReview
             | ErrorCode::DirtyWorktree
             | ErrorCode::AlreadyAnswered

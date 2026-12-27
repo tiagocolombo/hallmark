@@ -812,8 +812,9 @@ impl Ctx {
             .to_string();
         let reply = last_json(&stdout);
 
-        // `hall new` / `hall adopt` → this session now works on that item.
-        if mentions(&cmd, &["new", "adopt"])
+        // `hall new`, `adopt`, `start` or `next --start` → this session now
+        // works on that item; one left in the backlog has nothing to work in.
+        if mentions(&cmd, &["new", "adopt", "start", "next"])
             && let Some(id) = reply
                 .as_ref()
                 .and_then(|v| v.get("id"))
@@ -821,13 +822,11 @@ impl Ctx {
             && let Ok(id) = id.parse::<ItemId>()
         {
             self.items = self.repo.index()?.items(false)?;
-            let target = self
-                .items
-                .iter()
-                .find(|i| i.id == id)
-                .map(|i| self.bind_target(i))
-                .unwrap_or(id);
-            self.bind(target)?;
+            let found = self.items.iter().find(|i| i.id == id);
+            if found.is_none_or(|i| i.state != State::Backlog) {
+                let target = found.map(|i| self.bind_target(i)).unwrap_or(id);
+                self.bind(target)?;
+            }
         }
         // `hall ask` → remember which session to resume with the answer.
         if mentions(&cmd, &["ask"])

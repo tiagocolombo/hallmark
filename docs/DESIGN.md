@@ -78,7 +78,7 @@ The docs and the terminal app describe Hallmark as a building.
 
 | Room | What happens there | State(s) |
 | --- | --- | --- |
-| Front Desk | Intake: `hall new`, `hall new --issue`, `hall adopt` | (creation) |
+| Front Desk | Intake: `hall new`, `hall new --issue`, `hall adopt`; the backlog: `hall start` | `backlog` |
 | Workshop | Development; each bench is a worktree | Development |
 | Your Office | The inbox, escalations only: questions, "ready?", escalations, holds, CI that never ran | Awaiting you, Escalated |
 | Post Room | Every handoff passes here; a copy goes to Records | (all transitions) |
@@ -104,6 +104,7 @@ States are written in snake_case in JSON.
 
 | State | Who acts | Room |
 | --- | --- | --- |
+| `backlog` | nobody yet: no branch or worktree | Front Desk |
 | `development` | you and the dev agent | Workshop |
 | `awaiting_you` | you | Your Office |
 | `checks` | the assayer's gates (a script) | Assay Office |
@@ -118,6 +119,7 @@ Transitions:
 
 | From | Action | To |
 | --- | --- | --- |
+| backlog | `start` (`started`: the branch and worktree are made, stacked on the open PR it waits for or from the latest base) | development |
 | development | `propose-ready` (agent thinks it's done), nothing left to confirm (`auto_ready`) | checks (`proposed_ready`, then `ready`) |
 | development | `propose-ready --ask`, or something left to confirm | awaiting_you |
 | development, awaiting_you | `ready` (freeze SHA, queue) | checks |
@@ -314,7 +316,7 @@ Each hook runs `hall hook <event>`, never a shell script, so Windows works.
 | `SessionStart` | Injects context: the item, its state and `next`, the inbox count, or how to start an item. While the item is in development or waiting for you, it adds what you said since the last agent run (ADR 0044). |
 | `UserPromptSubmit` | Records the prompt. If the item is in the review loop, it adds a note that offers `pull-back`. While it is in development or waiting for you, it adds what you said since the last agent run, once (ADR 0044). |
 | `PreToolUse` | Runs the edit gate and the push gate. |
-| `PostToolUse` | Records commits. It binds the session to the item when `hall new`, `hall adopt` or `hall ask` run, by reading their JSON output. |
+| `PostToolUse` | Records commits. It binds the session to the item when `hall new`, `hall adopt`, `hall start`, `hall next --start` or `hall ask` run (not to an item left in the backlog), by reading their JSON output. |
 | `Stop` | Records the turn summary (`last_assistant_message`). It reads new transcript usage from the stored offset, deduplicated by `requestId`. |
 | `Notification` | Files "session waiting" as a notice, under the session's item. |
 
@@ -351,7 +353,7 @@ Agents are the primary users of `hall`, so the command line is an API.
 | 1 | internal error | `INTERNAL`, `COMMAND_FAILED`, `GH_UNAVAILABLE`, `RUN_FAILED` |
 | 2 | bad arguments | `USAGE`, `INVALID_VERDICT` |
 | 3 | not found | `NOT_A_REPO`, `NOT_INITIALIZED`, `ITEM_NOT_FOUND`, `NO_ITEM`, `QUESTION_NOT_FOUND`, `THREAD_NOT_FOUND`, `PROJECT_NOT_FOUND`, `PLAN_NOT_FOUND` |
-| 4 | wrong state | `WRONG_STATE`, `ITEM_IN_REVIEW`, `DIRTY_WORKTREE`, `ALREADY_ANSWERED`, `CHILDREN_OPEN`, `MERGE_CONFLICT`, `BUDGET_EXCEEDED` |
+| 4 | wrong state | `WRONG_STATE`, `WAITING`, `WIP_FULL`, `ITEM_IN_REVIEW`, `DIRTY_WORKTREE`, `ALREADY_ANSWERED`, `CHILDREN_OPEN`, `MERGE_CONFLICT`, `BUDGET_EXCEEDED` |
 | 5 | gate denied | `GATE_DENIED` |
 | 6 | checks failed | `CHECKS_FAILED` |
 | 7 | claimed by another agent | `CLAIMED` |
@@ -399,6 +401,7 @@ $ echo $?
 | `hall merge [<child>]` | your session | Merges a parallel part into its parent's branch and closes it. |
 | `hall daemon start\|stop\|status\|run [--at-login]` | you | The review loop for every registered repo (ADR 0014, 0017). |
 | `hall next --role assayer\|fixer\|shipper` | agents | Claims work with a lease (exit 7 `CLAIMED`). |
+| `hall new … --backlog [--after <ids>]`, `hall start <id> [--force]`, `hall next --start`, `hall plan prioritize <id> <priority>` | you, your session | The backlog: adds an item with no branch, starts one within `[plan] wip`, orders it. |
 | `hall findings [<id>]` | fixer | Open findings and failing checks. |
 | `hall fixed <ids> [--dispute <id> --reason]` | fixer | Records what the commit fixes, resubmits. |
 | `hall verdict --file <json>` | assayer, you | Records a schema-checked verdict. Refused to agents (`GATE_DENIED`); yours is a human override, named as one in the report, the note and the PR comment. |
@@ -461,6 +464,9 @@ needs_person  = "hold"          # or "note": the reviewer's request is noted, no
 split          = "auto"         # the Front Desk plans requests; or "off"
 max_parts      = 4
 max_item_lines = 400            # the most a merge may grow an item to (ADR 0068)
+
+[plan]
+wip = 3                         # items in progress before `hall start` refuses another; 0 for no limit
 
 [budget]                        # runs are capped by default too (per-run max_usd)
 daily           = "4M"          # default caps; "none" turns one off
@@ -816,6 +822,16 @@ the repo lock; the state doesn't change, and `event::request_of` and
 item whose request names its target, and `planned { decision, target }`
 records it. A duplicate creates nothing. Anything refused, or any failure,
 makes one new item with the reason.
+
+The backlog (`src/backlog.rs`, `src/commands/start.rs`) holds items whose
+`created` event has `backlog { priority, estimate_lines, after }`. `hall start`
+decides where the branch begins when it is made, from the journal and the PRs
+as GitHub has them then, never from the plan: an open PR still at its
+hallmarked commit is stacked on (with several, only one whose branch holds the
+others), and anything over (merged, dropped, closed, pointed elsewhere) counts
+as done. The network calls come before the repo lock; the state and the limit
+are checked again under it. `prioritized { by }` keeps your priority over a
+plan's in the fold. The daemon never starts a backlog item.
 
 `hall plan` plans a list (`intake::plan_list`): the same two roles, one run
 each over the whole list, on `schemas/stories.json` and

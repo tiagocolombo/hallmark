@@ -85,6 +85,16 @@ expression: "env.hall(&env.root, &[\"schema\", \"error\"]).json"
             "type": "string"
           },
           {
+            "const": "WAITING",
+            "description": "The backlog item waits for one that isn't finished (`hall start`).",
+            "type": "string"
+          },
+          {
+            "const": "WIP_FULL",
+            "description": "`[plan] wip` items are already in progress (`hall start`).",
+            "type": "string"
+          },
+          {
             "const": "ITEM_IN_REVIEW",
             "description": "The item is in the review loop at a different commit.",
             "type": "string"

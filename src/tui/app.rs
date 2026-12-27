@@ -36,7 +36,8 @@ pub const COLUMNS: [&str; 5] = [
 /// merges or closes, the item is just closed.
 pub fn column(item: &Item) -> usize {
     match item.state {
-        State::Development => 0,
+        // Not started: before development, in its column.
+        State::Backlog | State::Development => 0,
         State::AwaitingYou | State::Escalated => 1,
         State::Checks | State::Review | State::Fixing | State::Hallmarked => 2,
         State::Closed if crate::delivery::is_watched(item) => 3,
@@ -164,7 +165,10 @@ impl Act {
                 matches!(item.state, State::Development | State::AwaitingYou)
                     && item.parent.is_none()
             }
-            Act::PullBack => item.state != State::Development && !item.state.is_terminal(),
+            Act::PullBack => {
+                !matches!(item.state, State::Backlog | State::Development)
+                    && !item.state.is_terminal()
+            }
             Act::Go => item.state == State::Escalated || item.hold.is_some(),
             Act::Drop => !item.state.is_terminal(),
         }
@@ -198,6 +202,7 @@ impl Act {
     fn refused(self, item: &Item) -> String {
         let state = match item.state {
             State::Development => "in development".to_string(),
+            State::Backlog => "in the backlog".to_string(),
             s => s.label().to_lowercase(),
         };
         let id = item.id;
@@ -1321,6 +1326,10 @@ impl App {
             self.err("No item selected.");
             return;
         };
+        if item.state == State::Backlog {
+            self.err(&format!("{} hasn't started: nothing to compare.", item.id));
+            return;
+        }
         let Some(repo) = self.repo() else { return };
         let rev = item
             .frozen_sha
@@ -1367,6 +1376,13 @@ impl App {
             self.err("No item selected.");
             return Effect::None;
         };
+        if item.state == State::Backlog {
+            self.err(&format!(
+                "{} has no worktree yet: hall start {}",
+                item.id, item.id
+            ));
+            return Effect::None;
+        }
         let wt = Path::new(&item.worktree);
         if !wt.is_dir() {
             self.err(&format!(

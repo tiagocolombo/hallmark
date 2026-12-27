@@ -7,7 +7,7 @@
 //! orchestrates: one subagent per child, `hall merge <child>` as each one
 //! finishes, then the parent goes to review once, as a whole.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use schemars::JsonSchema;
@@ -20,7 +20,7 @@ use crate::error::{ErrorCode, HallError, Result};
 use crate::event::Body;
 use crate::git;
 use crate::intake::{Decision, Part, Plan};
-use crate::item::{Issue, Item, ItemId, State};
+use crate::item::{Backlogged, Issue, Item, ItemId, State};
 use crate::journal::ev;
 use crate::output::{Mode, Render, Response, clip};
 use crate::paths;
@@ -37,7 +37,8 @@ pub struct NewOut {
     /// through its open PR.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reopened: bool,
-    /// The command that opens Claude Code in the worktree.
+    /// The command that opens Claude Code in the worktree; for a backlog
+    /// item, the one that starts it.
     pub open: String,
     /// The Front Desk's plan, when the request was offered to it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,7 +108,9 @@ pub struct ChildView {
 impl Render for NewOut {
     fn render(&self) -> String {
         let decision = self.plan.as_ref().map(|p| p.decision);
-        let verb = if self.created {
+        let verb = if self.created && self.item.state == State::Backlog {
+            "Added to the backlog:"
+        } else if self.created {
             "Started"
         } else if self.reopened {
             "Reopened"
@@ -154,6 +157,36 @@ impl Render for NewOut {
     }
 }
 
+/// `cd <worktree> && claude`, or how to start a backlog item.
+fn open_command(item: &Item) -> String {
+    match item.worktree.as_str() {
+        "" => format!("hall start {}", item.id),
+        w => format!("cd {} && claude", shell_quote(w)),
+    }
+}
+
+/// `cd <worktree>` first, for an item that has one.
+fn cd(item: &Item) -> Vec<String> {
+    match item.worktree.as_str() {
+        "" => Vec::new(),
+        w => vec![format!("cd {}", shell_quote(w))],
+    }
+}
+
+/// `--after`: items that exist, each once.
+fn after(repo: &Repo, ids: &[String]) -> Result<Vec<ItemId>> {
+    let mut out: Vec<ItemId> = Vec::new();
+    for id in ids {
+        let item = repo.hall.load_item(id.trim().parse()?)?;
+        // A part's work arrives with its parent.
+        let id = item.parent.unwrap_or(item.id);
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
 /// Everything needed to create one item.
 struct Spec<'a> {
     title: String,
@@ -173,6 +206,8 @@ struct Spec<'a> {
     pr: Option<(String, String)>,
     /// The acceptance criteria, from the Product Manager.
     criteria: Vec<String>,
+    /// Set for an item that goes to the backlog.
+    backlog: Option<Backlogged>,
 }
 
 pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
@@ -194,6 +229,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
         )
         .next(["hall new --follow-up <pr-url>"]));
     }
+    let mut after = after(&repo, &a.after)?;
     // An issue a live item already tracks returns that item, as `hall adopt`
     // does for a branch; `--again` starts another on purpose.
     if let Some(n) = a.issue
@@ -252,20 +288,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
     // were themselves reviewed. Anything else starts from the configured base.
     let shipped = pr.as_ref().and_then(|p| shipped_by(&repo, &p.url));
     let stack: Option<String> = match (&pr, &shipped) {
-        (Some(p), Some(it))
-            if p.state == "OPEN"
-                && !p.cross_repo
-                && !p.head_oid.is_empty()
-                && it.hallmark_sha.as_deref() == Some(p.head_oid.as_str())
-                && git::branch_exists(&repo.main_root, &it.branch)
-                && git::run(
-                    &repo.main_root,
-                    &["rev-parse", &format!("{}^{{commit}}", it.branch)],
-                )
-                .is_ok_and(|tip| tip.trim() == p.head_oid) =>
-        {
-            Some(it.branch.clone())
-        }
+        (Some(p), Some(it)) => crate::backlog::stack_on(&repo, it, p),
         _ => None,
     };
     let request = match &pr {
@@ -346,16 +369,39 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
             decision: Decision::FollowUp,
             target: Some(t),
             ..
-        }) => request.map(|r| follows(&repo, *t, &r)),
+        }) => {
+            // In the backlog it waits for what it builds on, and stacks on
+            // it or starts after it (`hall start`).
+            if a.backlog && !after.contains(t) {
+                after.push(*t);
+            }
+            request.map(|r| follows(&repo, *t, &r, a.backlog))
+        }
         _ => request,
     };
+    let backlog = a.backlog.then(|| Backlogged {
+        priority: plan
+            .as_ref()
+            .and_then(|p| p.story.as_ref())
+            .map(|s| s.priority.clone()),
+        estimate_lines: plan.as_ref().and_then(|p| p.estimate_lines),
+        after,
+    });
+    if let Some(p) = plan.as_mut()
+        && a.backlog
+        && p.parallel
+    {
+        p.parallel = false;
+        p.parts = Vec::new();
+        p.reason = format!("{}; kept as one item in the backlog", p.reason);
+    }
     let criteria = plan.as_ref().map(|p| p.criteria()).unwrap_or_default();
 
     // Everything else starts from the latest base, fetched now (before the
     // lock: a slow network must not block it): never from a main checkout
     // that is behind, or on another branch.
     let fresh = match (&parent, &stack) {
-        (None, None) => fresh_start(&repo, &repo.config.base),
+        (None, None) if !a.backlog => fresh_start(&repo, &repo.config.base),
         _ => None,
     };
 
@@ -394,6 +440,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
                 adopted: false,
                 pr: None,
                 criteria: criteria.clone(),
+                backlog: backlog.clone(),
             },
         )?;
         save_runs(&repo, item.id, &raw);
@@ -417,6 +464,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
                     adopted: false,
                     pr: None,
                     criteria: Vec::new(),
+                    backlog: None,
                 };
                 match create(&repo, spec) {
                     Ok(c) => children.push((c, part.clone())),
@@ -448,8 +496,8 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
         Ok((item, children))
     })?;
 
-    let open = format!("cd {} && claude", shell_quote(&item.worktree));
-    let mut next = vec![format!("cd {}", shell_quote(&item.worktree))];
+    let open = open_command(&item);
+    let mut next = cd(&item);
     if children.is_empty() {
         next.extend(next_for(&item));
     } else {
@@ -595,6 +643,7 @@ pub fn adopt(cwd: &Path, a: AdoptArgs) -> Result<Response> {
                 pr_head: pr.as_ref().map(|p| p.head_oid.clone()),
                 own_worktree: Some(false),
                 criteria: Vec::new(),
+                backlog: None,
             },
         );
         repo.hall.append_item(id, &created)?;
@@ -712,6 +761,7 @@ fn adopt_pr(repo: &Repo, pr_ref: &str, a: &AdoptArgs) -> Result<Response> {
                 adopted: true,
                 pr: Some((pr.url.clone(), pr.head_oid.clone())),
                 criteria: Vec::new(),
+                backlog: None,
             },
         )
     })?;
@@ -805,7 +855,7 @@ fn to_item(item: &Item, plan: &Plan, next: Vec<String>) -> Response {
         item: ItemView::from(item),
         created: false,
         reopened: false,
-        open: format!("cd {} && claude", shell_quote(&item.worktree)),
+        open: open_command(item),
         plan: Some(PlanView::from(plan)),
         children: Vec::new(),
         parent: item.parent,
@@ -884,8 +934,13 @@ fn covered(
 }
 
 /// A follow-up's request: what it builds on, then the request.
-fn follows(repo: &Repo, target: ItemId, request: &str) -> String {
+fn follows(repo: &Repo, target: ItemId, request: &str, backlog: bool) -> String {
     match repo.hall.load_item(target) {
+        Ok(t) if backlog => format!(
+            "Follows {target} (\"{}\"): this builds on its change.\n\n{}",
+            t.title,
+            request.trim()
+        ),
         Ok(t) => format!(
             "Follows {target} (\"{}\", {}): this builds on its change, which is not on \
              this branch yet.\n\n{}",
@@ -941,7 +996,7 @@ fn adopted(item: &Item, created: bool, reopened: bool) -> Result<Response> {
         item: ItemView::from(item),
         created,
         reopened,
-        open: format!("cd {} && claude", shell_quote(&item.worktree)),
+        open: open_command(item),
         plan: None,
         children: Vec::new(),
         parent: item.parent,
@@ -1146,7 +1201,7 @@ fn split_blocked(repo: &Repo, title: &str, branch: Option<&str>, parts: &[Part])
 /// The commit a new item starts from: `origin/<base>` fetched now, else the
 /// local `<base>`. A commit, not a ref, so the new branch tracks nothing.
 /// None when neither exists: the worktree command starts from HEAD.
-fn fresh_start(repo: &Repo, base: &str) -> Option<String> {
+pub(super) fn fresh_start(repo: &Repo, base: &str) -> Option<String> {
     let dir = &repo.main_root;
     if git::ok(dir, &["remote", "get-url", "origin"]) {
         // Bounded and never prompting: a stalled network falls back to the
@@ -1163,10 +1218,56 @@ fn fresh_start(repo: &Repo, base: &str) -> Option<String> {
 /// Call under the repo lock.
 fn create(repo: &Repo, spec: Spec) -> Result<Item> {
     let id = repo.hall.next_item_id()?;
-    let branch = spec.branch.clone().unwrap_or_else(|| {
+    let base = spec
+        .base
+        .clone()
+        .unwrap_or_else(|| repo.config.base.clone());
+    // A backlog item gets its branch and worktree from `hall start`.
+    let (branch, worktree) = match spec.backlog {
+        Some(_) => (String::new(), String::new()),
+        None => {
+            let (b, w) = checkout(repo, id, &spec.title, spec.branch, &base, spec.start)?;
+            (b, paths::display(&w))
+        }
+    };
+    let created = ev(
+        &actor(),
+        Some(id),
+        Body::Created {
+            title: spec.title,
+            branch,
+            worktree,
+            base,
+            issue: spec.issue,
+            request: spec.request,
+            adopted: spec.adopted,
+            parent: spec.parent,
+            follow_up: spec.follow_up,
+            pr_url: spec.pr.as_ref().map(|p| p.0.clone()),
+            pr_head: spec.pr.map(|p| p.1),
+            own_worktree: Some(true),
+            criteria: spec.criteria,
+            backlog: spec.backlog,
+        },
+    );
+    repo.hall.append_item(id, &created)?;
+    repo.hall.refresh_item_json(id)
+}
+
+/// Makes an item's branch, from `start`, and its worktree. Call under the
+/// repo lock.
+pub(super) fn checkout(
+    repo: &Repo,
+    id: ItemId,
+    title: &str,
+    branch: Option<String>,
+    base: &str,
+    start: Option<&str>,
+) -> Result<(String, PathBuf)> {
+    let branch = branch.unwrap_or_else(|| {
         fill(
             &repo.config.branch,
-            &[("id", &id.to_string()), ("slug", &slug(&spec.title))],
+            &[("id", &id.to_string()), ("slug", &slug(title))],
         )
     });
     if git::branch_exists(&repo.main_root, &branch) {
@@ -1183,10 +1284,10 @@ fn create(repo: &Repo, spec: Spec) -> Result<Item> {
         ("repo", repo.name.as_str()),
         ("id", &id.to_string()),
         ("branch", branch.as_str()),
-        ("slug", &slug(&spec.title)),
-        ("base", spec.base.as_deref().unwrap_or(&repo.config.base)),
+        ("slug", &slug(title)),
+        ("base", base),
     ];
-    let cmd = worktree_command(&repo.config.worktree, &vars, spec.start);
+    let cmd = worktree_command(&repo.config.worktree, &vars, start);
     run_shell(&cmd, &repo.main_root)?;
     let worktree = git::worktrees(&repo.main_root)?
         .into_iter()
@@ -1203,7 +1304,7 @@ fn create(repo: &Repo, spec: Spec) -> Result<Item> {
     // to its parent's tip when that is a fast-forward.
     // The new branch has no commits of its own yet, so it is reset to the
     // start point; if that fails, say so rather than build on the wrong code.
-    if let Some(start) = spec.start
+    if let Some(start) = start
         && let (Ok(head), Ok(tip)) = (
             git::head(&worktree),
             git::run(&worktree, &["rev-parse", &format!("{start}^{{commit}}")]),
@@ -1220,27 +1321,7 @@ fn create(repo: &Repo, spec: Spec) -> Result<Item> {
         )
         .next(["git worktree list", "hall doctor"]));
     }
-    let created = ev(
-        &actor(),
-        Some(id),
-        Body::Created {
-            title: spec.title,
-            branch,
-            worktree: paths::display(&worktree),
-            base: spec.base.unwrap_or_else(|| repo.config.base.clone()),
-            issue: spec.issue,
-            request: spec.request,
-            adopted: spec.adopted,
-            parent: spec.parent,
-            follow_up: spec.follow_up,
-            pr_url: spec.pr.as_ref().map(|p| p.0.clone()),
-            pr_head: spec.pr.map(|p| p.1),
-            own_worktree: Some(true),
-            criteria: spec.criteria,
-        },
-    );
-    repo.hall.append_item(id, &created)?;
-    repo.hall.refresh_item_json(id)
+    Ok((branch, worktree))
 }
 
 /// The worktree command for a new item. `{start}` is where it starts: a
@@ -1527,6 +1608,7 @@ mod tests {
                 pr_head: None,
                 own_worktree: Some(true),
                 criteria: vec![],
+                backlog: None,
             },
         );
         let item = crate::event::fold(ItemId(42), &[e]).unwrap();

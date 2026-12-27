@@ -461,6 +461,19 @@ impl Index {
         Ok(out)
     }
 
+    /// One item, whatever its state.
+    pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json FROM items WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
     pub fn counts(&self) -> Result<Vec<(String, u64)>> {
         let mut stmt = self
             .conn

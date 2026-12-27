@@ -165,6 +165,9 @@ pub struct Plan {
     /// The Product Manager's story, when that run succeeded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub story: Option<Story>,
+    /// The Lead's estimate of the changed lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate_lines: Option<u64>,
 }
 
 impl Plan {
@@ -177,6 +180,7 @@ impl Plan {
             reason: reason.into(),
             parts: Vec::new(),
             story: None,
+            estimate_lines: None,
         }
     }
 
@@ -433,6 +437,7 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
     {
         prompt.push_str(&format!("\n{x}"));
     }
+    let mut estimate = None;
     let mut plan = match run(
         repo,
         on,
@@ -452,6 +457,7 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
                     no_merge: opts.no_merge,
                     exists: on.exists,
                 };
+                estimate = (r.estimate_lines > 0).then_some(r.estimate_lines);
                 decide(r, max, &checks)
             }
             Err(e) => {
@@ -475,6 +481,7 @@ pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Out
         }
     };
     plan.story = story;
+    plan.estimate_lines = estimate;
     out.plan = plan;
     out
 }
@@ -828,6 +835,7 @@ pub fn decide(raw: RawPlan, max_parts: usize, c: &Checks) -> Plan {
         },
         parts: Vec::new(),
         story: None,
+        estimate_lines: None,
     }
 }
 
@@ -891,6 +899,9 @@ pub fn mixes_security(globs: &[String], paths: &[String]) -> bool {
 
 /// Whether `card` may take the request as added scope.
 fn mergeable(card: &Card, raw: &RawPlan, c: &Checks) -> Result<(), String> {
+    if card.state == State::Backlog {
+        return Err("it is in the backlog, not started".into());
+    }
     if !matches!(card.state, State::Development | State::AwaitingYou) {
         return Err(format!(
             "it is in {}, past development; a follow-up fits instead",
@@ -1071,6 +1082,7 @@ pub fn validate(raw: RawPlan, max: usize) -> Plan {
         },
         parts,
         story: None,
+        estimate_lines: None,
     }
 }
 
@@ -1300,6 +1312,16 @@ mod tests {
             "usable target",
         );
         // A parallel part, or a records item.
+        let waiting = [card("H-0042", State::Backlog, 0, &[])];
+        assert!(
+            decide(
+                lead("merge", "H-0042", 10, &["a"]),
+                4,
+                &checks(&waiting, &[], false)
+            )
+            .reason
+            .contains("it is in the backlog, not started")
+        );
         let mut part = card("H-0042", State::Development, 10, &["a"]);
         part.parent = Some("H-0041".parse().unwrap());
         new_item(
