@@ -313,8 +313,8 @@ pub struct WatchArgs {
 #[derive(Debug, Args)]
 pub struct TraceArgs {
     pub id: Option<String>,
-    /// The latest run of this role: reviewer, fixer, intake, librarian,
-    /// resume…
+    /// The latest run of this role: reviewer, fixer, builder, intake,
+    /// librarian, resume…
     #[arg(long, conflicts_with = "run")]
     pub role: Option<String>,
     /// The n-th run, 1 = oldest; `hall trace --list` numbers them.
@@ -612,7 +612,7 @@ pub enum DaemonAction {
         #[arg(long)]
         once: bool,
         /// Only these workers (comma-separated): watchman, resume, planner,
-        /// assayer, fixer, shipper, delivery, delivery-watch, merger, ci,
+        /// assayer, fixer, builder, shipper, delivery, delivery-watch, merger, ci,
         /// sweeper, reverts, librarian, notify.
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,

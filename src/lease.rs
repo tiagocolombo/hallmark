@@ -17,7 +17,7 @@ use crate::repo::Repo;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Lease {
     pub item: ItemId,
-    /// assayer, fixer, shipper, delivery.
+    /// assayer, fixer, builder, shipper, delivery.
     pub role: String,
     /// Who holds it: `daemon:<pid>`, or an agent's name.
     pub holder: String,

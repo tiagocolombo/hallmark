@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::config::Role;
 use crate::error::Result;
 use crate::event::{Body, Event, short};
-use crate::item::{HoldKind, Item, State};
+use crate::item::{HoldKind, Item, ItemId, State};
 use crate::lease;
 use crate::repo::Repo;
 use crate::runner::{self, Failure, Metered};
@@ -78,11 +78,9 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         );
     }
     let events = repo.hall.read_item(id)?;
-    let ran_before = events
-        .iter()
-        .rev()
-        .take_while(|e| e.body.action().is_none())
-        .any(|e| matches!(&e.body, Body::RunFailed { role, .. } if role == ACTOR));
+    // Proof a run started here, however it ended: a rate limit or a daemon
+    // that died records no failure.
+    let ran_before = ran_since(repo, id, item.state_since);
     // Changes no Builder run left are someone's work, never ours to commit:
     // new files too, which `git::dirty_files` leaves out.
     let dirty: Vec<String> = crate::git::run(&wt, &["status", "--porcelain"])?
@@ -127,7 +125,8 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     // The item moving is what counts, even when the run then failed.
     let now = repo.hall.load_item(id)?;
     let proposed = now.state != State::Development;
-    if proposed || matches!(run, Metered::Done(_)) {
+    // A run that didn't propose is retried with the person's words.
+    if proposed {
         let words = crate::words::pending(&events, ACTOR);
         crate::words::delivered(repo, id, ACTOR, words.as_ref(), &events)?;
     }
@@ -161,6 +160,21 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         }
         Metered::Blocked(stop) => Ok(stop.progress()),
     }
+}
+
+/// Whether a Builder run started on `id` since `since`: its stream file
+/// is made before the run starts.
+fn ran_since(repo: &Repo, id: ItemId, since: Timestamp) -> bool {
+    let Ok(runs) = std::fs::read_dir(repo.hall.item_runs(id)) else {
+        return false;
+    };
+    let suffix = format!("-{ACTOR}.jsonl");
+    // Some file systems stamp a file a moment behind the clock.
+    let since = since - SignedDuration::from_secs(1);
+    runs.flatten()
+        .filter(|f| f.file_name().to_string_lossy().ends_with(&suffix))
+        .filter_map(|f| Timestamp::try_from(f.metadata().ok()?.modified().ok()?).ok())
+        .any(|t| t >= since)
 }
 
 fn hold(repo: &Repo, item: &Item, reason: String) -> Result<Progress> {
@@ -225,6 +239,14 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String]) -> Strin
             dirty.join(", ")
         ));
     }
+    // The repo's own development skill (ADR 0037), from the base, as a
+    // person's session gets it.
+    if let Ok(base) = crate::assayer::base::Base::resolve(repo, &item.base)
+        && let Some(skill) = crate::skills::read(&repo.main_root, &base.sha, "hallmark")
+    {
+        let origin = format!("{} at {}", base.name, short(&base.sha));
+        s.push_str(&format!("\n{}\n", crate::skills::section(&skill, &origin)));
+    }
     if let Some(x) = crate::extensions::session(&repo.config.extensions) {
         s.push_str(&format!("\n{x}\n"));
     }
@@ -265,4 +287,66 @@ pub fn session_note(item: &Item) -> String {
         crate::paths::display(Path::new(&item.worktree)),
         item.id
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::item::{CiFixRequest, FeedbackRequest, RebaseRequest};
+
+    fn plain() -> Item {
+        let created = serde_json::json!({
+            "v": 1, "t": "2026-01-01T00:00:00Z", "actor": "you", "item": "H-0001",
+            "event": "created", "title": "T", "branch": "b", "worktree": "/w", "base": "main",
+        });
+        let e: Event = serde_json::from_value(created).unwrap();
+        crate::event::fold(ItemId(1), &[e]).unwrap()
+    }
+
+    #[test]
+    fn only_a_plain_unattended_item_is_buildable() {
+        let now = Timestamp::now();
+        let item = plain();
+        assert!(buildable(&item, std::slice::from_ref(&item), now));
+
+        type Change = fn(&mut Item);
+        let cases: [(&str, Change); 8] = [
+            ("adopted", |i| i.adopted = true),
+            ("attended", |i| i.attended = true),
+            ("a part", |i| i.parent = Some(ItemId(2))),
+            ("in review", |i| i.state = State::Review),
+            ("just started", |i| i.state_since = Timestamp::now()),
+            ("a rebase", |i| {
+                i.rebase = Some(RebaseRequest {
+                    onto: "main".into(),
+                    reason: "moved".into(),
+                    files: Vec::new(),
+                    since: i.state_since,
+                })
+            }),
+            ("PR comments", |i| {
+                i.feedback = Some(FeedbackRequest {
+                    comments: Vec::new(),
+                    since: i.state_since,
+                })
+            }),
+            ("red CI", |i| {
+                i.ci_fix = Some(CiFixRequest {
+                    pr_url: "u".into(),
+                    failing: Vec::new(),
+                    since: i.state_since,
+                })
+            }),
+        ];
+        for (what, change) in cases {
+            let mut i = plain();
+            change(&mut i);
+            assert!(!buildable(&i, &[], now), "{what}");
+        }
+
+        let mut part = plain();
+        part.id = ItemId(2);
+        part.parent = Some(item.id);
+        assert!(!buildable(&item, &[item.clone(), part], now), "open part");
+    }
 }

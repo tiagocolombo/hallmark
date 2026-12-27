@@ -497,13 +497,26 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
                 } else {
                     None
                 };
+                // The Builder never takes back an item a session or you hold.
+                let mine = repo.config.builder
+                    && item.state == State::Development
+                    && item.attended
+                    && item.rebase.is_none()
+                    && item.feedback.is_none()
+                    && item.ci_fix.is_none();
+                let next = if mine {
+                    "A session or you took it over, so the Builder won't build it: \
+                     go on in your session."
+                } else {
+                    "The loop picks it up again."
+                };
                 let note = match granted {
                     Some(n) => format!(
-                        "Released with {} more tokens for {}; the budget is unchanged. \
-                         The loop picks it up again.",
+                        "Released with {} more tokens for {}; the budget is unchanged. {next}",
                         fmt_tokens(n),
                         item.id
                     ),
+                    None if mine => format!("Released. {next}"),
                     None => "Released: the loop picks it up again.".to_string(),
                 };
                 Ok((

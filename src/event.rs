@@ -1256,6 +1256,16 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
     for e in it {
         item.events += 1;
         item.updated_at = e.t;
+        // Taking an item back without saying what to change, or reopening
+        // it, takes it over: the Builder leaves it (ADR 0084).
+        if e.actor == "you"
+            && matches!(
+                e.body,
+                Body::PulledBack { reason: None } | Body::Reopened { .. }
+            )
+        {
+            item.attended = true;
+        }
         if let Some(action) = e.body.action() {
             // A transition the machine rejects is recorded but ignored, so a
             // bad line can never corrupt the state.

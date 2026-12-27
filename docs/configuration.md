@@ -377,17 +377,25 @@ goes and ends with `hall propose-ready`, and the review loop takes it from
 there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
 
 - **Off by default.** It spends model usage with nobody watching.
-- **What it leaves alone:** an item any Claude Code session has worked on, an
-  adopted branch, the parallel parts of a split item, and an item started in
-  the last minute (your session may be about to join it). A worktree with
-  changes it didn't make is held for you.
+- **What it leaves alone:** an item any Claude Code session has worked on, one
+  you pulled back without a reason or reopened, an adopted branch, the
+  parallel parts of a split item, and an item started in the last minute (your
+  session may be about to join it). A worktree with changes it didn't make is
+  held for you. A pull-back with a reason goes to the Builder, with your words.
+- **Its own skill:** the run gets the base branch's
+  `.hallmark/skills/hallmark/SKILL.md`, as your session does.
+- **Budget:** a build counts toward the item's `per_item`. One over about $2
+  can spend the default `800k` before the first review, which holds the item:
+  set `per_item = "2M"` when you turn the Builder on.
 - **One item at a time** in each repo.
 - **The same limits as the fixer:** its sandbox, `dev_commands`, the budgets
   and the pauses. A run may cost $5 and take 60 minutes; `[budget.build]`
   changes both.
 - **When it fails:** a run that fails, or ends without proposing the item, is
   tried once more from its commits. The second failure holds the item.
-  `hall retry` lets it try again.
+  `hall retry` lets it try again, unless a session has joined the item since
+  (opening the failed run counts): then the item is yours, and the reply says
+  so.
 
 ## Review notes
 

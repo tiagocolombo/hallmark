@@ -650,7 +650,8 @@ non-`claude` fixer engine are not confined.
   without it failed, and the second failure in a row holds the item;
 - can never approve, and runs under the fixer's sandbox rules.
 
-An item records that a session joined it (`attended`), so an idle tick reads
+An item records that a session joined it, or that you took it back (a
+pull-back without a reason, a reopen), as `attended`, so an idle tick reads
 only the index.
 
 We built our own reviewer rather than use the built-in `/code-review`. The
