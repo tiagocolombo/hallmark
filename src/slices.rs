@@ -365,6 +365,7 @@ mod tests {
             text: "?".into(),
             options: vec![],
             default: None,
+            answer: None,
         });
         assert!(too_large(&[step(1, 900, &[])], &[s], 400).is_empty());
     }

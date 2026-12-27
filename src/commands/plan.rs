@@ -500,6 +500,7 @@ mod tests {
                 n: 1,
                 decision: Decision::New,
                 target: None,
+                slice: None,
                 stories: vec![1],
                 after: vec![],
                 paths: vec![],
