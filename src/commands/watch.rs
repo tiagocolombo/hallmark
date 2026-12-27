@@ -48,7 +48,7 @@ pub struct Change<'a> {
     pub t: chrono::DateTime<Utc>,
     pub id: ItemId,
     pub state: State,
-    /// working, queued, running, waiting_for_you, held, stuck, done.
+    /// backlog, working, queued, running, waiting_for_you, held, stuck, done.
     pub status: &'a str,
     /// One line: what is happening.
     pub doing: &'a str,

@@ -1326,7 +1326,8 @@ impl App {
             self.err("No item selected.");
             return;
         };
-        if item.state == State::Backlog {
+        // Also one dropped from the backlog: `<base>...` compares with HEAD.
+        if item.branch.is_empty() {
             self.err(&format!("{} hasn't started: nothing to compare.", item.id));
             return;
         }
