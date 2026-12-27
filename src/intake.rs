@@ -395,8 +395,9 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
         return Outcome::new(Plan::single(false, NO_CLAUDE)).stop(NO_CLAUDE);
     }
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
+    let base = crate::assayer::checkout_base(repo);
     let on = Against {
-        root: &repo.main_root,
+        root: &base.path,
         project: &repo.name,
         board: crate::board::open(repo),
         max_lines: repo.config.intake.max_item_lines as u64,
@@ -404,7 +405,11 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
         exists: &known,
         book_to: None,
     };
-    plan_against(repo, request, opts, &on)
+    let mut out = plan_against(repo, request, opts, &on);
+    if let Some(why) = &base.missed {
+        out.plan.reason.push_str(&format!(" ({why})"));
+    }
+    out
 }
 
 const NO_CLAUDE: &str = "the Front Desk did not run: claude was not found";
@@ -626,8 +631,9 @@ pub fn plan_list(
     ask_person: bool,
 ) -> std::result::Result<ListOutcome, ListStop> {
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
+    let base = crate::assayer::checkout_base(repo);
     let on = Against {
-        root: &repo.main_root,
+        root: &base.path,
         project: &repo.name,
         board: crate::board::open(repo),
         max_lines: repo.config.intake.max_item_lines as u64,
@@ -635,7 +641,9 @@ pub fn plan_list(
         exists: &known,
         book_to: None,
     };
-    list_against(repo, requests, ask_person, &on)
+    let mut made = list_against(repo, requests, ask_person, &on)?;
+    made.changed.extend(base.missed.clone());
+    Ok(made)
 }
 
 /// [`plan_list`] against `on`.

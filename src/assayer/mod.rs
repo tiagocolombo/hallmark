@@ -97,7 +97,8 @@ pub fn assay_dir(repo: &Repo) -> Result<PathBuf> {
 }
 
 /// True when `file_name` is a name the assayer gives its checkouts:
-/// `<repo>-assay`, `<repo>-assay-<k>` or `<repo>-review-<id>`.
+/// `<repo>-assay`, `<repo>-assay-<k>`, `<repo>-assay-base` or
+/// `<repo>-review-<id>`.
 pub fn is_checkout_name(repo_name: &str, file_name: &str) -> bool {
     let Some(rest) = file_name.strip_prefix(repo_name) else {
         return false;
@@ -106,7 +107,7 @@ pub fn is_checkout_name(repo_name: &str, file_name: &str) -> bool {
         Some("") => true,
         Some(slot) => slot
             .strip_prefix('-')
-            .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())),
+            .is_some_and(|k| k == "base" || !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())),
         None => rest
             .strip_prefix("-review-")
             .is_some_and(|id| !id.is_empty()),
@@ -207,6 +208,79 @@ pub fn checkout_checks(repo: &Repo, sha: &str) -> Result<Checkout> {
         format!("every check slot ({slots}) is busy"),
     )
     .next(["hall daemon status"]))
+}
+
+/// The code the planners read: the base's latest commit, whatever branch the
+/// main checkout is on. Not moved for as long as this lives.
+pub struct BaseCheckout {
+    pub path: PathBuf,
+    /// Why this is the main checkout as it stands instead.
+    pub missed: Option<String>,
+    _lock: Option<std::fs::File>,
+}
+
+/// The base's latest commit, checked out in `<repo>-assay-base`. One is kept
+/// per repository and moved only when the base did. A main checkout that is
+/// at that commit with nothing uncommitted serves as it is.
+pub fn checkout_base(repo: &Repo) -> BaseCheckout {
+    base_checkout(repo).unwrap_or_else(|e| BaseCheckout {
+        path: repo.main_root.clone(),
+        missed: Some(format!(
+            "planned from the main checkout as it is, not from {}: {}",
+            repo.config.base, e.message
+        )),
+        _lock: None,
+    })
+}
+
+fn base_checkout(repo: &Repo) -> Result<BaseCheckout> {
+    let base = &repo.config.base;
+    let sha = crate::commands::new::fresh_start(repo, base).ok_or_else(|| {
+        HallError::new(
+            ErrorCode::CommandFailed,
+            format!("there is no branch {base}"),
+        )
+    })?;
+    let at = |dir: &Path| git::head(dir).is_ok_and(|h| h == sha);
+    let main = &repo.main_root;
+    if at(main) && git::run(main, &["status", "--porcelain"])?.is_empty() {
+        return Ok(BaseCheckout {
+            path: main.clone(),
+            missed: None,
+            _lock: None,
+        });
+    }
+    let path = worktree_path(repo)?.with_file_name(format!("{}-assay-base", repo.name));
+    let there = || path.join(".git").exists();
+    let dir = repo.hall.root.join("slots");
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("base.lock"))?;
+    lock.lock_shared()?;
+    if !(there() && at(&path)) {
+        lock.unlock()?;
+        // While another run reads it, it stays at the commit that run
+        // started from, and this one reads the same.
+        if lock.try_lock().is_ok() {
+            checkout_at(repo, &path, &sha)?;
+            lock.unlock()?;
+        }
+        lock.lock_shared()?;
+        if !there() {
+            return Err(HallError::new(
+                ErrorCode::CommandFailed,
+                format!("{} could not be made", paths::display(&path)),
+            ));
+        }
+    }
+    Ok(BaseCheckout {
+        path: paths::normalize(&path),
+        missed: None,
+        _lock: Some(lock),
+    })
 }
 
 /// Checks out `sha` for an item's review: its own worktree,

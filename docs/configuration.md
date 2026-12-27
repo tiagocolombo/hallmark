@@ -425,9 +425,11 @@ Hallmark's checkouts go in two places:
   puts them.
 - **The Assay Office's checkouts** go in `assay_dir`: one kept checkout for
   each check slot (`<repo>-assay`, `<repo>-assay-2`, … up to
-  `[parallel] checks`), and one checkout for each review while it runs
-  (`<repo>-review-<id>`). The default, `".."`, puts them next to the main
-  checkout ([ADR 0090](decisions/0090-assay-dir.md)).
+  `[parallel] checks`), one checkout for each review while it runs
+  (`<repo>-review-<id>`), and one kept at the base's latest commit for the
+  planners to read (`<repo>-assay-base`), made the first time they need it.
+  The default, `".."`, puts them next to the main checkout
+  ([ADR 0090](decisions/0090-assay-dir.md)).
 
 To keep all of them out of the folder that holds your projects, set the two
 keys together:

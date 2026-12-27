@@ -480,6 +480,7 @@ mod tests {
             "app-assay",
             "app-assay-2",
             "app-assay-12",
+            "app-assay-base",
             "app-review-H-0001",
         ] {
             assert!(is_checkout_name("app", yes), "{yes}");
@@ -488,6 +489,7 @@ mod tests {
             "app",
             "app-assay-",
             "app-assay-x",
+            "app-assay-base-2",
             "app-review-",
             "app-H-0001",
             "other-assay",

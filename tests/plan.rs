@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{Env, Reply};
+use std::path::{Path, PathBuf};
+
+use common::{Env, Reply, commit_file, git};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
@@ -350,4 +352,106 @@ fn a_plan_needs_requests_and_only_one_source() {
     assert_eq!(r.code, 2, "{}", r.stdout);
     assert_eq!(r.json["error"]["next"], json!(["hall plan P-0001"]));
     assert!(env.fake_calls().is_empty());
+}
+
+/// Plans three requests and returns where both planners ran.
+fn planned_in(env: &Env) -> (PathBuf, Reply) {
+    let seen = env.fake_calls().len();
+    let r = made(env);
+    let calls = env.fake_calls();
+    let dirs: Vec<&str> = calls[seen..]
+        .iter()
+        .map(|c| c["cwd"].as_str().unwrap())
+        .collect();
+    assert_eq!(dirs.len(), 2);
+    assert_eq!(dirs[0], dirs[1]);
+    (PathBuf::from(dirs[0]), r)
+}
+
+fn head(dir: &Path) -> String {
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn planners_read_the_base_whatever_the_main_checkout_holds() {
+    let env = Env::initialized();
+    git(&env.repo, &["branch", "old"]);
+    commit_file(&env.repo, "landed.rs", "// on the base\n");
+    let base = head(&env.repo);
+    git(&env.repo, &["checkout", "-q", "old"]);
+    std::fs::write(env.repo.join("README.md"), "mine\n").unwrap();
+    std::fs::write(env.repo.join("draft.rs"), "mine\n").unwrap();
+    let status = git(&env.repo, &["status", "--porcelain", "--branch"]);
+
+    let (dir, r) = planned_in(&env);
+    assert_eq!(dir, env.root.join("app-assay-base"));
+    assert_eq!(head(&dir), base);
+    assert!(dir.join("landed.rs").exists() && !dir.join("draft.rs").exists());
+    let calls = env.fake_calls();
+    let map = calls[1]["prompt"].as_str().unwrap();
+    assert!(map.contains("landed.rs"), "{map}");
+    assert!(!map.contains("draft.rs"), "{map}");
+    assert!(r.json["plan"]["changed"].is_null(), "{}", r.stdout);
+
+    // Your checkout is as you left it.
+    assert_eq!(
+        git(&env.repo, &["status", "--porcelain", "--branch"]),
+        status
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.repo.join("README.md")).unwrap(),
+        "mine\n"
+    );
+
+    // An unchanged base moves nothing: the reflog has one line per checkout.
+    let moves = || git(&dir, &["reflog", "--format=%H"]).lines().count();
+    let before = moves();
+    assert_eq!(planned_in(&env).0, dir);
+    assert_eq!(moves(), before);
+
+    // A base that moved moves it.
+    let work = env.root.join("work");
+    let w = work.to_str().unwrap();
+    git(&env.repo, &["worktree", "add", "-q", w, "main"]);
+    let moved = commit_file(&work, "later.rs", "// later\n");
+    assert_eq!(planned_in(&env).0, dir);
+    assert_eq!(head(&dir), moved);
+    assert_eq!(moves(), before + 1);
+}
+
+#[test]
+fn a_main_checkout_that_is_the_base_needs_no_copy() {
+    let env = Env::initialized();
+    assert_eq!(planned_in(&env).0, env.repo);
+    assert!(!env.root.join("app-assay-base").exists());
+}
+
+#[test]
+fn planning_says_when_it_could_not_read_the_base() {
+    let env = Env::initialized();
+    std::fs::write(env.repo.join("README.md"), "mine\n").unwrap();
+    let theirs = env.root.join("app-assay-base");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("notes.txt"), "not hall's\n").unwrap();
+    const SAID: &str = "planned from the main checkout as it is, not from main";
+
+    let (dir, r) = planned_in(&env);
+    assert_eq!(dir, env.repo);
+    let changed = r.json["plan"]["changed"][0].as_str().unwrap();
+    assert!(changed.contains(SAID), "{changed}");
+    assert!(theirs.join("notes.txt").exists());
+
+    let steps = json!([
+        {"role": "pm", "structured": story("Retry webhooks", &["A delivery is retried"])},
+        {"role": "intake", "structured": {
+            "decision": "new", "target": "", "parallel": false, "parts": [],
+            "paths": [], "estimate_lines": 10, "reason": "It is new."
+        }},
+    ]);
+    let r = env.hall_fake(&env.repo, &env.script(steps), &["new", "Retry webhooks"]);
+    let reason = r.json["plan"]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("It is new. (") && reason.contains(SAID),
+        "{reason}"
+    );
 }
