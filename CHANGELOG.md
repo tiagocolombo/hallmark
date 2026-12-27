@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.46](https://github.com/tiagocolombo/hallmark/compare/v0.3.45...v0.3.46) - 2026-12-27
+
+### Added
+
+- Add the backlog, with hall start and a WIP limit ([#240](https://github.com/tiagocolombo/hallmark/pull/240))
+
 ## [0.3.45](https://github.com/tiagocolombo/hallmark/compare/v0.3.44...v0.3.45) - 2026-12-27
 
 ### Added
