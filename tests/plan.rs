@@ -25,7 +25,7 @@ fn lead(decisions: Value) -> Value {
 fn step(stories: &[u32], decision: &str, target: &str, after: &[&str]) -> Value {
     json!({
         "stories": stories, "decision": decision, "target": target, "after": after,
-        "paths": ["src/retry.rs"], "estimate_lines": 40, "reason": "it fits"
+        "paths": ["src/retry.rs"], "estimate_lines": 40, "approach": "Reuse the queue", "reason": "it fits"
     })
 }
 

@@ -36,12 +36,16 @@
             "type": "integer",
             "description": "Lines added plus removed for the whole decision, tests included."
           },
+          "approach": {
+            "type": "string",
+            "description": "For whoever builds it, 1 to 3 sentences: the simplest way in, what existing code to reuse, and the CPU, memory or token cost to avoid, when there is one."
+          },
           "reason": {
             "type": "string",
             "description": "One or two sentences: why this decision, and why these stories together."
           }
         },
-        "required": ["stories", "decision", "target", "after", "paths", "estimate_lines", "reason"],
+        "required": ["stories", "decision", "target", "after", "paths", "estimate_lines", "approach", "reason"],
         "additionalProperties": false
       }
     }

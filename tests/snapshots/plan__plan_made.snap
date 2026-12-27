@@ -14,6 +14,7 @@ expression: r.json
     "decisions": [
       {
         "after": [],
+        "approach": "Reuse the queue",
         "decision": "new",
         "estimate_lines": 40,
         "n": 1,
@@ -30,6 +31,7 @@ expression: r.json
         "after": [
           "D1"
         ],
+        "approach": "Reuse the queue",
         "decision": "new",
         "estimate_lines": 40,
         "n": 2,

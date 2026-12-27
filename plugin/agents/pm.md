@@ -45,6 +45,16 @@ after you, and you never change files.
 If the request is too unclear to write any criterion, return an empty
 `criteria` list and say what is unclear in `reason`.
 
+## Cost is part of done
+
+Nobody has to ask for this. When the behaviour runs often, for long, over a
+lot of data, or calls a model, one of the criteria bounds what it costs, as
+something a test or a reviewer can check: "an idle tick reads no journal",
+"the list loads one page, not every order", "nothing open makes no model
+run". Take the bound from the request or the code, and never make up a
+number. A request with no such cost (a text, a label, a one-off command) gets
+no such criterion.
+
 ## When the prompt has a list of requests
 
 Return `stories`: one story per request, in the same order, never fewer and

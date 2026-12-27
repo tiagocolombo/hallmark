@@ -6,6 +6,7 @@ P-0001 · 3 stories in 2 decisions · proposed, nothing is created yet
 
 D1 new · about 40 lines
    It fits.
+   approach: Reuse the queue.
    1. Retry [next]
       - Retry works
    3. Cap [next]

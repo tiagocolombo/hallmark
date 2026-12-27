@@ -176,6 +176,10 @@ pub struct Step {
     /// decision, which leaves no estimate for this story alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_lines: Option<u64>,
+    /// The Lead's advice to whoever builds it: the simplest way in, what to
+    /// reuse, the cost to avoid.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approach: String,
     /// The Lead's reason, or why Hallmark made it one new item.
     pub reason: String,
 }
@@ -349,6 +353,8 @@ pub struct RawStep {
     #[serde(default)]
     pub estimate_lines: u64,
     #[serde(default)]
+    pub approach: String,
+    #[serde(default)]
     pub reason: String,
 }
 
@@ -492,6 +498,7 @@ pub fn check(raw: Vec<RawStep>, count: u32, c: &Checks) -> (Vec<Step>, Vec<Strin
                 after: after[i].clone(),
                 paths: r.paths.clone(),
                 estimate_lines: Some(r.estimate_lines),
+                approach: r.approach.trim().to_string(),
                 reason: r.reason.trim().to_string(),
             });
             continue;
@@ -570,6 +577,8 @@ fn alone(n: u32, s: u32, after: Vec<After>, why: &str) -> Step {
         after,
         paths: Vec::new(),
         estimate_lines: None,
+        // The advice was for the decision as a whole.
+        approach: String::new(),
         reason: format!("{why}; planned as one new item"),
     }
 }
@@ -630,6 +639,7 @@ mod tests {
             after: after.iter().map(|s| s.to_string()).collect(),
             paths: vec!["src/a.rs".into()],
             estimate_lines: est,
+            approach: "Reuse the queue.".into(),
             reason: "because".into(),
         }
     }
@@ -693,6 +703,7 @@ mod tests {
         );
         assert!(changed.is_empty(), "{changed:?}");
         assert_eq!(steps[0].estimate_lines, Some(120));
+        assert_eq!(steps[0].approach, "Reuse the queue.");
     }
 
     #[test]
@@ -720,6 +731,7 @@ mod tests {
         assert!(changed[2].contains("no story"), "{changed:?}");
         assert!(changed[4].contains("story 4 is one new item: the Lead left it out"));
         assert_eq!(steps[0].estimate_lines, None);
+        assert_eq!(steps[0].approach, "");
     }
 
     #[test]

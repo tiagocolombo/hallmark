@@ -190,6 +190,9 @@ impl Render for PlanOut {
                 let _ = write!(s, " · after {}", after.join(", "));
             }
             let _ = writeln!(s, "\n   {}", d.reason);
+            if !d.approach.is_empty() {
+                let _ = writeln!(s, "   approach: {}", d.approach);
+            }
             for st in p.stories.iter().filter(|x| d.stories.contains(&x.n)) {
                 let _ = writeln!(s, "   {}. {} [{}]", st.n, st.story.title, st.story.priority);
                 for c in &st.story.criteria {
@@ -255,6 +258,11 @@ mod tests {
             after,
             paths: vec![],
             estimate_lines,
+            approach: if n == 1 {
+                "Reuse the queue.".into()
+            } else {
+                String::new()
+            },
             reason: "It fits.".into(),
         };
         let mut out = PlanOut {
