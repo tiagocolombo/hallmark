@@ -56,6 +56,10 @@ fn a_dry_run_lists_the_cases_and_runs_nothing() {
         &["eval", "--role", "pm", "--dry-run", "--limit", "3"],
     );
     assert_eq!(r.json["cases"].as_array().unwrap().len(), 3);
+    assert_eq!(r.json["next"], json!(["hall eval --role pm"]));
+
+    let r = env.hall(&env.repo, &["eval", "--role", "pm", "--list", "--dry-run"]);
+    assert_eq!(r.json["next"], json!(["hall eval --role pm --list"]));
 }
 
 #[test]
@@ -284,6 +288,7 @@ fn the_text_report_is_pinned() {
             duplicate: tally(1, 2),
             priority: tally(0, 1),
             details: tally(3, 4),
+            method: None,
             unclear: tally(2, 2),
             decision: tally(1, 3),
             not_answered: vec!["type".into(), "method".into()],
@@ -342,4 +347,229 @@ fn unknown_cases_and_the_other_evals_flags_are_refused() {
         assert_eq!(r.code, 2, "{args:?}: {}", r.stdout);
         assert_eq!(r.json["error"]["code"], "USAGE");
     }
+}
+
+#[test]
+fn a_list_eval_scores_the_method_the_planners_used() {
+    let env = Env::initialized();
+    let asked = |question: &str| {
+        json!({"role": "eval", "structured": {"stories": [{
+            "title": "Search orders", "criteria": [], "priority": "next", "duplicate_of": "",
+            "reason": "normal", "question": question, "options": ["By id", "By name"],
+            "default": "By id"
+        }]}})
+    };
+    let clear = json!({"role": "eval", "structured": {"stories": [{
+        "title": "Sessions last 7 days", "criteria": ["A session lasts 7 days"],
+        "priority": "next", "duplicate_of": "", "reason": "normal", "question": "",
+        "options": [], "default": ""
+    }]}});
+    let plan = json!({"role": "eval", "structured": {"decisions": [{
+        "stories": [1], "decision": "new", "target": "", "after": [], "paths": ["src/a.ts"],
+        "estimate_lines": 20, "approach": "", "reason": "small"
+    }]}});
+    let script = env.script(json!([
+        // Right to ask: no Lead, and no criteria to miss.
+        asked("What do people search by?"),
+        // Asked about a request that is clear.
+        asked("How long?"),
+        clear,
+        plan,
+        // `map` isn't built, so its method isn't scored.
+        asked("Which roles?"),
+    ]));
+    let args = [
+        "eval",
+        "--role",
+        "pm",
+        "--list",
+        "--jobs",
+        "1",
+        "feature-search",
+        "feature-page-size",
+        "feature-short-complete",
+        "feature-roles",
+    ];
+    let r = env.hall_fake(&env.repo, &script, &args);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let c = &r.json["cases"];
+    assert_eq!(c[0]["answer"]["method"], "questions", "{}", r.stdout);
+    assert_eq!(c[0]["score"]["method"], true);
+    assert!(c[0]["score"].get("details").is_none(), "{}", c[0]);
+    assert_eq!(c[1]["score"]["method"], false);
+    assert_eq!(c[2]["score"]["method"], true);
+    assert_eq!(c[2]["score"]["decision"], true);
+    assert!(c[3]["score"].get("method").is_none(), "{}", c[3]);
+    assert_eq!(r.json["totals"]["method"], json!({"right": 2, "of": 3}));
+    assert_eq!(r.json["totals"]["not_answered"], json!(["type"]));
+    assert_eq!(env.fake_calls().len(), 5);
+    // Nothing was planned or asked for real.
+    let inbox = env.hall(&env.repo, &["inbox"]);
+    assert_eq!(inbox.json["entries"], json!([]));
+
+    let r = env.hall(&env.repo, &["eval", "--list"]);
+    assert_eq!(r.code, 2, "{}", r.stdout);
+}
+
+/// The Product Manager's answer for one request of a list.
+fn stories(criteria: &[&str]) -> Value {
+    json!({"role": "eval", "structured": {"stories": [{
+        "title": "A story", "criteria": criteria, "priority": "next", "duplicate_of": "",
+        "reason": "normal", "question": "", "options": [], "default": ""
+    }]}})
+}
+
+/// The Lead's decision on it, of `lines` changed lines.
+fn decisions(lines: u32) -> Value {
+    json!({"role": "eval", "structured": {"decisions": [{
+        "stories": [1], "decision": "new", "target": "", "after": [], "paths": ["src/a.ts"],
+        "estimate_lines": lines, "approach": "", "reason": "one story"
+    }]}})
+}
+
+/// `hall eval --role pm --list` on the named cases, one at a time.
+fn list_eval(env: &Env, steps: Value, names: &[&str]) -> common::Reply {
+    let mut args = vec!["--list"];
+    args.extend_from_slice(names);
+    let r = eval(env, steps, &args);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    r
+}
+
+const LARGE: [&str; 2] = ["feature-large-slices", "feature-short-complete"];
+
+#[test]
+fn a_list_eval_scores_a_story_cut_into_slices() {
+    let env = Env::initialized();
+    let slice = |title: &str, covers: u32| {
+        json!({"title": title, "criteria": [format!("{title} works")], "covers": [covers],
+            "paths": ["src/a.ts"], "estimate_lines": 300, "approach": ""})
+    };
+    let sliced = json!({"role": "eval", "structured": {"decisions": [{
+        "decision": 1, "slices": [slice("Orders", 1), slice("Invoices", 2)]
+    }]}});
+    let steps = json!([stories(&["Orders", "Invoices"]), decisions(800), sliced]);
+    let r = list_eval(&env, steps, &LARGE[..1]);
+    let c = &r.json["cases"][0];
+    assert_eq!(c["answer"]["method"], "slices", "{}", r.stdout);
+    assert_eq!(c["score"]["method"], true);
+    assert_eq!(env.fake_calls().len(), 3);
+}
+
+#[test]
+fn a_failed_slicing_run_is_reported_and_not_scored() {
+    let env = Env::initialized();
+    let steps = json!([
+        stories(&["Orders"]),
+        decisions(800),
+        { "role": "eval", "fail": "timeout" },
+        stories(&["Sessions last 7 days"]),
+        decisions(20),
+    ]);
+    let r = list_eval(&env, steps, &LARGE);
+    assert!(r.json["cases"][0].get("score").is_none(), "{}", r.stdout);
+    let why = skipped(&r, 0);
+    assert!(why.contains("the Lead's run failed"), "{why}");
+    assert!(r.json["cases"][0]["cost_usd"].as_f64().unwrap() > 0.0);
+    assert_eq!(r.json["cases"][1]["score"]["method"], true);
+    assert_eq!(r.json["totals"]["ran"], 1);
+}
+
+#[test]
+fn a_rate_limited_slicing_run_stops_the_cases_that_have_not_started() {
+    let env = Env::initialized();
+    let steps = json!([
+        stories(&["Orders"]),
+        decisions(800),
+        { "role": "eval", "fail": "rate_limit" },
+    ]);
+    let r = list_eval(&env, steps, &LARGE);
+    assert!(r.json["cases"][0].get("score").is_none(), "{}", r.stdout);
+    let why = skipped(&r, 0);
+    assert!(why.contains("the Lead's run failed"), "{why}");
+    assert!(!why.contains("hall plan"), "{why}");
+    assert_eq!(skipped(&r, 1), NOT_RUN);
+    assert_eq!(env.fake_calls().len(), 3);
+}
+
+#[test]
+fn a_failed_list_run_keeps_its_cost_and_the_rest_go_on() {
+    let env = Env::initialized();
+    let steps = json!([
+        dear(stories(&["x"])),
+        { "role": "eval", "fail": "timeout" },
+        stories(&["Sessions last 7 days"]),
+        decisions(20),
+    ]);
+    let r = list_eval(&env, steps, &THREE[..2]);
+    assert!(r.json["cases"][0].get("score").is_none(), "{}", r.stdout);
+    let why = skipped(&r, 0);
+    assert!(why.contains("the Lead's run failed"), "{why}");
+    assert!(r.json["cases"][0]["cost_usd"].as_f64().unwrap() >= 0.2);
+    assert!(r.json["totals"]["cost_usd"].as_f64().unwrap() >= 0.2);
+    assert_eq!(r.json["cases"][1]["score"]["method"], true);
+    assert_eq!(r.json["totals"]["ran"], 1);
+}
+
+#[test]
+fn a_limit_stops_a_list_eval() {
+    let env = Env::initialized();
+    let steps = json!([{ "role": "eval", "fail": "rate_limit" }]);
+    let r = list_eval(&env, steps, &THREE);
+    let why = skipped(&r, 0);
+    assert!(why.contains("the Product Manager's run failed"), "{why}");
+    // An eval made no plan to make again.
+    assert!(!why.contains("hall plan"), "{why}");
+    assert_eq!(skipped(&r, 1), NOT_RUN);
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
+fn a_cap_reached_in_a_list_eval_stops_the_remaining_cases() {
+    let env = Env::initialized();
+    cap_review(&env, "$0.10");
+    let r = list_eval(&env, json!([dear(stories(&["x"]))]), &THREE);
+    let why = skipped(&r, 0);
+    assert!(why.contains("Assay Office reached its daily cap"), "{why}");
+    assert!(!why.contains("hall plan"), "{why}");
+    assert_eq!(skipped(&r, 1), NOT_RUN);
+    assert_eq!(skipped(&r, 2), NOT_RUN);
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[test]
+fn the_text_report_of_a_list_eval_shows_the_method() {
+    let wrong = Score {
+        method: Some(false),
+        ..Default::default()
+    };
+    let out = PlannerOut {
+        role: "pm".into(),
+        dry_run: false,
+        cases: vec![case_out("one", Some(wrong), None)],
+        totals: PlannerTotals {
+            cases: 1,
+            ran: 1,
+            method: Some(Tally { right: 0, of: 1 }),
+            not_answered: vec!["type".into()],
+            ..Default::default()
+        },
+    };
+    let expected = [
+        "1 case",
+        "",
+        "one  · feature · direct",
+        "  wrong: method",
+        "",
+        "duplicate     0 of 0",
+        "priority      0 of 0",
+        "details kept  0 of 0",
+        "unclear       0 of 0",
+        "decision      0 of 0",
+        "method        0 of 1",
+        "not answered  type",
+        "ran 1 of 1 · $0.00",
+        "",
+    ];
+    assert_eq!(out.render(), expected.join("\n"));
 }

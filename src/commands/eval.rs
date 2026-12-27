@@ -185,6 +185,9 @@ pub fn eval(cwd: &Path, a: EvalArgs) -> Result<Response> {
     if a.jobs.is_some() {
         return Err(HallError::usage("--jobs goes with --role pm"));
     }
+    if a.list {
+        return Err(HallError::usage("--list goes with --role pm"));
+    }
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
     let since = match a.since.as_deref() {

@@ -669,8 +669,11 @@ pub fn record(hall: &Hall, actor: &str, made: intake::ListOutcome) -> Result<Pla
         mut stories,
         decisions,
         changed,
+        // `changed` already says why a decision stayed whole.
+        unsliced: _,
         raw: runs,
         cost_usd,
+        model: _,
     } = made;
     hall.with_repo_lock(|| {
         let id = PlanId(ids(hall).last().map_or(0, |p| p.0) + 1);
@@ -1463,8 +1466,10 @@ mod tests {
                 stories: vec![planned(1, Some(""))],
                 decisions: vec![alone(1, 1, vec![], "x")],
                 changed: vec![],
+                unsliced: None,
                 raw: vec![],
                 cost_usd: 0.0,
+                model: None,
             },
         )
         .unwrap();
@@ -1472,8 +1477,10 @@ mod tests {
             stories: vec![planned(1, None)],
             decisions: vec![alone(1, 1, vec![], "x")],
             changed: vec![],
+            unsliced: None,
             raw: vec![],
             cost_usd: 0.0,
+            model: None,
         };
         assert!(record_again(&hall, "you", plan.id, &[1], made()).unwrap());
         let len = || std::fs::metadata(journal(&hall, plan.id)).unwrap().len();

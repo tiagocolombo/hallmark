@@ -7,6 +7,8 @@
 //! today's prompts and the repository's models, exactly as `hall new` would,
 //! but against that project, so a score means the same in any repository.
 //! Code compares the answer with the labels; no model judges another.
+//! With `--list` they are planned as `hall plan` would, where the planners
+//! may ask or slice, and the method they used (ADR 0092) is scored too.
 //! Nothing is created, and the runs are booked to the repository as `eval`.
 //!
 //! `desk.json` holds the labelled messages for the desk (ADR 0076), which
@@ -132,8 +134,8 @@ pub struct PlannerOut {
 pub struct CaseOut {
     pub name: String,
     pub request: String,
-    /// The labelled type and method. Today's planners return neither, so
-    /// they are never scored: see `not_answered` in the totals.
+    /// The labelled type and method. The type is never scored, and the
+    /// method only with `--list`: see `not_answered` in the totals.
     #[serde(rename = "type")]
     pub kind: String,
     pub method: String,
@@ -166,7 +168,17 @@ pub struct Answer {
     /// The Lead's reason, or why Hallmark's checks turned its decision into
     /// a new item.
     pub reason: String,
+    /// How it was planned, with `--list`: `direct`, `questions` or `slices`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// What the Product Manager asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
+
+/// The planning methods there are. A case that calls for another isn't
+/// scored on its method.
+const BUILT: [&str; 3] = ["direct", "questions", "slices"];
 
 /// An answer against its labels. A check the case doesn't label is absent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
@@ -189,6 +201,9 @@ pub struct Score {
     /// The Lead's decision, after Hallmark's checks, and its target.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<bool>,
+    /// The planning method.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<bool>,
 }
 
 /// `right` of `of`.
@@ -216,6 +231,9 @@ pub struct PlannerTotals {
     pub details: Tally,
     pub unclear: Tally,
     pub decision: Tally,
+    /// Only with `--list`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<Tally>,
     /// Labelled, but the planners don't return it yet.
     pub not_answered: Vec<String>,
     pub cost_usd: f64,
@@ -223,6 +241,25 @@ pub struct PlannerTotals {
 
 /// Compares an answer with the case's labels.
 pub fn score(case: &Case, a: &Answer) -> Score {
+    let method = a
+        .method
+        .as_ref()
+        .filter(|_| BUILT.contains(&case.method.as_str()))
+        .map(|m| *m == case.method);
+    let duplicate = case
+        .duplicate_of
+        .as_ref()
+        .map(|d| a.duplicate_of == d.parse().ok());
+    let priority = (!case.priority.is_empty()).then(|| case.priority.contains(&a.priority));
+    // What waits for an answer has no criteria and no plan to score yet.
+    if a.question.is_some() {
+        return Score {
+            duplicate,
+            priority,
+            method,
+            ..Default::default()
+        };
+    }
     let text = plain(&format!("{}\n{}", a.title, a.criteria.join("\n")));
     let lost: Vec<String> = case
         .details
@@ -232,11 +269,9 @@ pub fn score(case: &Case, a: &Answer) -> Score {
         .collect();
     let of = case.details.len() as u32;
     Score {
-        duplicate: case
-            .duplicate_of
-            .as_ref()
-            .map(|d| a.duplicate_of == d.parse().ok()),
-        priority: (!case.priority.is_empty()).then(|| case.priority.contains(&a.priority)),
+        duplicate,
+        priority,
+        method,
         details: (of > 0).then(|| Tally {
             right: of - lost.len() as u32,
             of,
@@ -322,11 +357,15 @@ pub fn eval(cwd: &Path, a: EvalArgs) -> Result<Response> {
     let mut outs: Vec<CaseOut> = cases.iter().map(blank).collect();
     if !a.dry_run {
         let project = Project::create(&set.project)?;
-        run(&repo, &project.0, &cases, &mut outs, a.jobs.unwrap_or(JOBS));
+        let jobs = a.jobs.unwrap_or(JOBS);
+        run(&repo, &project.0, &cases, &mut outs, jobs, a.list);
     }
-    let totals = totals(&outs);
+    let totals = totals(&outs, a.list);
     let next = if a.dry_run {
-        vec!["hall eval --role pm".to_string()]
+        vec![format!(
+            "hall eval --role pm{}",
+            if a.list { " --list" } else { "" }
+        )]
     } else {
         vec![
             "hall eval --role pm --dry-run".to_string(),
@@ -360,7 +399,7 @@ fn blank(c: &Case) -> CaseOut {
 
 /// Plans the cases, `jobs` at a time. Once the budget or Claude's limit
 /// stops one, the rest aren't started.
-fn run(repo: &Repo, project: &Path, cases: &[Case], outs: &mut [CaseOut], jobs: usize) {
+fn run(repo: &Repo, project: &Path, cases: &[Case], outs: &mut [CaseOut], jobs: usize, list: bool) {
     let next = AtomicUsize::new(0);
     let stopped = AtomicBool::new(false);
     let done = Mutex::new(outs);
@@ -374,11 +413,9 @@ fn run(repo: &Repo, project: &Path, cases: &[Case], outs: &mut [CaseOut], jobs: 
                     if stopped.load(Ordering::Relaxed) {
                         out.skipped = Some("not run: an earlier case was stopped".into());
                     } else {
-                        let o = plan(repo, project, case);
-                        if o.stopped {
+                        if plan(repo, project, case, list, &mut out) {
                             stopped.store(true, Ordering::Relaxed);
                         }
-                        fill(&mut out, case, o);
                     }
                     if let Ok(mut d) = done.lock() {
                         d[i] = out;
@@ -389,9 +426,10 @@ fn run(repo: &Repo, project: &Path, cases: &[Case], outs: &mut [CaseOut], jobs: 
     });
 }
 
-/// Plans one case as `hall new` would, against the made-up project. The
-/// limits are the defaults, not the repository's: the labels rely on them.
-fn plan(repo: &Repo, project: &Path, case: &Case) -> Outcome {
+/// Plans one case as `hall new` would, or `hall plan` with `list`, against
+/// the made-up project, and scores it. The limits are the defaults, not the
+/// repository's: the labels rely on them. True when no other case can run.
+fn plan(repo: &Repo, project: &Path, case: &Case, list: bool, out: &mut CaseOut) -> bool {
     let board: Vec<Card> = case.board.iter().map(Open::card).collect();
     let known = |id: ItemId| case.board.iter().any(|o| o.id == id);
     let on = Against {
@@ -403,7 +441,58 @@ fn plan(repo: &Repo, project: &Path, case: &Case) -> Outcome {
         board,
         book_to: Some(crate::commands::eval::ROLE),
     };
-    intake::plan_against(repo, &case.request, Opts::default(), &on)
+    if list {
+        let requests = std::slice::from_ref(&case.request);
+        return match intake::list_against(repo, requests, true, &on) {
+            Ok(made) => fill_list(out, case, made),
+            Err(stop) => {
+                out.cost_usd = (stop.cost_usd > 0.0).then_some(stop.cost_usd);
+                out.skipped = Some(stop.why);
+                stop.limited
+            }
+        };
+    }
+    let o = intake::plan_against(repo, &case.request, Opts::default(), &on);
+    let stopped = o.stopped;
+    fill(out, case, o);
+    stopped
+}
+
+/// The answer of a list of one request. True when no other case can run.
+fn fill_list(out: &mut CaseOut, case: &Case, made: intake::ListOutcome) -> bool {
+    out.model = made.model;
+    out.cost_usd = (made.cost_usd > 0.0).then_some(made.cost_usd);
+    // Without the slicing run's answer there is no method to score.
+    if let Some(u) = made.unsliced {
+        out.skipped = Some(u.why);
+        return u.limited;
+    }
+    let (Some(planned), Some(step)) = (made.stories.into_iter().next(), made.decisions.first())
+    else {
+        out.skipped = Some("the planners returned no plan".into());
+        return false;
+    };
+    let method = if planned.question.is_some() {
+        "questions"
+    } else if step.slice.is_some() {
+        "slices"
+    } else {
+        "direct"
+    };
+    let answer = Answer {
+        title: planned.story.title,
+        criteria: planned.story.criteria,
+        priority: planned.story.priority,
+        duplicate_of: planned.story.duplicate_of,
+        decision: step.decision,
+        target: step.target,
+        reason: step.reason.clone(),
+        method: Some(method.into()),
+        question: planned.question.map(|q| q.text),
+    };
+    out.score = Some(score(case, &answer));
+    out.answer = Some(answer);
+    false
 }
 
 fn fill(out: &mut CaseOut, case: &Case, o: Outcome) {
@@ -425,15 +514,22 @@ fn fill(out: &mut CaseOut, case: &Case, o: Outcome) {
         decision: o.plan.decision,
         target: o.plan.target,
         reason: o.plan.reason,
+        method: None,
+        question: None,
     };
     out.score = Some(score(case, &answer));
     out.answer = Some(answer);
 }
 
-fn totals(cases: &[CaseOut]) -> PlannerTotals {
+fn totals(cases: &[CaseOut], list: bool) -> PlannerTotals {
+    let mut method = Tally::default();
     let mut t = PlannerTotals {
         cases: cases.len() as u32,
-        not_answered: vec!["type".into(), "method".into()],
+        not_answered: if list {
+            vec!["type".into()]
+        } else {
+            vec!["type".into(), "method".into()]
+        },
         ..Default::default()
     };
     for c in cases {
@@ -444,11 +540,13 @@ fn totals(cases: &[CaseOut]) -> PlannerTotals {
         t.priority.add(s.priority);
         t.unclear.add(s.unclear);
         t.decision.add(s.decision);
+        method.add(s.method);
         if let Some(d) = s.details {
             t.details.right += d.right;
             t.details.of += d.of;
         }
     }
+    t.method = list.then_some(method);
     t
 }
 
@@ -494,7 +592,10 @@ impl Render for PlannerOut {
                 ("details kept", t.details),
                 ("unclear", t.unclear),
                 ("decision", t.decision),
-            ] {
+            ]
+            .into_iter()
+            .chain(t.method.map(|m| ("method", m)))
+            {
                 let _ = writeln!(s, "{name:<14}{} of {}", x.right, x.of);
             }
             let _ = writeln!(s, "not answered  {}", t.not_answered.join(", "));
@@ -512,6 +613,7 @@ fn wrong(s: &Score) -> Vec<String> {
         ("priority", s.priority),
         ("unclear", s.unclear),
         ("decision", s.decision),
+        ("method", s.method),
     ] {
         if ok == Some(false) {
             v.push(name.to_string());
@@ -556,6 +658,8 @@ mod tests {
             decision,
             target: id.map(|i| i.parse().unwrap()),
             reason: String::new(),
+            method: None,
+            question: None,
         }
     }
 
@@ -673,6 +777,7 @@ mod tests {
                 lost: vec![],
                 unclear: Some(true),
                 decision: Some(true),
+                method: None,
             }
         );
     }
