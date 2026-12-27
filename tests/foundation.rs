@@ -1,7 +1,7 @@
 //! The Stage 2 foundation: leases, `hall next`, `hall findings`, and a
 //! daemon pass with the fake runner.
 
-use crate::common::{Env, commit_file, p};
+use crate::common::{Env, commit_file, git, p};
 use serde_json::json;
 
 #[test]
@@ -120,4 +120,16 @@ fn a_repo_is_found_from_anywhere_in_it() {
         }
     }
     assert!(hallmark::git::place(&env.root).is_err());
+
+    // Where the shared directory isn't named `.git`, it is the main root.
+    git(&env.root, &["clone", "-q", "--bare", "app", "app.git"]);
+    let bare = env.root.join("app.git");
+    git(&bare, &["worktree", "add", "-q", "../linked"]);
+    let linked = env.root.join("linked");
+    let place = hallmark::git::place(&linked).unwrap();
+    assert_eq!(p(&place.toplevel), p(&linked));
+    assert_eq!(p(&place.common_dir), p(&bare));
+    assert_eq!(p(&place.main_root), p(&bare));
+    let listed = hallmark::git::worktrees(&linked).unwrap();
+    assert_eq!(p(&place.main_root), p(&listed[0].path));
 }
