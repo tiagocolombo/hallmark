@@ -442,7 +442,7 @@ your phone through [ntfy](https://ntfy.sh), Telegram or Slack, plus an
 optional morning digest.
 
 `hall status <id>` says what an item is doing now and what you can do. While
-the reviewer, the fixer or the Delivery office's dev run is working, it shows
+the reviewer, the fixer, the Builder or the Delivery office's dev run is working, it shows
 the run's last step and offers `hall trace <id> --follow` to watch the agent
 work, live. When an item is held because its runs failed, it offers the
 `claude --resume` command that opens the failed run in Claude Code, once the
@@ -454,8 +454,8 @@ never notified.
 
 When you retry, continue or pull back an item with a reason, or send it to
 review with a note, the next agent on that item gets your words in its prompt,
-once: the reviewer, the fixer, a Delivery office run, or your development
-session ([ADR 0044](decisions/0044-your-reasons-reach-the-next-agent.md)).
+once: the reviewer, the fixer, the Builder, a Delivery office run, or your
+development session ([ADR 0044](decisions/0044-your-reasons-reach-the-next-agent.md)).
 
 When an agent asks a question, its session ID is saved. When you answer
 (`hall answer`, the terminal app, the web app, or just telling Claude), the daemon resumes

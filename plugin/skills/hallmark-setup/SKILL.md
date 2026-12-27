@@ -80,14 +80,18 @@ are happy with.
    - `sweep_branches`: `true` moves the branch of each finished item out of
      `git branch`, to `refs/hallmark/items/<id>` (ADR 0091). Off by default.
 6. **Models and budget**:
+   - `builder`: `true` has headless runs build items no session works on. Off
+     by default, as it spends usage with nobody watching. Its builds count
+     toward `budget.per_item`, so suggest `2M` with it;
    - `budget.review_model`, `budget.fix_model`, `budget.intake_model`,
      `budget.intake_fast_model` (default haiku, used when nothing else is
-     open) and `budget.librarian_model`;
+     open), `budget.librarian_model` and `budget.build_model` (the Builder);
    - `budget.daily` and `budget.per_item`: tokens such as `4M` or `800k`, or
      dollars such as `$15`. They default to `4M` and `800k`; `none` turns a
      cap off (unsetting the key brings the default back);
    - `budget.<role>.max_usd`, the cap on one run in dollars (role: review,
-     fix, intake, librarian). Unset, it defaults to 6, 2, 0.50 and 0.20;
+     fix, intake, librarian, build). Unset, it defaults to 6, 2, 0.50, 0.20
+     and, for the Builder, 5;
      `none` lifts it;
    - `max_check_failures`: failed checks in a row before an item is held
      for them (default 3).
