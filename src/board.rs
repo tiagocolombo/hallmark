@@ -6,7 +6,7 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::item::{ItemId, State};
+use crate::item::{Item, ItemId, State};
 use crate::output::clip;
 use crate::repo::Repo;
 
@@ -52,9 +52,26 @@ pub fn open(repo: &Repo) -> Vec<Card> {
     let Ok(items) = repo.index().and_then(|ix| ix.items(false)) else {
         return Vec::new();
     };
-    let mut cards: Vec<Card> = crate::backlog::shortlist(&items, MAX_ITEMS)
-        .into_iter()
-        .cloned()
+    let short = crate::backlog::shortlist(&items, MAX_ITEMS);
+    cards(repo, short.into_iter().cloned())
+}
+
+/// The cards of these items that are open, however many are.
+pub fn of(repo: &Repo, ids: &[ItemId]) -> Vec<Card> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(items) = repo.index().and_then(|ix| ix.items(false)) else {
+        return Vec::new();
+    };
+    // With their parts, whose lines count in the parent's card.
+    let wanted = |i: &Item| ids.contains(&i.id) || i.parent.is_some_and(|p| ids.contains(&p));
+    let open = items.into_iter().filter(|i| !i.state.is_terminal());
+    cards(repo, open.filter(wanted))
+}
+
+fn cards(repo: &Repo, items: impl Iterator<Item = Item>) -> Vec<Card> {
+    let mut cards: Vec<Card> = items
         .map(|i| {
             let events = repo.hall.read_item(i.id).unwrap_or_default();
             let (changed, lines) = diff(repo, &i.base, &i.branch);

@@ -20,7 +20,7 @@ use crate::error::{ErrorCode, HallError, Result};
 use crate::event::Body;
 use crate::git;
 use crate::intake::{Decision, Part, Plan};
-use crate::item::{Backlogged, Issue, Item, ItemId, State};
+use crate::item::{Backlogged, Issue, Item, ItemId, PlanStep, State};
 use crate::journal::ev;
 use crate::output::{Mode, Render, Response, clip};
 use crate::paths;
@@ -403,6 +403,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
             .map(|s| s.priority.clone()),
         estimate_lines: plan.as_ref().and_then(|p| p.estimate_lines),
         after,
+        plan: None,
     });
     if let Some(p) = plan.as_mut()
         && a.backlog
@@ -893,41 +894,56 @@ pub fn add_scope(
     request: &str,
 ) -> Result<Option<Response>> {
     let item = repo.hall.with_repo_lock(|| {
-        let item = repo.hall.load_item(target)?;
-        if !matches!(item.state, State::Development | State::AwaitingYou) {
-            return Ok(None);
-        }
-        if item.state == State::AwaitingYou {
-            // The frozen commit lacks the added scope: back to development.
-            let back = ev(
-                &actor(),
-                Some(target),
-                Body::PulledBack {
-                    reason: Some("scope added by a merged request".into()),
-                },
-            );
-            repo.hall.append_item(target, &back)?;
-        }
-        let e = ev(
-            &actor(),
-            Some(target),
-            Body::ScopeAdded {
-                request: request.trim().to_string(),
-                criteria: plan.criteria(),
-                reason: Some(plan.reason.clone()),
-            },
-        );
-        repo.hall.append_item(target, &e)?;
-        repo.hall.refresh_item_json(target).map(Some)
+        scope_into(repo, target, request, plan.criteria(), &plan.reason, None)
     })?;
     let Some(item) = item else { return Ok(None) };
-    repo.hall.unqueue(target)?;
     save_runs(repo, target, raw);
     let mut next = vec![format!("cd {}", shell_quote(&item.worktree))];
     next.extend(next_for(&item));
     // No "build it as its own item instead": the scope is already on the
     // target's journal, and nothing withdraws it.
     Ok(Some(to_item(&item, plan, next)))
+}
+
+/// Adds a request to `target`'s scope, or None when it is past development.
+/// Call under the repo lock.
+pub(super) fn scope_into(
+    repo: &Repo,
+    target: ItemId,
+    request: &str,
+    criteria: Vec<String>,
+    reason: &str,
+    plan: Option<PlanStep>,
+) -> Result<Option<Item>> {
+    let item = repo.hall.load_item(target)?;
+    if !matches!(item.state, State::Development | State::AwaitingYou) {
+        return Ok(None);
+    }
+    if item.state == State::AwaitingYou {
+        // The frozen commit lacks the added scope: back to development.
+        let back = ev(
+            &actor(),
+            Some(target),
+            Body::PulledBack {
+                reason: Some("scope added by a merged request".into()),
+            },
+        );
+        repo.hall.append_item(target, &back)?;
+    }
+    let e = ev(
+        &actor(),
+        Some(target),
+        Body::ScopeAdded {
+            request: request.trim().to_string(),
+            criteria,
+            reason: Some(reason.to_string()),
+            plan,
+        },
+    );
+    repo.hall.append_item(target, &e)?;
+    let item = repo.hall.refresh_item_json(target)?;
+    repo.hall.unqueue(target)?;
+    Ok(Some(item))
 }
 
 /// The Lead found the request covered by `target`: nothing is created.
@@ -951,7 +967,7 @@ fn covered(
 }
 
 /// A follow-up's request: what it builds on, then the request.
-fn follows(repo: &Repo, target: ItemId, request: &str, backlog: bool) -> String {
+pub(super) fn follows(repo: &Repo, target: ItemId, request: &str, backlog: bool) -> String {
     match repo.hall.load_item(target) {
         Ok(t) if backlog => format!(
             "Follows {target} (\"{}\"): this builds on its change.\n\n{}",
@@ -1229,6 +1245,33 @@ pub(crate) fn fresh_start(repo: &Repo, base: &str) -> Option<String> {
         }
     }
     git::rev(dir, &format!("refs/heads/{base}"))
+}
+
+/// Creates one backlog item. Call under the repo lock.
+pub(super) fn backlogged(
+    repo: &Repo,
+    title: String,
+    request: String,
+    criteria: Vec<String>,
+    backlog: Backlogged,
+) -> Result<Item> {
+    create(
+        repo,
+        Spec {
+            title,
+            branch: None,
+            request: Some(request),
+            issue: None,
+            parent: None,
+            follow_up: None,
+            start: None,
+            base: None,
+            adopted: false,
+            pr: None,
+            criteria,
+            backlog: Some(backlog),
+        },
+    )
 }
 
 /// Creates one item: its branch and worktree, then its `created` event.

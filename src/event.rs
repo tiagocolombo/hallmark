@@ -184,6 +184,9 @@ pub enum Body {
         /// The Lead's reason for folding it in.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The plan's decision it came from (`hall plan apply`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::item::PlanStep>,
     },
     /// A shipped item came back to development through its open PR
     /// (`hall adopt`), to rebase it, resolve conflicts or change it. When it
@@ -1481,6 +1484,7 @@ mod tests {
             request: request.into(),
             criteria: criteria.iter().map(|s| s.to_string()).collect(),
             reason: Some("same module".into()),
+            plan: None,
         })
     }
 

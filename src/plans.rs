@@ -187,8 +187,45 @@ pub struct Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanState {
-    /// Made and checked; nothing was created from it.
+    /// Made and checked, and not applied, or not to the end.
     Proposed,
+    /// Every decision was carried out (`hall plan apply`).
+    Applied,
+}
+
+/// What applying one decision did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// A new backlog item.
+    Created,
+    /// Scope added to an open item.
+    Merged,
+    /// Nothing: the item covers it.
+    Duplicate,
+}
+
+/// One decision, carried out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Applied {
+    /// The decision's number: 2 for `D2`.
+    pub decision: u32,
+    pub outcome: Outcome,
+    /// The item made, added to, or that covers it.
+    pub item: ItemId,
+    /// The Lead's reason, or why a merge became a new item.
+    pub reason: String,
+}
+
+impl Applied {
+    /// `created H-0007`, for the text replies.
+    pub fn line(&self) -> String {
+        match self.outcome {
+            Outcome::Created => format!("created {}", self.item),
+            Outcome::Merged => format!("added to {}", self.item),
+            Outcome::Duplicate => format!("already covered by {}", self.item),
+        }
+    }
 }
 
 /// A plan, folded from its journal.
@@ -203,6 +240,9 @@ pub struct Plan {
     /// What Hallmark's checks changed in the Lead's plan, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
+    /// What applying it did, one entry per decision carried out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<Applied>,
 }
 
 /// One line of a plan's journal.
@@ -228,6 +268,8 @@ pub enum PlanBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
     },
+    /// One decision was carried out.
+    Applied(Applied),
 }
 
 /// Folds a plan's journal. None until it holds both the stories and the
@@ -241,16 +283,30 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
             PlanBody::Planned { decisions, changed } => {
                 planned = Some((decisions.clone(), changed.clone()))
             }
+            PlanBody::Applied(_) => {}
         }
     }
     let ((created_at, stories), (decisions, changed)) = (stories?, planned?);
+    let applied: Vec<Applied> = events
+        .iter()
+        .filter_map(|e| match &e.body {
+            PlanBody::Applied(a) => Some(a.clone()),
+            _ => None,
+        })
+        .collect();
+    let done = |d: &Step| applied.iter().any(|a| a.decision == d.n);
     Some(Plan {
         id,
-        state: PlanState::Proposed,
+        state: if decisions.iter().all(done) {
+            PlanState::Applied
+        } else {
+            PlanState::Proposed
+        },
         created_at,
         stories,
         decisions,
         changed,
+        applied,
     })
 }
 
@@ -311,6 +367,18 @@ pub fn record(
         }
         fold(id, &events).ok_or_else(|| HallError::internal("a new plan doesn't fold"))
     })
+}
+
+/// Records that one decision was carried out.
+pub fn record_applied(hall: &Hall, actor: &str, id: PlanId, a: &Applied) -> Result<()> {
+    let e = PlanEvent {
+        v: crate::event::EVENT_VERSION,
+        t: Utc::now(),
+        actor: actor.to_string(),
+        plan: id,
+        body: PlanBody::Applied(a.clone()),
+    };
+    hall.append(&journal(hall, id), &e)
 }
 
 pub fn load(hall: &Hall, id: PlanId) -> Result<Plan> {

@@ -739,6 +739,12 @@ pub struct StatsArgs {
 /// `hall plan prioritize`.
 #[derive(Debug, Subcommand)]
 pub enum PlanAction {
+    /// Make the plan's items, all in the backlog. Uses no model, and can be
+    /// run again after it was interrupted.
+    Apply {
+        /// The plan (P-3).
+        id: String,
+    },
     /// Set an open item's priority; a plan never changes yours.
     Prioritize {
         id: String,
