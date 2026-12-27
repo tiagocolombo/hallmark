@@ -172,7 +172,13 @@ pub fn answer(cwd: &Path, a: AnswerArgs) -> Result<Response> {
         )
         .next(["hall inbox"])
     })?;
-    let answer = resolve_answer(&q, &a.answer)?;
+    let answer = match resolve_answer(&q, &a.answer) {
+        // A plan's options are suggestions: your own words are as good.
+        Err(_) if a.answer.trim().len() > 1 && crate::plans::asked(&repo.hall, &q.qid) => {
+            a.answer.trim().to_string()
+        }
+        r => r?,
+    };
     if let Some(prev) = &q.answer {
         if *prev == answer {
             return Ok(answer_reply(&q, answer, false));

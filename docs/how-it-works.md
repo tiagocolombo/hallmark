@@ -296,6 +296,15 @@ weigh what the work costs: the fewest items a review can hold well, simple
 code that reuses what is there, and a criterion that bounds the CPU, memory
 or model usage of anything that runs often or handles a lot. It creates nothing yet.
 
+When a request can't be turned into criteria without a decision of yours, the
+Product Manager doesn't guess. It holds the story with a question, usually
+with a few options and the one it recommends. The question is in your inbox,
+and `hall plan P-1` shows it. Answer with an
+option, `hall answer Q-3 b`, or in your own words. The rest of
+the plan can go ahead meanwhile; only the story, and what waits for it, is
+held. Once you have answered every question of the plan, the daemon plans
+those stories again with your answers.
+
 `hall plan apply P-1` turns it into items, all in the backlog and in the
 plan's order, without a model. Each knows what it waits for. A story that
 belongs in open work is added to that item, if it can still take it, and one

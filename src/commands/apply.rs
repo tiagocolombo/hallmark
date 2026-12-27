@@ -24,7 +24,7 @@ use crate::repo::{Repo, actor};
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ApplyOut {
-    /// False when the plan was already applied: this call did nothing.
+    /// False when there was nothing left to apply: this call did nothing.
     pub changed: bool,
     pub plan: Plan,
 }
@@ -32,10 +32,12 @@ pub struct ApplyOut {
 impl Render for ApplyOut {
     fn render(&self) -> String {
         let p = &self.plan;
-        let mut s = if self.changed {
-            format!("Applied {}. New items are in the backlog.\n\n", p.id)
-        } else {
-            format!("{} was already applied; nothing was created.\n\n", p.id)
+        let held = !p.held.is_empty();
+        let mut s = match (self.changed, held) {
+            (true, false) => format!("Applied {}. New items are in the backlog.\n\n", p.id),
+            (true, true) => format!("Applied what it could of {}.\n\n", p.id),
+            (false, false) => format!("{} was already applied; nothing was created.\n\n", p.id),
+            (false, true) => format!("Nothing more of {} can be applied yet.\n\n", p.id),
         };
         for a in &p.applied {
             let _ = writeln!(s, "D{} {}", a.decision, a.line());
@@ -43,6 +45,9 @@ impl Render for ApplyOut {
                 let _ = writeln!(s, "   {}", title(&stories(p, d)));
             }
             let _ = writeln!(s, "   {}", a.reason);
+        }
+        for h in &p.held {
+            let _ = writeln!(s, "D{} waits for {}", h.decision, h.questions.join(", "));
         }
         s
     }
@@ -70,8 +75,12 @@ pub fn apply(repo: &Repo, id: &str) -> Result<Response> {
             return Ok((plan, false));
         }
         let mut found = found(repo, &plan)?;
+        let before = plan.applied.len();
         for i in order(&plan.decisions) {
             let step = plan.decisions[i].clone();
+            if plan.held.iter().any(|h| h.decision == step.n) {
+                continue;
+            }
             let known = plan.applied.iter().find(|a| a.decision == step.n).cloned();
             let done = match known {
                 Some(a) => a,
@@ -92,14 +101,15 @@ pub fn apply(repo: &Repo, id: &str) -> Result<Response> {
                 card.lines += step.estimate_lines.unwrap_or(0);
             }
         }
-        Ok((plans::load(&repo.hall, id)?, true))
+        let changed = plan.applied.len() > before;
+        Ok((plans::load(&repo.hall, id)?, changed))
     })?;
     Ok(reply(plan, changed))
 }
 
 fn reply(plan: Plan, changed: bool) -> Response {
+    let mut next = super::plan::answers(&plan);
     // What was merged is in started work now: someone has to build it.
-    let mut next: Vec<String> = Vec::new();
     for a in &plan.applied {
         let show = format!("hall status {}", a.item);
         if a.outcome == Outcome::Merged && !next.contains(&show) {

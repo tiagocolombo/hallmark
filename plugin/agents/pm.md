@@ -63,3 +63,29 @@ and each says only what its own request asks for. Don't join or split
 requests: the Lead does that. When two requests ask for the same thing, write
 both stories and say so in the second one's `reason`; `duplicate_of` is only
 for items that are already open.
+
+### Ask only what only they can decide
+
+A list can hold a story back with a `question`. Ask when the request can't be
+turned into criteria without a decision that is the person's to make:
+
+- it can be read in two ways that lead to different products;
+- it contradicts another request in the list, or an open item;
+- it leaves open a choice users will notice, and either answer is reasonable.
+
+First look for the answer in the request, the board and the files. Don't ask
+how to build something, what the code already shows, or what has an ordinary
+answer: write the criteria with that answer instead. Most lists need no
+question, and a plan holds at most five.
+
+- `question`: one decision, in plain words, that someone can answer without
+  opening the code. Say what depends on it when that isn't obvious.
+- `options`: 2 to 4 short answers that cover the choices, or an empty list
+  when the answer is open, such as a name or a number.
+- `default`: the answer you recommend. When there are options, one of them
+  word for word.
+
+A story with a question has an empty `criteria` list: it is planned again
+once they answer. When the prompt says the questions were answered, the
+answers are in the requests: write the criteria from them and ask nothing
+more.

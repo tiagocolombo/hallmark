@@ -29,9 +29,31 @@
           "reason": {
             "type": "string",
             "description": "One sentence: the priority's reason, and the duplicate's when there is one."
+          },
+          "question": {
+            "type": "string",
+            "description": "The one decision only the person can make before criteria can be written, as a question they can answer without reading code. An empty string when the request is clear enough, which is the normal case."
+          },
+          "options": {
+            "type": "array",
+            "description": "For a question: 2 to 4 short answers that cover the choices, or an empty list when the answer is open. Empty without a question.",
+            "items": { "type": "string" }
+          },
+          "default": {
+            "type": "string",
+            "description": "For a question: the answer you recommend, one of the options word for word when there are any. Empty without a question."
           }
         },
-        "required": ["title", "criteria", "priority", "duplicate_of", "reason"],
+        "required": [
+          "title",
+          "criteria",
+          "priority",
+          "duplicate_of",
+          "reason",
+          "question",
+          "options",
+          "default"
+        ],
         "additionalProperties": false
       }
     }

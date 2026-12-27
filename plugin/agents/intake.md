@@ -121,3 +121,6 @@ each one; there are no parallel parts in a list.
   check.
 - `reason` says why this decision, and for a group why these stories belong
   together.
+- A story marked `waiting for an answer` isn't settled yet. Put it alone in a
+  `new` decision with its best estimate. Another decision still names it in
+  `after` when it can't be built without it.

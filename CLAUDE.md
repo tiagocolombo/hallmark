@@ -109,6 +109,7 @@ src/
   daemon/        the loop, state file, pauses, the login service
   watchman.rs, assayer/, fixer.rs, shipper.rs, resume.rs, notify/,
   library/       the workers
+  replan.rs      planning held stories again once their questions are answered
   intake.rs      the Front Desk's plan: parallel parts (ADR 0024)
   backlog.rs     the backlog: its order, and what a started item stacks on
                  (ADR 0068)

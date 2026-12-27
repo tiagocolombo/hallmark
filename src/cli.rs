@@ -745,6 +745,12 @@ pub enum PlanAction {
         /// The plan (P-3).
         id: String,
     },
+    /// Plan the stories you answered questions about again, now (spends
+    /// usage). The daemon does it by itself once every question has an answer.
+    Again {
+        /// The plan (P-3).
+        id: String,
+    },
     /// Set an open item's priority; a plan never changes yours.
     Prioritize {
         id: String,

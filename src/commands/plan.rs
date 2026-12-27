@@ -111,6 +111,7 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
             return prioritize(&repo, id, priority.as_str());
         }
         Some(PlanAction::Apply { id }) => return super::apply::apply(&repo, id),
+        Some(PlanAction::Again { id }) => return Ok(shown(crate::replan::now(&repo, id)?, false)),
         None => {}
     }
     if a.open {
@@ -151,7 +152,7 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
         .next([format!("hall plan {id}")]));
     }
     let requests = requests(&a)?;
-    let made = intake::plan_list(&repo, &requests)?;
+    let made = intake::plan_list(&repo, &requests, true).map_err(|s| s.error)?;
     let plan = plans::record(
         &repo.hall,
         &actor(),
@@ -163,8 +164,25 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
     Ok(shown(plan, true))
 }
 
+/// What to run for a plan's questions, when it has any.
+pub fn answers(plan: &Plan) -> Vec<String> {
+    let asked = plan.stories.iter().filter_map(|s| s.question.as_ref());
+    asked
+        .map(|q| format!("hall answer {} <answer>", q.qid))
+        .collect()
+}
+
 fn shown(plan: Plan, created: bool) -> Response {
     let next = match plan.state {
+        PlanState::Proposed if !plan.held.is_empty() => {
+            let mut next = answers(&plan);
+            next.extend([
+                format!("hall plan again {}", plan.id),
+                format!("hall plan apply {}", plan.id),
+                format!("hall plan {}", plan.id),
+            ]);
+            next
+        }
         PlanState::Proposed => vec![
             format!("hall plan apply {}", plan.id),
             format!("hall plan {}", plan.id),
@@ -258,6 +276,9 @@ impl Render for PlanOut {
                 let after: Vec<String> = d.after.iter().map(|a| a.to_string()).collect();
                 let _ = write!(s, " · after {}", after.join(", "));
             }
+            if let Some(h) = p.held.iter().find(|h| h.decision == d.n) {
+                let _ = write!(s, " · held for {}", h.questions.join(", "));
+            }
             let done = p.applied.iter().find(|a| a.decision == d.n);
             if let Some(a) = done {
                 let _ = write!(s, " · {}", a.line());
@@ -272,7 +293,26 @@ impl Render for PlanOut {
                 for c in &st.story.criteria {
                     let _ = writeln!(s, "      - {c}");
                 }
+                if let Some(q) = &st.question {
+                    let _ = writeln!(s, "      {}? {}", q.qid, q.text);
+                    for (letter, o) in ('a'..).zip(&q.options) {
+                        let best = q.default.as_ref() == Some(o);
+                        let best = if best { " (recommended)" } else { "" };
+                        let _ = writeln!(s, "        {letter}) {o}{best}");
+                    }
+                    if let (Some(d), true) = (&q.default, q.options.is_empty()) {
+                        let _ = writeln!(s, "        recommended: {d}");
+                    }
+                    let _ = writeln!(s, "        hall answer {} <answer>", q.qid);
+                }
             }
+        }
+        if let Some(why) = p.replan_failed.last() {
+            let _ = writeln!(
+                s,
+                "\nPlanning it again with your answers failed: {why}\nTry again: hall plan again {}",
+                p.id
+            );
         }
         if !p.changed.is_empty() {
             s.push_str("\nHallmark changed the Lead's plan:\n");
@@ -316,6 +356,7 @@ mod tests {
         let story = |n, title: &str| Planned {
             n,
             request: title.into(),
+            question: None,
             story: Story {
                 title: title.into(),
                 criteria: vec![format!("{title} works")],
@@ -344,6 +385,8 @@ mod tests {
             plan: Plan {
                 id: PlanId(1),
                 applied: vec![],
+                held: vec![],
+                replan_failed: vec![],
                 state: PlanState::Proposed,
                 created_at: chrono::DateTime::UNIX_EPOCH,
                 stories: vec![story(1, "Retry"), story(2, "Export"), story(3, "Cap")],
