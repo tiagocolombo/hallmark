@@ -609,7 +609,7 @@ async function story(id, _, i) {
   const after = (i.after || []).map((x) => {
     const d = others.find((o) => o.id === x);
     return `<a class="mono" href="#/item/${esc(x)}">${esc(x)}</a>${
-      d ? ` ${pill(d.state)}${d.delivered ? ` <span class="small muted">PR ${esc(d.delivered)}</span>` : ''}` : ''}`;
+      d ? ` ${pill(d.state)}${d.delivered ? ` <span class="small muted">${d.pr_url ? 'PR ' : ''}${esc(d.delivered)}</span>` : ''}` : ''}`;
   });
   const none = '<span class="muted">none</span>';
   return `<div class="cols"><div class="wide">
