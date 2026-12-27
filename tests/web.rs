@@ -716,6 +716,15 @@ fn an_items_story_is_in_its_journal_and_on_its_page() {
     ]));
     let r = env.hall_fake(&env.repo, &script, &["new", "Retry them", "--backlog"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
+    // What the Lead writes when it folds another request in (ADR 0068).
+    let journal = env.repo.join(".git/hallmark/items/H-0001/events.jsonl");
+    let added = serde_json::json!({
+        "v": 1, "t": chrono::Utc::now().to_rfc3339(), "actor": "you", "item": "H-0001",
+        "event": "scope_added", "request": "Log each retry", "criteria": ["Each retry is logged"]
+    });
+    let mut text = std::fs::read_to_string(&journal).unwrap();
+    text.push_str(&format!("{added}\n"));
+    std::fs::write(&journal, text).unwrap();
     let log = env.hall(
         &env.repo,
         &[
@@ -728,9 +737,15 @@ fn an_items_story_is_in_its_journal_and_on_its_page() {
         ],
     );
     let events = log.json["events"].as_array().unwrap();
-    assert_eq!(events.len(), 1, "{}", log.stdout);
+    assert_eq!(events.len(), 2, "{}", log.stdout);
     assert_eq!(events[0]["request"], "Retry them");
     assert_eq!(events[0]["criteria"], serde_json::json!(["Stops after 6"]));
+    assert_eq!(events[1]["event"], "scope_added");
+    assert_eq!(events[1]["request"], "Log each retry");
+    assert_eq!(
+        events[1]["criteria"],
+        serde_json::json!(["Each retry is logged"])
+    );
 
     let js = include_str!("../src/web/assets/app.js");
     for needle in [
@@ -739,7 +754,56 @@ fn an_items_story_is_in_its_journal_and_on_its_page() {
         "asked || (i.state === 'backlog' ? 'story' : 'journal')",
         "`hall plan prioritize ${id} ${p}`",
         "await ({ story, journal,",
+        // The request, the added scope and every criterion.
+        "const requests = events.filter((e) => e.request)",
+        "e.event === 'scope_added' ? 'Added scope' : 'Request'",
+        "<h2>${h}</h2><div class=\"prose\">${esc(text)}</div>",
+        "events.flatMap((e) => e.criteria || [])",
+        "<h2>Acceptance criteria</h2>",
+        "criteria.map((c) => `<li>${esc(c)}</li>`)",
+        "'<div class=\"empty\">None were written.</div>'",
+        "'<div class=\"empty\">No request was written down for this item.</div>'",
+        // The estimate and what it waits for, or none.
+        "const none = '<span class=\"muted\">none</span>';",
+        "<dt>Estimate</dt><dd>${i.estimate_lines ? `about ${esc(i.estimate_lines)} lines` : none}</dd>",
+        "<dt>Waits for</dt><dd>${after.join('<br>') || none}</dd>",
     ] {
         assert!(js.contains(needle), "app.js lost `{needle}`");
     }
+}
+
+/// An item's page shows each dependency's own state, whatever state the item
+/// is in: a dropped one must not read as finished.
+#[test]
+fn an_items_page_shows_each_dependencys_state() {
+    let env = Env::initialized();
+    let run = |args: &[&str]| {
+        let r = env.hall(&env.repo, args);
+        assert_eq!(r.code, 0, "{args:?}: {}", r.stdout);
+        r
+    };
+    run(&["new", "--title", "First", "--backlog"]);
+    run(&["new", "--title", "Second", "--backlog", "--after", "H-0001"]);
+    run(&["drop", "H-0001", "--reason", "not wanted"]);
+    run(&["start", "H-0002", "--force"]);
+    // What the page reads: the started item still names what it was after,
+    // and that item's state is in the full list.
+    let list = run(&["status", "--all"]);
+    let items = list.json["items"].as_array().unwrap();
+    let item = |id: &str| items.iter().find(|i| i["id"] == id).unwrap();
+    assert_eq!(item("H-0001")["state"], "dropped", "{}", list.stdout);
+    assert_eq!(item("H-0002")["state"], "development", "{}", list.stdout);
+    assert_eq!(item("H-0002")["after"], serde_json::json!(["H-0001"]));
+
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        "await hall(['status', '--all'])",
+        "const d = others.find((o) => o.id === x);",
+        "d ? ` ${pill(d.state)}",
+        "d.delivered ?",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+    // Not waited for is not the same as finished.
+    assert!(!js.contains(">finished<"));
 }

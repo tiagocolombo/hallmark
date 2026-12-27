@@ -321,7 +321,8 @@ nothing goes stale while it waits.
 
 `hall status` and the Kanban view in `hall web` show the backlog. Opening an
 item there shows its story: the request, the acceptance criteria, the
-estimate and what it waits for, with buttons to start it and set its priority. The daemon
+estimate and what it waits for (each with its state), with buttons to start it
+and set its priority. The daemon
 never starts an item from it.
 
 ## Parallel parts

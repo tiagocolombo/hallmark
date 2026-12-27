@@ -601,10 +601,15 @@ async function story(id, _, i) {
   const priority = i.priority || (i.state === 'backlog' ? 'next' : '');
   const levels = ['now', 'next', 'later'].map((p) => `<button type="button" class="${priority === p ? 'on' : ''}"
     aria-pressed="${priority === p}" data-run="${esc(`hall plan prioritize ${id} ${p}`)}">${cap(p)}</button>`).join('');
-  // `waits_for` is known only while it is in the backlog.
-  const waits = i.waits_for || [];
-  const after = (i.after || []).map((x) => `<a class="mono" href="#/item/${esc(x)}">${esc(x)}</a>${
-    i.state !== 'backlog' ? '' : waits.includes(x) ? ' <span class="pill you">not finished</span>' : ' <span class="pill ok">finished</span>'}`);
+  // Each dependency's own state: one that isn't waited for any more may have
+  // been dropped. Only the link when the list can't be read.
+  const list = (i.after || []).length ? await hall(['status', '--all']) : null;
+  const others = (list && !errorOf(list) && list.reply.items) || [];
+  const after = (i.after || []).map((x) => {
+    const d = others.find((o) => o.id === x);
+    return `<a class="mono" href="#/item/${esc(x)}">${esc(x)}</a>${
+      d ? ` ${pill(d.state)}${d.delivered ? ` <span class="small muted">PR ${esc(d.delivered)}</span>` : ''}` : ''}`;
+  });
   const none = '<span class="muted">none</span>';
   return `<div class="cols"><div class="wide">
       ${requests.map(([h, text]) => `<section class="card"><h2>${h}</h2><div class="prose">${esc(text)}</div></section>`).join('')
