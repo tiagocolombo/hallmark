@@ -129,7 +129,10 @@ src/
                  `hall help --json` and `hall schema`
 plugin/          the Claude Code plugin: skills, agents, schemas, hooks
                  (every file is embedded via plugin::FILES)
-tests/           integration tests (assert_cmd + tempfile), insta snapshots
+tests/           integration tests (assert_cmd + tempfile), insta snapshots;
+                 suite.rs is one program of every file but tui.rs: add a new
+                 file to it, run one file with
+                 `cargo test --test suite merger::`
 tests/fixtures/  real hook stdin, claude -p results and transcripts from Step 0;
                  command output logs under output/
 docs/            design, ADRs, spikes

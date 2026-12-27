@@ -1,11 +1,9 @@
 //! `hall plan apply` (ADR 0068): a recorded plan becomes backlog items, once,
 //! with no model run.
 
-mod common;
-
 use std::path::PathBuf;
 
-use common::{Env, Reply, commit_file, git};
+use crate::common::{Env, Reply, commit_file, git};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 

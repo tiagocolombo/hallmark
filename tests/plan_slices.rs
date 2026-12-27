@@ -1,9 +1,7 @@
 //! Slices (ADR 0068): a story too large for one review is planned as ordered
 //! smaller items. Every model run is the fake runner.
 
-mod common;
-
-use common::{Env, Reply};
+use crate::common::{Env, Reply};
 use serde_json::{Value, json};
 
 fn planned(lines: u32) -> Vec<Value> {

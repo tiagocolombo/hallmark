@@ -2,14 +2,12 @@
 //! repository, and a fake `cargo` that logs what it was asked to install.
 //! Nothing is built or fetched from the network.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use assert_cmd::Command;
 
-use common::{Env, Reply, git, p, reply};
+use crate::common::{Env, Reply, git, p, reply};
 
 /// A bare repository whose `main` is the test repo's one commit, and that
 /// commit. git takes a path where cargo would need a URL; the fake cargo
@@ -225,20 +223,6 @@ fn an_update_installs_main_and_says_which_version_it_got() {
 }
 
 #[test]
-fn a_source_without_releases_still_updates() {
-    let env = Env::new();
-    let (src, sha) = source(&env);
-    let exe = installed(&env);
-    let cargo = fake_cargo(&env, &exe, 0);
-    let r = update(&env, &exe, &cargo, &["--check", "--source", &src]);
-    assert_eq!(r.code, 0, "{}", r.stdout);
-    assert_eq!(r.json["status"], "available");
-    assert_eq!(r.json["latest"], sha.as_str());
-    assert!(r.json["latest_version"].is_null(), "{}", r.stdout);
-    assert!(r.json["tag"].is_null(), "{}", r.stdout);
-}
-
-#[test]
 fn check_reports_an_update_without_installing_it() {
     let env = Env::new();
     let (src, sha) = source(&env);
@@ -249,6 +233,9 @@ fn check_reports_an_update_without_installing_it() {
     assert_eq!(r.json["status"], "available");
     assert_eq!(r.json["latest"], sha.as_str());
     assert_eq!(r.json["branch"], "main");
+    // The source has no releases, and that is fine.
+    assert!(r.json["latest_version"].is_null(), "{}", r.stdout);
+    assert!(r.json["tag"].is_null(), "{}", r.stdout);
     let next = r.json["next"][0].as_str().unwrap();
     assert!(next.starts_with("hall update --source "), "{next}");
     assert!(next.contains(&src), "{next}");

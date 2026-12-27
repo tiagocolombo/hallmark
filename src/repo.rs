@@ -28,7 +28,11 @@ pub struct Repo {
 impl Repo {
     pub fn discover(cwd: &Path) -> Result<Repo> {
         let cwd = paths::normalize(cwd);
-        let toplevel = git::toplevel(&cwd).map_err(|_| {
+        let git::Place {
+            toplevel,
+            common_dir,
+            main_root,
+        } = git::place(&cwd).map_err(|_| {
             HallError::new(
                 ErrorCode::NotARepo,
                 format!("{} is not inside a git repository", paths::display(&cwd)),
@@ -39,12 +43,6 @@ impl Repo {
                 "cd <your repository>",
             ])
         })?;
-        let common_dir = git::common_dir(&cwd)?;
-        let main_root = git::worktrees(&cwd)?
-            .into_iter()
-            .next()
-            .map(|w| w.path)
-            .unwrap_or_else(|| toplevel.clone());
         let name = main_root
             .file_name()
             .map(|n| n.to_string_lossy().to_string())

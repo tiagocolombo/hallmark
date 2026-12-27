@@ -3,11 +3,9 @@
 //! line, read back through `hallmark::trace`. The fake runner stands in for
 //! `claude`, except where a shell script does (Unix).
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::Env;
+use crate::common::Env;
 use hallmark::item::ItemId;
 use hallmark::repo::Repo;
 use hallmark::runner::{FakeRunner, Metered, RunRequest, run_metered};
@@ -137,7 +135,7 @@ fn stderr_is_kept_next_to_its_stream() {
         &bin,
         format!(
             "#!/bin/sh\ncat '{}'\necho 'a warning' >&2\n",
-            common::p(Path::new(&format!(
+            crate::common::p(Path::new(&format!(
                 "{}/tests/fixtures/claude/stream.jsonl",
                 env!("CARGO_MANIFEST_DIR")
             )))

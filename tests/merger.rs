@@ -1,15 +1,11 @@
 //! ADR 0048: the merger merges each shipped PR once it is ready, one at a
 //! time per base, in dependency order. Everything goes to a local bare
 //! remote and a fake `gh` that keeps one file per PR.
-#![cfg(unix)]
-
-mod c_support;
-mod common;
 
 use std::path::{Path, PathBuf};
 
-use c_support::*;
-use common::{Env, commit_file, git, p};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, git, p};
 use hallmark::event::Body;
 use serde_json::{Value, json};
 
@@ -300,6 +296,15 @@ fn an_older_pr_depending_on_a_newer_one_sharing_a_file_does_not_deadlock() {
     assert_eq!(events(&env, &second, "pr_merged").len(), 1);
     assert!(events(&env, &first, "pr_merged").is_empty());
     assert!(events(&env, &third, "pr_merged").is_empty());
+
+    // Then the one it depends on, and at last the oldest.
+    delivered(&env, &second, 2);
+    pass(&env, &gh);
+    assert_eq!(events(&env, &third, "pr_merged").len(), 1);
+    assert!(events(&env, &first, "pr_merged").is_empty());
+    delivered(&env, &third, 3);
+    pass(&env, &gh);
+    assert_eq!(events(&env, &first, "pr_merged").len(), 1);
 }
 
 #[test]
@@ -324,6 +329,7 @@ fn behind_on_its_own_files_it_is_rebased_first_otherwise_it_merges() {
     assert!(events(&env, &id, "pr_merged").is_empty());
     assert_eq!(state(&env, &id), "development");
     let req = events(&env, &id, "rebase_requested");
+    assert_eq!(req.len(), 1);
     assert_eq!(req[0]["actor"], "merger");
     assert_eq!(req[0]["files"], json!(["a.rs"]));
     assert_eq!(events(&env, &id, "reopened")[0]["actor"], "merger");
@@ -1379,26 +1385,6 @@ fn hold(env: &Env, id: &str) {
 }
 
 #[test]
-fn an_older_pr_that_depends_on_a_newer_one_sharing_a_file_does_not_deadlock() {
-    let env = Env::initialized();
-    let gh = fake_gh(&env);
-    setup(&env);
-    let (older, _, sha) = shipped(&env, &gh, 1, "a.rs");
-    pr(&gh, 1, "MERGEABLE", &sha, "Depends on #2", json!([]));
-    let (newer, _, _) = shipped(&env, &gh, 2, "a.rs");
-
-    let q = queue(&env, &gh);
-    assert_eq!(status_of(&q, &older)["status"], "waits_for", "{q}");
-    assert_eq!(status_of(&q, &newer)["status"], "ready", "{q}");
-    pass(&env, &gh);
-    assert_eq!(events(&env, &newer, "pr_merged").len(), 1);
-    assert!(events(&env, &older, "pr_merged").is_empty());
-    delivered(&env, &newer, 2);
-    pass(&env, &gh);
-    assert_eq!(events(&env, &older, "pr_merged").len(), 1);
-}
-
-#[test]
 fn an_older_pr_goes_first_while_a_newer_one_is_reopened_on_its_file() {
     let env = Env::initialized();
     let gh = fake_gh(&env);
@@ -1468,21 +1454,6 @@ fn a_behind_pr_waits_for_an_earlier_pending_one_on_its_file() {
     pass(&env, &gh);
     assert!(events(&env, &behind, "rebase_requested").is_empty());
     assert_eq!(events(&env, &apart, "pr_merged").len(), 1);
-}
-
-#[test]
-fn two_behind_prs_on_different_files_are_both_sent_back_in_one_pass() {
-    let env = Env::initialized();
-    let gh = fake_gh(&env);
-    setup(&env);
-    let (a, _, _) = shipped(&env, &gh, 1, "a.rs");
-    let (b, _, _) = shipped(&env, &gh, 2, "b.rs");
-    commit_file(&env.repo, "a.rs", "// main's a.rs\n");
-    commit_file(&env.repo, "b.rs", "// main's b.rs\n");
-    git(&env.repo, &["push", "-q", "origin", "main"]);
-    pass(&env, &gh);
-    assert_eq!(state(&env, &a), "development");
-    assert_eq!(state(&env, &b), "development");
 }
 
 #[test]
@@ -1778,19 +1749,6 @@ fn with_update_conflicts_a_clean_green_pr_merges_without_a_rebase() {
     assert_eq!(events(&env, &clean, "pr_merged").len(), 1);
     assert!(events(&env, &clean, "rebase_requested").is_empty());
     assert_eq!(events(&env, &conflicting, "rebase_requested").len(), 1);
-}
-
-#[test]
-fn by_default_a_pr_behind_on_its_files_is_still_rebased() {
-    let env = Env::initialized();
-    let gh = fake_gh(&env);
-    setup(&env);
-    let (behind, _, _) = shipped(&env, &gh, 1, "a.rs");
-    commit_file(&env.repo, "a.rs", "// main's a.rs\n");
-    git(&env.repo, &["push", "-q", "origin", "main"]);
-    pass(&env, &gh);
-    assert!(events(&env, &behind, "pr_merged").is_empty());
-    assert_eq!(events(&env, &behind, "rebase_requested").len(), 1);
 }
 
 #[test]

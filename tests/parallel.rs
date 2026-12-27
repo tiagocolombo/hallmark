@@ -1,11 +1,9 @@
 //! Each phase runs several items at once, per `[parallel]` (ADR 0026).
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::{Env, commit_file, git};
-use serde_json::json;
+use crate::common::{Env, commit_file, git};
+use serde_json::{Value, json};
 
 /// Sets the gates (a top-level key) and appends a `[parallel]` table.
 fn set_config(repo: &Path, gates: &str, parallel: &str) {
@@ -65,16 +63,27 @@ fn each_phase_takes_up_to_its_parallel_count() {
     assert_eq!(claim("d"), None, "still two at once");
 }
 
-// Unix only: the gate sleeps, and the timing shows the checks overlap.
+// Unix only: each gate waits until both have started, which only happens when
+// the checks overlap. One after the other, the first would wait until its
+// limit and fail.
 #[cfg(unix)]
 #[test]
 fn the_daemon_runs_checks_side_by_side() {
     let env = Env::initialized();
-    set_config(&env.repo, "gates = [\"sleep 3\"]", "checks = 2");
+    let started = env.root.join("started");
+    std::fs::create_dir(&started).unwrap();
+    let gate = format!(
+        "touch '{d}'/$$; until [ $(ls '{d}' | wc -l) -ge 2 ]; do sleep 0.1; done",
+        d = started.display()
+    );
+    set_config(
+        &env.repo,
+        &format!("gates = [\"{gate}\"]\ngates_timeout = \"15s\""),
+        "checks = 2",
+    );
     let (a, _) = ready(&env, "First");
     let (b, _) = ready(&env, "Second");
     let script = env.script(json!([]));
-    let started = std::time::Instant::now();
     let out = env
         .cmd(&env.root)
         .env("HALL_RUNNER", format!("fake:{}", script.display()))
@@ -93,19 +102,27 @@ fn the_daemon_runs_checks_side_by_side() {
             .unwrap_or("")
             .to_string()
     };
-    let deadline = started + std::time::Duration::from_secs(12);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
     while (state(&a) == "checks" || state(&b) == "checks") && std::time::Instant::now() < deadline {
         hallmark::daemon::nap(std::time::Duration::from_millis(100));
     }
-    let took = started.elapsed();
     let _ = env.cmd(&env.root).args(["daemon", "stop"]).output();
     assert_ne!(state(&a), "checks");
     assert_ne!(state(&b), "checks");
-    // One after the other would take over 6s; side by side, about 3.
-    assert!(
-        took < std::time::Duration::from_millis(5500),
-        "took {took:?}"
-    );
+    for id in [&a, &b] {
+        let journal = env
+            .repo
+            .join(".git/hallmark/items")
+            .join(id)
+            .join("events.jsonl");
+        let checks = std::fs::read_to_string(journal)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|e| e["event"] == "checks")
+            .unwrap();
+        assert_eq!(checks["passed"], true, "{checks}");
+    }
     // Each ran in its own slot of the assay pool.
     let parent = env.repo.parent().unwrap();
     assert!(parent.join("app-assay").is_dir());

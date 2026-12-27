@@ -2,9 +2,7 @@
 //! criteria for is held until the person answers, then planned again, once.
 //! Every model run is the fake runner.
 
-mod common;
-
-use common::{Env, Reply};
+use crate::common::{Env, Reply};
 use serde_json::{Value, json};
 
 fn clear(title: &str) -> Value {

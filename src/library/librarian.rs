@@ -1140,25 +1140,6 @@ mod tests {
     }
 
     #[test]
-    fn the_digest_reads_the_added_scope_and_criteria() {
-        let mut events = journal();
-        events.push(Event::new(
-            "you",
-            Some(ItemId(42)),
-            Body::ScopeAdded {
-                request: "Cap retries at 6".into(),
-                criteria: vec!["stops after 6 attempts".into()],
-                reason: None,
-                plan: None,
-            },
-        ));
-        let item = crate::event::fold(ItemId(42), &events).unwrap();
-        let d = digest(&item, &events, &[]);
-        assert!(d.contains("Added scope: Cap retries at 6"), "{d}");
-        assert!(d.contains("- stops after 6 attempts"), "{d}");
-    }
-
-    #[test]
     fn a_long_request_is_clipped_but_not_its_scope_or_criteria() {
         let mut events = journal();
         if let Body::Created { request, .. } = &mut events[0].body {

@@ -1,8 +1,6 @@
 //! The agent contract and the item lifecycle, through the real binary.
 
-mod common;
-
-use common::{Env, commit_file, git};
+use crate::common::{Env, commit_file, git};
 use serde_json::{Value, json};
 
 fn codes(v: &Value) -> &str {
@@ -177,7 +175,11 @@ fn the_worktree_command_is_configurable() {
         );
     std::fs::write(env.repo.join(".hallmark.toml"), toml).unwrap();
     let (_, wt) = env.new_item("Custom place");
-    assert!(common::p(&wt).ends_with("/wt/H-0001"), "{}", wt.display());
+    assert!(
+        crate::common::p(&wt).ends_with("/wt/H-0001"),
+        "{}",
+        wt.display()
+    );
 }
 
 #[test]
@@ -371,7 +373,7 @@ fn headless_log_defaults_to_verdicts_fixes_and_checks() {
         text.push_str(&format!("{e}\n"));
     }
     std::fs::write(&journal, text).unwrap();
-    let names = |r: &common::Reply| -> Vec<String> {
+    let names = |r: &crate::common::Reply| -> Vec<String> {
         r.json["events"]
             .as_array()
             .unwrap_or_else(|| panic!("{}", r.stdout))
@@ -380,7 +382,7 @@ fn headless_log_defaults_to_verdicts_fixes_and_checks() {
             .collect()
     };
     let headless = |args: &[&str]| {
-        common::reply(
+        crate::common::reply(
             env.cmd(&env.repo)
                 .env("HALL_HEADLESS", "1")
                 .args(args)
@@ -456,7 +458,7 @@ fn headless_fixers_may_not_ready_retry_or_drop() {
             .args(&args)
             .output()
             .unwrap();
-        let r = common::reply(out);
+        let r = crate::common::reply(out);
         assert_eq!((r.code, codes(&r.json)), (5, "GATE_DENIED"), "{args:?}");
         assert_eq!(
             r.json["error"]["next"],
@@ -485,7 +487,7 @@ fn adopt_turns_a_branch_into_an_item() {
     assert_eq!(r.code, 0, "{}", r.stdout);
     assert_eq!(r.json["title"], "New billing");
     assert_eq!(r.json["created"], true);
-    assert_eq!(r.json["worktree"], common::p(&env.repo));
+    assert_eq!(r.json["worktree"], crate::common::p(&env.repo));
     let again = env.hall(&env.repo, &["adopt"]);
     assert_eq!(
         (again.json["created"].as_bool(), again.json["id"].as_str()),

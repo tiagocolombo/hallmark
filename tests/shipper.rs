@@ -1,11 +1,8 @@
 //! Workstream C: the shipper (the Dispatch Dock), `hall export` and
 //! `hall history`. Ships go to a local bare remote, never to GitHub.
 
-mod c_support;
-mod common;
-
-use c_support::*;
-use common::{Env, commit_file, git, p};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, git, p};
 use hallmark::findings::{Lens, PriorStatus, Severity};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
@@ -991,11 +988,11 @@ fn export_includes_what_each_run_did() {
     std::fs::create_dir_all(&runs).unwrap();
     // The fixture's run began here; a resume command cds only into a
     // directory that exists.
-    common::make_spike_dir(&env);
+    crate::common::make_spike_dir(&env);
     // An older run's result, then a stream that timed out (ADR 0041).
     std::fs::write(
         runs.join("20261012T213749-reviewer.json"),
-        common::fixture("claude/print_result.json"),
+        crate::common::fixture("claude/print_result.json"),
     )
     .unwrap();
     let end = hallmark::trace::RunEnd {
@@ -1004,7 +1001,7 @@ fn export_includes_what_each_run_did() {
     };
     std::fs::write(
         runs.join("20261012T215146-fixer.jsonl"),
-        common::fixture("claude/stream.jsonl") + &end.line(),
+        crate::common::fixture("claude/stream.jsonl") + &end.line(),
     )
     .unwrap();
     // Prompts and stderr are not runs.

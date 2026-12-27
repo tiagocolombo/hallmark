@@ -1,8 +1,6 @@
 //! `hall continue`: one verb that moves an item on from wherever it waits.
 
-mod common;
-
-use common::{Env, commit_file};
+use crate::common::{Env, commit_file};
 
 #[test]
 fn continue_does_what_the_item_needs() {

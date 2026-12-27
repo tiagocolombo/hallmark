@@ -3,15 +3,10 @@
 //! and the shipper updates the PR instead of opening a new one. `gh` is a
 //! fake shell script, so these run on Unix only.
 
-#![cfg(unix)]
-
-mod c_support;
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use c_support::*;
-use common::{Env, commit_file, git, p};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, git, p};
 use serde_json::{Value, json};
 
 const URL: &str = "https://github.com/acme/app/pull/1";

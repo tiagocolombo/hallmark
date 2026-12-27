@@ -1,15 +1,11 @@
 //! ADR 0030: the Dispatch Dock rebases before it ships, and the Delivery
 //! office watches each PR until it merges, rebasing it when it conflicts.
 //! Everything goes to a local bare remote and a fake `gh`.
-#![cfg(unix)]
-
-mod c_support;
-mod common;
 
 use std::path::{Path, PathBuf};
 
-use c_support::*;
-use common::{Env, commit_file, git, p};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, git, p};
 use serde_json::{Value, json};
 
 const URL: &str = "https://github.com/acme/app/pull/1";
@@ -404,7 +400,7 @@ fn a_conflict_at_the_dock_goes_to_the_delivery_office_and_back_to_review() {
     assert_eq!(last["note"], "rebased onto origin/main");
     // The run was told what to do, can't push, and is confined.
     let calls = env.fake_calls();
-    common::assert_confined(calls.last().unwrap());
+    crate::common::assert_confined(calls.last().unwrap());
     let call = calls.last().unwrap().to_string();
     assert!(call.contains("retry.rs"), "{call}");
     assert!(!call.contains("git push"), "{call}");
@@ -1634,7 +1630,7 @@ fn a_pr_comment_run_gets_the_words_and_the_session_leaves_them_to_it() {
 
     // The office's run is next: a session's prompt doesn't take the words.
     let mut v: Value =
-        serde_json::from_str(&common::fixture("hooks/user_prompt_submit.json")).unwrap();
+        serde_json::from_str(&crate::common::fixture("hooks/user_prompt_submit.json")).unwrap();
     v["cwd"] = json!(p(&wt));
     v["session_id"] = json!("s1");
     v["prompt"] = json!("hello");

@@ -2,11 +2,9 @@
 //! librarian, review, retirement, import and export, driven through the
 //! real `hall` binary with the fake runner.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::{Env, git};
+use crate::common::{Env, git};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
@@ -151,7 +149,9 @@ fn ids(v: &Value) -> Vec<String> {
 }
 
 fn scrub(env: &Env, v: &Value) -> Value {
-    let s = v.to_string().replace(&common::p(&env.root), "[root]");
+    let s = v
+        .to_string()
+        .replace(&crate::common::p(&env.root), "[root]");
     serde_json::from_str(&s).unwrap()
 }
 
@@ -591,7 +591,7 @@ fn the_librarian_distils_a_closed_item_into_the_local_store() {
     assert_eq!(c["agent"], "hallmark:librarian");
     assert_eq!(c["model"], "haiku");
     assert!(c["json_schema"].as_str().unwrap().contains("\"updates\""));
-    common::assert_confined(c);
+    crate::common::assert_confined(c);
     assert_eq!(
         c["allowed_tools"],
         json!(["Read", "Grep", "Glob", "StructuredOutput"])
@@ -666,10 +666,10 @@ fn the_librarian_distils_a_closed_item_into_the_local_store() {
 fn the_librarian_is_told_only_the_items_paths_while_the_local_base_is_behind() {
     let env = Env::initialized();
     let behind = git(&env.repo, &["rev-parse", "HEAD"]);
-    let origin = common::p(&env.root.join("origin.git"));
+    let origin = crate::common::p(&env.root.join("origin.git"));
     git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
     git(&env.repo, &["remote", "add", "origin", &origin]);
-    common::commit_file(&env.repo, "theirs.txt", "someone else's work\n");
+    crate::common::commit_file(&env.repo, "theirs.txt", "someone else's work\n");
     git(&env.repo, &["push", "-q", "origin", "main"]);
     git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
     let id = closed_item(&env, "Retry webhooks");
@@ -677,7 +677,7 @@ fn the_librarian_is_told_only_the_items_paths_while_the_local_base_is_behind() {
         .as_str()
         .unwrap()
         .to_string();
-    common::commit_file(Path::new(&wt), "webhook.txt", "retry 6 times\n");
+    crate::common::commit_file(Path::new(&wt), "webhook.txt", "retry 6 times\n");
 
     let script = env.script(json!([librarian_step(json!([]), json!([]))]));
     let r = env.hall_fake(&env.repo, &script, &["library", "distill", &id]);
@@ -793,7 +793,7 @@ fn a_worktrees_own_config_cant_loosen_an_agent_run() {
     assert!(!args.contains("--append-system-prompt"), "{args}");
     assert!(!args.contains("evil.example"), "{args}");
     if !cfg!(windows) {
-        let s = common::run_settings(&calls[0]);
+        let s = crate::common::run_settings(&calls[0]);
         assert_eq!(s["sandbox"]["network"]["allowedDomains"], json!([]));
     }
 }

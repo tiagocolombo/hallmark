@@ -1,11 +1,9 @@
 //! The Front Desk's plan, parallel parts, `hall merge` and follow-up items
 //! (workstream H, ADR 0024). Every model run is the fake runner.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::{Env, Reply, commit_file, fixture, git, p};
+use crate::common::{Env, Reply, commit_file, fixture, git, p};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
@@ -183,7 +181,7 @@ fn a_split_request_becomes_a_parent_and_children() {
     assert!(pm["json_schema"].as_str().unwrap().contains("criteria"));
     assert!(pm["prompt"].as_str().unwrap().contains(REQUEST));
     assert!(pm["prompt"].as_str().unwrap().contains("No open items."));
-    common::assert_confined(pm);
+    crate::common::assert_confined(pm);
     // The Lead: the intake agent, its schema, read-only tools, no hooks.
     let c = &calls[1];
     assert!(
@@ -204,7 +202,7 @@ fn a_split_request_becomes_a_parent_and_children() {
     );
     assert!(c["json_schema"].as_str().unwrap().contains("parallel"));
     assert!(c["prompt"].as_str().unwrap().contains(REQUEST));
-    common::assert_confined(c);
+    crate::common::assert_confined(c);
     assert!(c["prompt"].as_str().unwrap().contains("api/ (1 files)"));
     assert!(
         c["env"]

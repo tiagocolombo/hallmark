@@ -1,9 +1,7 @@
 //! The Stage 2 foundation: leases, `hall next`, `hall findings`, and a
 //! daemon pass with the fake runner.
 
-mod common;
-
-use common::{Env, commit_file};
+use crate::common::{Env, commit_file, git, p};
 use serde_json::json;
 
 #[test]
@@ -93,9 +91,45 @@ fn every_schema_is_served() {
         "watch-line",
         "stats",
         "eval",
+        "budget",
+        "notify",
+        "statusline",
     ] {
         let r = env.hall(&env.root, &["schema", name]);
         assert_eq!(r.code, 0, "{name}");
         assert!(r.json["schema"].is_object(), "{name}");
     }
+}
+
+/// One git process finds what three did: from the root, a subdirectory and
+/// a linked worktree.
+#[test]
+fn a_repo_is_found_from_anywhere_in_it() {
+    let env = Env::initialized();
+    let (_, wt) = env.new_item("Somewhere");
+    for root in [&env.repo, &wt] {
+        let sub = root.join("a").join("b");
+        std::fs::create_dir_all(&sub).unwrap();
+        for at in [root, &sub] {
+            let place = hallmark::git::place(at).unwrap();
+            assert_eq!(p(&place.toplevel), p(root));
+            assert_eq!(p(&place.main_root), p(&env.repo));
+            assert_eq!(p(&place.common_dir), p(&env.repo.join(".git")));
+            let listed = hallmark::git::worktrees(at).unwrap();
+            assert_eq!(p(&place.main_root), p(&listed[0].path));
+        }
+    }
+    assert!(hallmark::git::place(&env.root).is_err());
+
+    // Where the shared directory isn't named `.git`, it is the main root.
+    git(&env.root, &["clone", "-q", "--bare", "app", "app.git"]);
+    let bare = env.root.join("app.git");
+    git(&bare, &["worktree", "add", "-q", "../linked"]);
+    let linked = env.root.join("linked");
+    let place = hallmark::git::place(&linked).unwrap();
+    assert_eq!(p(&place.toplevel), p(&linked));
+    assert_eq!(p(&place.common_dir), p(&bare));
+    assert_eq!(p(&place.main_root), p(&bare));
+    let listed = hallmark::git::worktrees(&linked).unwrap();
+    assert_eq!(p(&place.main_root), p(&listed[0].path));
 }

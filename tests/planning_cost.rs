@@ -1,9 +1,7 @@
 //! An item's share of what planning it cost (ADR 0076). Every model run is
 //! the fake runner.
 
-mod common;
-
-use common::Env;
+use crate::common::Env;
 use serde_json::{Value, json};
 
 fn pm(cost: f64) -> Value {

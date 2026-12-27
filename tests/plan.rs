@@ -1,11 +1,9 @@
 //! `hall plan` (ADR 0068): a list of requests planned together, recorded and
 //! shown. Every model run is the fake runner.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::{Env, Reply, commit_file, git};
+use crate::common::{Env, Reply, commit_file, git};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
@@ -180,7 +178,7 @@ fn a_file_of_dash_is_stdin() {
         .write_stdin("Retry webhooks\n\nShow the retries\n")
         .output()
         .unwrap();
-    let r = common::reply(out);
+    let r = crate::common::reply(out);
     assert_eq!(r.code, 0, "{}", r.stdout);
     let s = &r.json["plan"]["stories"];
     assert_eq!(s[0]["request"], "Retry webhooks", "{}", r.stdout);
@@ -193,7 +191,7 @@ fn a_list_is_planned_against_the_open_items() {
     let r = env.hall(&env.repo, &["new", "Retry deliveries", "--no-split"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
     let wt = std::path::PathBuf::from(r.json["worktree"].as_str().unwrap());
-    common::commit_file(&wt, "hooks.rs", "fn retry() {}\n");
+    crate::common::commit_file(&wt, "hooks.rs", "fn retry() {}\n");
     let before = env.journal("H-0001");
     let r = env.hall_fake(
         &env.repo,

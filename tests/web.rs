@@ -1,14 +1,12 @@
 //! `hall web` (ADR 0052): the page, the token and host checks, and the API
 //! that runs hall's own commands for it.
 
-mod common;
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use common::{Env, commit_file};
+use crate::common::{Env, commit_file};
 use serde_json::{Value, json};
 
 /// A running `hall web`, stopped when dropped.
@@ -114,7 +112,7 @@ impl Web {
 }
 
 fn path(env: &Env) -> String {
-    common::p(&env.repo)
+    crate::common::p(&env.repo)
 }
 
 #[test]
@@ -236,7 +234,7 @@ fn the_page_lists_every_open_item_when_the_main_checkout_is_one() {
     };
     assert_eq!(listed(), std::slice::from_ref(&other));
 
-    common::git(&env.repo, &["checkout", "-q", "-b", "side"]);
+    crate::common::git(&env.repo, &["checkout", "-q", "-b", "side"]);
     let r = env.hall(&env.repo, &["adopt", "--title", "Adopted here"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
     let here = r.json["id"].as_str().unwrap().to_string();
@@ -300,7 +298,7 @@ fn a_setting_saved_from_the_page_is_just_its_value() {
 fn a_runs_steps_come_back_as_lines_before_the_reply() {
     let env = Env::initialized();
     let (id, _) = env.new_item("Traced");
-    common::make_spike_dir(&env);
+    crate::common::make_spike_dir(&env);
     let runs = env.repo.join(".git/hallmark/items").join(&id).join("runs");
     std::fs::create_dir_all(&runs).unwrap();
     let end = hallmark::trace::RunEnd {
@@ -313,7 +311,7 @@ fn a_runs_steps_come_back_as_lines_before_the_reply() {
     .line();
     std::fs::write(
         runs.join("20261012T215146-fixer.jsonl"),
-        format!("{}{end}", common::fixture("claude/stream.jsonl")),
+        format!("{}{end}", crate::common::fixture("claude/stream.jsonl")),
     )
     .unwrap();
     let web = start(&env);
@@ -356,7 +354,7 @@ fn it_refuses_what_a_person_does_not_run_from_a_page() {
     // Only a repo the app shows.
     let elsewhere = env.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    let (code, r) = web.run(&common::p(&elsewhere), &["status"]);
+    let (code, r) = web.run(&crate::common::p(&elsewhere), &["status"]);
     assert_eq!(code, 400);
     assert_eq!(r["error"]["code"], "NOT_A_REPO");
     let (code, r) = web.run(&path(&env), &["no-such-command"]);
@@ -388,13 +386,13 @@ fn the_diff_is_the_items_branch_against_its_base() {
 
 /// An origin whose `main` is one commit (`theirs.txt`) ahead of the local one.
 fn origin_ahead(env: &Env) {
-    let behind = common::git(&env.repo, &["rev-parse", "HEAD"]);
-    let origin = common::p(&env.root.join("origin.git"));
-    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
-    common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    let behind = crate::common::git(&env.repo, &["rev-parse", "HEAD"]);
+    let origin = crate::common::p(&env.root.join("origin.git"));
+    crate::common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    crate::common::git(&env.repo, &["remote", "add", "origin", &origin]);
     commit_file(&env.repo, "theirs.txt", "someone else's work\n");
-    common::git(&env.repo, &["push", "-q", "origin", "main"]);
-    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    crate::common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    crate::common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
 }
 
 /// The `/api/diff` reply for an item.
@@ -415,7 +413,7 @@ fn a_backlog_item_has_an_empty_diff() {
     let r = env.hall(&env.repo, &["new", "--title", "Later", "--backlog"]);
     assert_eq!(r.code, 0, "{}", r.stdout);
     // With the main checkout on another branch, `main...` would show its work.
-    common::git(&env.repo, &["switch", "-q", "-c", "other"]);
+    crate::common::git(&env.repo, &["switch", "-q", "-c", "other"]);
     commit_file(&env.repo, "other.txt", "not the item's\n");
     let d = diff_of(&env, r.json["id"].as_str().unwrap());
     assert_eq!(d["lines"], serde_json::json!([]), "{d}");
@@ -443,12 +441,12 @@ fn landed_diff(how: &str) -> String {
     origin_ahead(&env);
     let (id, wt) = env.new_item("Landed");
     commit_file(&wt, "webhook.txt", "retry 6 times\n");
-    let behind = common::git(&env.repo, &["rev-parse", "main"]);
-    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    let behind = crate::common::git(&env.repo, &["rev-parse", "main"]);
+    crate::common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
     let branch = format!("hm/{id}-landed");
-    common::git(&env.repo, &["merge", "-q", "--no-edit", how, &branch]);
-    common::git(&env.repo, &["push", "-q", "origin", "main"]);
-    common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
+    crate::common::git(&env.repo, &["merge", "-q", "--no-edit", how, &branch]);
+    crate::common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    crate::common::git(&env.repo, &["reset", "-q", "--hard", behind.trim()]);
     diff_of(&env, &id)["lines"].to_string()
 }
 
@@ -468,21 +466,21 @@ fn an_item_fast_forwarded_into_origin_still_shows_its_changes() {
 
 /// Commits `name` on origin's `main`, leaving the local one where it was.
 fn origin_moves(env: &Env, name: &str) {
-    let behind = common::git(&env.repo, &["rev-parse", "main"]);
-    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    let behind = crate::common::git(&env.repo, &["rev-parse", "main"]);
+    crate::common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
     commit_file(&env.repo, name, "someone else's work\n");
-    common::git(&env.repo, &["push", "-q", "origin", "main"]);
-    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+    crate::common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    crate::common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
 }
 
 /// Merges `branch` into origin's `main` with `how`, leaving the local one where
 /// it was.
 fn land(env: &Env, how: &str, branch: &str) {
-    let behind = common::git(&env.repo, &["rev-parse", "main"]);
-    common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
-    common::git(&env.repo, &["merge", "-q", "--no-edit", how, branch]);
-    common::git(&env.repo, &["push", "-q", "origin", "main"]);
-    common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
+    let behind = crate::common::git(&env.repo, &["rev-parse", "main"]);
+    crate::common::git(&env.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    crate::common::git(&env.repo, &["merge", "-q", "--no-edit", how, branch]);
+    crate::common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    crate::common::git(&env.repo, &["reset", "-q", "--hard", &behind]);
 }
 
 /// Without a reflog (the sweeper deletes it with the branch), only the merge
@@ -495,14 +493,17 @@ fn a_merged_items_diff_needs_no_reflog_and_ignores_later_merges() {
     commit_file(&wt, "webhook.txt", "retry 6 times\n");
     let branch = format!("hm/{id}-landed");
     land(&env, "--no-ff", &branch);
-    common::git(&env.repo, &["branch", "later", "origin/main"]);
-    common::git(&env.repo, &["switch", "-q", "later"]);
+    crate::common::git(&env.repo, &["branch", "later", "origin/main"]);
+    crate::common::git(&env.repo, &["switch", "-q", "later"]);
     commit_file(&env.repo, "later.txt", "merged after the item\n");
-    common::git(&env.repo, &["switch", "-q", "main"]);
+    crate::common::git(&env.repo, &["switch", "-q", "main"]);
     land(&env, "--no-ff", "later");
     let full = format!("refs/heads/{branch}");
-    common::git(&env.repo, &["reflog", "expire", "--expire=all", &full]);
-    assert_eq!(common::git(&env.repo, &["reflog", "show", &full]), "");
+    crate::common::git(&env.repo, &["reflog", "expire", "--expire=all", &full]);
+    assert_eq!(
+        crate::common::git(&env.repo, &["reflog", "show", &full]),
+        ""
+    );
     let text = diff_of(&env, &id)["lines"].to_string();
     assert!(text.contains("+retry 6 times"), "{text}");
     assert!(!text.contains("theirs.txt"), "{text}");
@@ -517,7 +518,7 @@ fn rebased_diff(how: &[&str]) -> String {
     let (id, wt) = env.new_item("Landed");
     commit_file(&wt, "webhook.txt", "retry 6 times\n");
     origin_moves(&env, "newer.txt");
-    common::git(&wt, how);
+    crate::common::git(&wt, how);
     land(&env, "--ff-only", &format!("hm/{id}-landed"));
     diff_of(&env, &id)["lines"].to_string()
 }
@@ -541,7 +542,7 @@ fn a_branch_reset_to_a_newer_base_has_no_changes_of_its_own() {
     let (id, wt) = env.new_item("Restarted");
     commit_file(&wt, "webhook.txt", "retry 6 times\n");
     origin_moves(&env, "newer.txt");
-    common::git(&wt, &["reset", "-q", "--hard", "origin/main"]);
+    crate::common::git(&wt, &["reset", "-q", "--hard", "origin/main"]);
     assert_eq!(diff_of(&env, &id)["lines"], serde_json::json!([]));
 }
 
@@ -553,7 +554,7 @@ fn a_reset_that_drops_the_last_commit_keeps_the_earlier_ones() {
     let (id, wt) = env.new_item("Trimmed");
     commit_file(&wt, "webhook.txt", "retry 6 times\n");
     commit_file(&wt, "dropped.txt", "not wanted\n");
-    common::git(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+    crate::common::git(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
     land(&env, "--ff-only", &format!("hm/{id}-trimmed"));
     let text = diff_of(&env, &id)["lines"].to_string();
     assert!(text.contains("+retry 6 times"), "{text}");
@@ -571,14 +572,14 @@ fn a_new_item_with_no_commits_shows_no_changes() {
 #[test]
 fn unpushed_commits_on_the_local_base_are_not_the_items() {
     let env = Env::initialized();
-    let origin = common::p(&env.root.join("origin.git"));
-    common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
-    common::git(&env.repo, &["remote", "add", "origin", &origin]);
-    common::git(&env.repo, &["push", "-q", "origin", "main"]);
+    let origin = crate::common::p(&env.root.join("origin.git"));
+    crate::common::git(&env.root, &["init", "-q", "--bare", "-b", "main", &origin]);
+    crate::common::git(&env.repo, &["remote", "add", "origin", &origin]);
+    crate::common::git(&env.repo, &["push", "-q", "origin", "main"]);
     commit_file(&env.repo, "unpushed.txt", "not on origin yet\n");
     let (id, wt) = env.new_item("Local");
     // Start the item from the local main, as adopting such a branch would.
-    common::git(&wt, &["reset", "-q", "--hard", "main"]);
+    crate::common::git(&wt, &["reset", "-q", "--hard", "main"]);
     commit_file(&wt, "webhook.txt", "retry 6 times\n");
     let d = diff_of(&env, &id);
     assert_eq!(d["range"], format!("main...hm/{id}-local").as_str());

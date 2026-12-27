@@ -3,9 +3,7 @@
 //! docs/configuration.md. A new command or setting fails here until it is
 //! documented.
 
-mod common;
-
-use common::Env;
+use crate::common::Env;
 use serde_json::Value;
 
 fn doc(name: &str) -> String {

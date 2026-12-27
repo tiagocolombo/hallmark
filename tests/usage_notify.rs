@@ -3,14 +3,12 @@
 //! the network (HTTP channels point at a local listener; desktop
 //! notifications go to `HALL_NOTIFY_LOG`).
 
-mod common;
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::mpsc;
 
-use common::{Env, commit_file, p};
+use crate::common::{Env, commit_file, p};
 use hallmark::budget::Level;
 use hallmark::item::ItemId;
 use hallmark::repo::Repo;
@@ -744,7 +742,7 @@ fn an_answer_resumes_the_asking_session() {
     );
     assert_eq!(calls[0]["role"], "resume");
     assert_eq!(calls[0]["room"], "workshop");
-    common::assert_confined(&calls[0]);
+    crate::common::assert_confined(&calls[0]);
     assert_eq!(p(Path::new(calls[0]["cwd"].as_str().unwrap())), p(&wt));
     let j = env.journal(&id);
     let delivered = events(&j, "answer_delivered");
@@ -1085,14 +1083,4 @@ fn the_status_line() {
         r.stdout,
         format!("app · {id} development · ⚑ 1 needs you\n")
     );
-}
-
-#[test]
-fn schemas_are_served() {
-    let env = Env::new();
-    for name in ["budget", "notify", "statusline"] {
-        let r = env.hall(&env.root, &["schema", name]);
-        assert_eq!(r.code, 0, "{name}");
-        assert!(r.json["schema"].is_object(), "{name}");
-    }
 }

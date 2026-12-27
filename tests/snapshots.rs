@@ -1,9 +1,7 @@
 //! Snapshots of the JSON agents read. A change here is a change to the
 //! agent contract: review it with `cargo insta review`.
 
-mod common;
-
-use common::{Env, commit_file, fixture, p};
+use crate::common::{Env, commit_file, fixture, p};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 

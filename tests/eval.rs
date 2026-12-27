@@ -1,11 +1,8 @@
 //! `hall eval` (ADR 0065): today's reviewer replayed on the changes the
 //! loop got wrong, scored against what the revert touched.
 
-mod c_support;
-mod common;
-
-use c_support::*;
-use common::{Env, commit_file, git};
+use crate::c_support::*;
+use crate::common::{Env, commit_file, git};
 use hallmark::event::Body;
 use insta::assert_json_snapshot;
 use serde_json::json;

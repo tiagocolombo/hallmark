@@ -1423,27 +1423,35 @@ mod tests {
                 e.source = "repo".into();
             }
         }
-        // Find the phone question: the answer that picks "None" there.
-        let mut found = false;
-        for at in 0..ENTER.len() {
-            let mut answers = ENTER.to_vec();
-            answers[at] = "4";
-            let (plan, out) = run_with(&ctx, Ask::SETUP, &answers);
-            let Ok(plan) = plan else { continue };
-            if plan.phone == Phone::Off && out.contains("Phone notifications") {
-                found = true;
-                assert!(
-                    plan.changes
-                        .iter()
-                        .any(|c| c.key == "notify.phone" && c.value.is_none())
-                );
-                let d = plan.changes.iter().find(|c| c.key == "notify.desktop");
-                assert_eq!(d.map(|c| c.scope), Some(Scope::Repo));
-                assert!(d.is_some_and(|c| c.value.is_some()));
-                break;
+        // "None" to the phone question. The answers it reads before that one
+        // are counted by letting them run out: the wizard stops at the first
+        // question with no answer, so its place is found by halving.
+        let asked = |n: usize| {
+            let (_, out) = run_with(&ctx, Ask::SETUP, &ENTER[..n]);
+            out.contains("Phone notifications")
+        };
+        let (mut before, mut after) = (0, ENTER.len());
+        while after - before > 1 {
+            let mid = (before + after) / 2;
+            if asked(mid) {
+                after = mid;
+            } else {
+                before = mid;
             }
         }
-        assert!(found);
+        let mut answers = ENTER.to_vec();
+        answers[after] = "4";
+        let (plan, _) = run_with(&ctx, Ask::SETUP, &answers);
+        let plan = plan.unwrap();
+        assert_eq!(plan.phone, Phone::Off);
+        assert!(
+            plan.changes
+                .iter()
+                .any(|c| c.key == "notify.phone" && c.value.is_none())
+        );
+        let d = plan.changes.iter().find(|c| c.key == "notify.desktop");
+        assert_eq!(d.map(|c| c.scope), Some(Scope::Repo));
+        assert!(d.is_some_and(|c| c.value.is_some()));
     }
 
     #[test]

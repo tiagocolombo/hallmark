@@ -1,9 +1,7 @@
 //! `hall extensions`: skill packs by other authors, their credits, and the
 //! roles that follow them (ADR 0038).
 
-mod common;
-
-use common::{Env, git, p, reply};
+use crate::common::{Env, git, p, reply};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 

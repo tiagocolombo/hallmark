@@ -1,11 +1,9 @@
 //! `hall setup claude`: the plugin install plan and `--statusline`
 //! (docs/decisions/0009, 0023). No real `claude` runs here.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::{Env, Reply, p};
+use crate::common::{Env, Reply, p};
 use insta::assert_json_snapshot;
 use serde_json::{Value, json};
 
