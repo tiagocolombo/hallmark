@@ -990,15 +990,25 @@ fn journal_pane(f: &mut Frame, area: Rect, app: &App, full: bool) {
         }
     }
     if full {
+        // A backlog item gets its branch and worktree from `hall start`.
+        let unstarted = item.worktree.is_empty();
+        let branch = match item.branch.as_str() {
+            "" => String::new(),
+            b => format!(" · branch {b}"),
+        };
         lines.push(Line::from(vec![
             Span::styled(format!("{} ", item.state.room()), fg(DIM)),
             Span::raw(format!(
-                "· round {} · rejected {} · branch {}",
-                item.round, item.rejects, item.branch
+                "· round {} · rejected {}{branch}",
+                item.round, item.rejects
             )),
         ]));
-        let mut where_ = format!("worktree {}", app.show_path(&item.worktree));
-        if !std::path::Path::new(&item.worktree).is_dir() {
+        let mut where_ = if unstarted {
+            "no branch or worktree yet".to_string()
+        } else {
+            format!("worktree {}", app.show_path(&item.worktree))
+        };
+        if !unstarted && !std::path::Path::new(&item.worktree).is_dir() {
             where_.push_str(" (gone)");
         }
         if let Some(pr) = &item.pr_url {
