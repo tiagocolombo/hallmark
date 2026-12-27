@@ -107,6 +107,7 @@ impl RawStory {
             text,
             options,
             default,
+            answer: None,
         })
     }
 }
@@ -566,8 +567,6 @@ impl Outcome {
     }
 }
 
-/// A list of requests, planned: the stories, the checked decisions, what the
-/// checks changed, and the runs.
 /// Why a list wasn't planned.
 pub struct ListStop {
     pub error: crate::error::HallError,
@@ -578,6 +577,8 @@ pub struct ListStop {
 /// At most this many questions per plan: the PM can't ask about everything.
 pub const MAX_QUESTIONS: usize = 5;
 
+/// A list of requests, planned: the stories, the checked decisions, what the
+/// checks changed, and the runs.
 pub struct ListOutcome {
     pub stories: Vec<Planned>,
     pub decisions: Vec<Step>,
@@ -610,6 +611,14 @@ fn list(
     use crate::commands::plan::failed;
     use crate::error::ErrorCode;
     const AGAIN: &str = "hall plan \"<request>\" \"<request>\"";
+    // Without `ask_person` the plan exists already, and stays as it is.
+    let failed = |code, why: &str| match ask_person {
+        true => failed(code, why),
+        false => crate::error::HallError::new(code, why).next(match code {
+            ErrorCode::BudgetExceeded => vec!["hall budget"],
+            _ => vec!["hall doctor"],
+        }),
+    };
     if !runner_available() {
         return Err(failed(ErrorCode::CommandFailed, "claude was not found"));
     }
@@ -642,15 +651,24 @@ fn list(
             Ran::Answered(v) => Ok(v),
             Ran::Limited(why, _) => {
                 *limited = true;
-                Err(failed(
-                    ErrorCode::RunFailed,
-                    &format!("{why}; run `hall plan` again after the reset"),
-                )
-                .next([AGAIN, "hall inbox"]))
+                let (then, next) = match ask_person {
+                    true => (
+                        "run `hall plan` again after the reset",
+                        vec![AGAIN, "hall inbox"],
+                    ),
+                    false => (
+                        "your answers stay, and it is planned again after the reset",
+                        vec!["hall inbox"],
+                    ),
+                };
+                Err(failed(ErrorCode::RunFailed, &format!("{why}; {then}")).next(next))
             }
             Ran::Failed(why, Some(setting)) => {
-                let set = format!("hall budget --set {setting}");
-                Err(failed(ErrorCode::RunFailed, &why).next([set.as_str(), AGAIN]))
+                let mut next = vec![format!("hall budget --set {setting}")];
+                if ask_person {
+                    next.push(AGAIN.into());
+                }
+                Err(failed(ErrorCode::RunFailed, &why).next(next))
             }
             Ran::Failed(why, None) | Ran::Skipped(why) => Err(failed(ErrorCode::RunFailed, &why)),
         }
@@ -689,7 +707,16 @@ fn list(
     let mut dropped: Vec<String> = Vec::new();
     let mut stories: Vec<Planned> = Vec::new();
     for ((n, request), s) in (1..).zip(requests).zip(got.stories) {
-        let mut question = s.question().filter(|_| ask_person);
+        let mut question = s.question();
+        // Asked once: a second question would hold the story for good.
+        if !ask_person && let Some(q) = question.take() {
+            dropped.push(format!(
+                "\"{}\" was asked about again and planned without that answer, so check its \
+                 criteria: {}",
+                clip(s.title.trim(), 72),
+                q.text
+            ));
+        }
         asked += usize::from(question.is_some());
         if asked > MAX_QUESTIONS
             && let Some(q) = question.take()
@@ -1291,6 +1318,27 @@ fn glob_reaches(g: &str, plain: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_has_two_to_four_options_or_none() {
+        let asked = |options: &[&str], default: &str| {
+            let raw = RawStory {
+                question: "Per what?".into(),
+                options: options.iter().map(|o| o.to_string()).collect(),
+                default: default.into(),
+                ..Default::default()
+            };
+            let q = raw.question().unwrap();
+            (q.options.join(","), q.default)
+        };
+        let some = |d: &str| Some(d.to_string());
+        assert_eq!(asked(&["a", "b"], "b"), ("a,b".into(), some("b")));
+        assert_eq!(asked(&["a"], "a"), (String::new(), some("a")));
+        assert_eq!(asked(&["a", "b", "c", "d", "e"], ""), (String::new(), None));
+        assert_eq!(asked(&["a", " A ", "", "b"], ""), ("a,b".into(), None));
+        assert_eq!(asked(&["a", "b"], "c"), ("a,b".into(), None));
+        assert!(RawStory::default().question().is_none());
+    }
 
     fn part(title: &str, paths: &[&str]) -> Part {
         Part {

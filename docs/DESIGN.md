@@ -691,7 +691,8 @@ changes (ADR 0030).
 
 | Kind | Comes from | What waits |
 | --- | --- | --- |
-| question | `hall ask` without an answer | that item |
+| question | `hall ask` without an answer, or the Product Manager's question about a plan's story (ADR 0068) | that item; for a plan's, that story and what comes after it |
+| replan_failed | planning a plan's answered stories again failed twice | those stories, until `hall plan again` |
 | escalated | the item is `escalated`; the entry carries the escalating verdict's summary | that item |
 | ready? | the item is `awaiting_you` | nothing |
 | budget, run_failed, checks, ship_failed, conflict, feedback, ci_failed | a hold: a per-item cap, two failed runs in a row, `max_check_failures` failed checks in a row, a failed ship, a rebase the Delivery office couldn't finish, PR comments or failing CI its dev run didn't act on | that item, until `hall retry` (which, for a budget hold, grants the item more tokens); a `ci_failed` hold also clears when a re-run of the PR's checks passes (ADR 0047) |
@@ -866,8 +867,11 @@ worker (`src/replan.rs`) looks only at plans with a `waiting` file, so an
 idle tick reads no journal. Once every question has an answer it runs both
 roles over the held stories alone, with the answers in their requests, and
 records `replanned`: the new stories and decisions replace the old ones, and
-what waited for an old decision waits for the new one. A failure is recorded
-(`replan_failed`) and tried once more; a cap or a usage limit isn't one.
+what waited for an old decision waits for the new one, except that a merge
+which would now wait for itself becomes a new item. A lock file keeps the
+daemon and `hall plan again` from planning at once. A failure is recorded
+(`replan_failed`) and tried once more, after which the inbox says so; a cap or
+a usage limit isn't one.
 
 ## Parallel parts (Stage 2, ADR 0024)
 

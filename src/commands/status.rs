@@ -572,6 +572,11 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
         "question" => {
             let qid = entry.qid.clone().unwrap_or_default();
             let q = ix.question(&qid)?;
+            let plan = crate::plans::asker(&repo.hall, &qid);
+            let then = match plan {
+                Some(_) => "its story is planned again once the plan's questions are answered",
+                None => "the asking agent resumes with it",
+            };
             let mut ev = vec![format!("question: {}", entry.text)];
             let mut acts = Vec::new();
             for (i, o) in entry.options.iter().enumerate() {
@@ -579,27 +584,33 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                 ev.push(format!("[{letter}] {o}"));
                 acts.push(act(
                     &format!("hall answer {qid} {letter}"),
-                    &format!("answer \"{o}\"; the asking agent resumes with it"),
+                    &format!("answer \"{o}\"; {then}"),
                 ));
             }
             if acts.is_empty() {
                 acts.push(act(
                     &format!("hall answer {qid} \"<answer>\""),
-                    "answer in your words; the asking agent resumes with it",
+                    &format!("answer in your words; {then}"),
                 ));
             }
             if let Some(d) = &entry.default {
-                let when = q
-                    .and_then(|q| q.deadline)
-                    .map(|t| format!(" at {}", t.format("%H:%M UTC")))
-                    .unwrap_or_default();
-                ev.push(format!("default: {d}, used if nobody answers{when}"));
+                // Only a question with a deadline ever takes its default.
+                ev.push(match q.as_ref().and_then(|q| q.deadline) {
+                    Some(t) => format!(
+                        "default: {d}, used if nobody answers at {}",
+                        t.format("%H:%M UTC")
+                    ),
+                    None => format!("default: {d}, recommended; nothing is used until you answer"),
+                });
             }
-            (
-                    "An agent asked you this and waits for the answer; its session resumes once you answer.".into(),
-                    ev,
-                    acts,
-                )
+            let why = match plan {
+                Some((id, title)) => format!(
+                    "The Product Manager asked before writing criteria: {id}'s story \"{title}\" \
+                     waits for your answer, and so does what comes after it."
+                ),
+                None => "An agent asked you this and waits for the answer; its session resumes once you answer.".into(),
+            };
+            (why, ev, acts)
         }
         "session_waiting" => (
             "A Claude Code session waits for you: a permission prompt, or a reply.".into(),
@@ -658,6 +669,17 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                 ));
                 acts
             },
+        ),
+        "replan_failed" => (
+            "Your questions are answered, but planning the held stories again failed twice, so \
+             the daemon stopped trying. The answers are kept."
+                .into(),
+            vec![entry.text.clone()],
+            entry
+                .answer_with
+                .iter()
+                .map(|c| act(c, "plan the held stories again now"))
+                .collect(),
         ),
         "reverted" => {
             let mut ev = Vec::new();

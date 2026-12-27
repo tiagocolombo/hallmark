@@ -786,8 +786,8 @@ async function explain(n, e, tab) {
       ${x.default === o ? '<span class="small muted" style="margin-left:auto">the default</span>' : ''}</button>`).join('')}</div>
       <form data-form="answer" data-qid="${esc(x.qid)}" style="display:flex;flex-direction:column;gap:8px">
         <label class="field">${options.length ? 'Or answer in your words' : 'Your answer'}<textarea name="answer" rows="3" required></textarea></label>
-        <div class="row"><button class="btn primary">Answer and resume the session</button>
-        <span class="small muted">The daemon resumes the asking session with your answer.</span></div></form>` : ''}
+        <div class="row"><button class="btn primary">${x.session ? 'Answer and resume the session' : 'Answer'}</button>
+        ${x.session ? '<span class="small muted">The daemon resumes the asking session with your answer.</span>' : ''}</div></form>` : ''}
     <div class="row">${actions((x.actions || []).filter((a) => !question || !/^hall answer /.test(a.command)))}</div>`;
 }
 

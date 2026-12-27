@@ -139,7 +139,7 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
         && let Ok(id) = one.parse::<PlanId>()
     {
         let plan = plans::load(&repo.hall, id)?;
-        return Ok(shown(plan, false));
+        return Ok(shown(plans::with_answers(&repo.index()?, plan)?, false));
     }
     // Among several, a plan's ID is a mistake, not a request to pay for.
     if a.file.is_none()
@@ -164,12 +164,27 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
     Ok(shown(plan, true))
 }
 
-/// What to run for a plan's questions, when it has any.
+/// What to run for a plan's questions: answer the open ones, or once all are
+/// answered, plan the held stories again.
 pub fn answers(plan: &Plan) -> Vec<String> {
     let asked = plan.stories.iter().filter_map(|s| s.question.as_ref());
-    asked
+    let open: Vec<String> = asked
+        .filter(|q| q.answer.is_none())
         .map(|q| format!("hall answer {} <answer>", q.qid))
-        .collect()
+        .collect();
+    if open.is_empty() && !plan.held.is_empty() {
+        return vec![format!("hall plan again {}", plan.id)];
+    }
+    open
+}
+
+/// The last failure to plan the answered stories again, for the text replies.
+pub fn replan_failure(plan: &Plan) -> Option<String> {
+    let why = plan.replan_failed.last()?;
+    Some(format!(
+        "\nPlanning it again with your answers failed: {why}\nTry again: hall plan again {}\n",
+        plan.id
+    ))
 }
 
 fn shown(plan: Plan, created: bool) -> Response {
@@ -177,7 +192,6 @@ fn shown(plan: Plan, created: bool) -> Response {
         PlanState::Proposed if !plan.held.is_empty() => {
             let mut next = answers(&plan);
             next.extend([
-                format!("hall plan again {}", plan.id),
                 format!("hall plan apply {}", plan.id),
                 format!("hall plan {}", plan.id),
             ]);
@@ -303,14 +317,21 @@ impl Render for PlanOut {
                     if let (Some(d), true) = (&q.default, q.options.is_empty()) {
                         let _ = writeln!(s, "        recommended: {d}");
                     }
-                    let _ = writeln!(s, "        hall answer {} <answer>", q.qid);
+                    let _ = match &q.answer {
+                        Some(a) => writeln!(s, "        answered: {a}"),
+                        None => writeln!(s, "        hall answer {} <answer>", q.qid),
+                    };
                 }
             }
         }
-        if let Some(why) = p.replan_failed.last() {
+        let mut asked = p.stories.iter().filter_map(|x| x.question.as_ref());
+        if let Some(f) = replan_failure(p) {
+            s.push_str(&f);
+        } else if !p.held.is_empty() && asked.all(|q| q.answer.is_some()) {
             let _ = writeln!(
                 s,
-                "\nPlanning it again with your answers failed: {why}\nTry again: hall plan again {}",
+                "\nEvery question is answered: the daemon plans the held stories again, or run \
+                 hall plan again {}",
                 p.id
             );
         }
@@ -424,6 +445,76 @@ mod tests {
             plans: vec![line(1, &["Retry", "Export"]), line(2, &["Cap"])],
         };
         assert_eq!(list.render(), "P-0001  Retry · Export\nP-0002  Cap\n");
+    }
+
+    #[test]
+    fn the_text_of_a_held_plan_and_of_applying_it() {
+        use crate::intake::{Decision, Story};
+        use crate::plans::{Asked, Held, Planned, Step};
+        let plan = Plan {
+            id: PlanId(1),
+            state: PlanState::Proposed,
+            created_at: chrono::DateTime::UNIX_EPOCH,
+            stories: vec![Planned {
+                n: 1,
+                request: "Cap".into(),
+                question: Some(Asked {
+                    qid: "Q-1".into(),
+                    text: "How many?".into(),
+                    options: vec![],
+                    default: Some("Ten".into()),
+                    answer: None,
+                }),
+                story: Story {
+                    title: "Cap".into(),
+                    criteria: vec![],
+                    priority: "next".into(),
+                    reason: String::new(),
+                    duplicate_of: None,
+                },
+            }],
+            decisions: vec![Step {
+                n: 1,
+                decision: Decision::New,
+                target: None,
+                stories: vec![1],
+                after: vec![],
+                paths: vec![],
+                estimate_lines: None,
+                approach: String::new(),
+                reason: "It waits.".into(),
+            }],
+            changed: vec![],
+            applied: vec![],
+            held: vec![Held {
+                decision: 1,
+                questions: vec!["Q-1".into()],
+            }],
+            replan_failed: vec!["it timed out".into()],
+        };
+        let failed = "\nPlanning it again with your answers failed: it timed out\n\
+                      Try again: hall plan again P-0001\n";
+        let out = PlanOut {
+            created: false,
+            plan: plan.clone(),
+        };
+        assert_eq!(
+            out.render(),
+            format!(
+                "P-0001 · 1 story in 1 decision · proposed, nothing is created yet\n\
+                 \nD1 new · held for Q-1\n   It waits.\n   1. Cap [next]\n      \
+                 Q-1? How many?\n        recommended: Ten\n        \
+                 hall answer Q-1 <answer>\n{failed}"
+            )
+        );
+        let out = ApplyOut {
+            changed: false,
+            plan,
+        };
+        assert_eq!(
+            out.render(),
+            format!("Nothing more of P-0001 can be applied yet.\n\nD1 waits for Q-1\n{failed}")
+        );
     }
 
     #[test]

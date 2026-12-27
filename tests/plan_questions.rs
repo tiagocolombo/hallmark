@@ -159,7 +159,8 @@ fn the_answer_plans_the_held_story_again_once() {
     let prompt = calls[before]["prompt"].as_str().unwrap();
     assert!(
         prompt.contains(
-            "Cap it\n\nAsked: Is the cap per customer or per order?\nAnswered: Per order"
+            "Cap it\n\nAsked: Is the cap per customer or per order?\n\
+             Options: a) Per customer, b) Per order\nAnswered: Per order"
         ),
         "{prompt}"
     );
@@ -265,10 +266,170 @@ fn planning_again_that_fails_is_tried_twice_and_says_so() {
     assert_eq!(p["replan_failed"].as_array().unwrap().len(), 2);
     assert_eq!(p["held"].as_array().unwrap().len(), 2);
 
+    // Given up, the inbox says so, and so does applying.
+    let inbox = ok(&env, &["inbox"]).to_string();
+    assert!(inbox.contains("replan_failed"), "{inbox}");
+    assert!(inbox.contains("hall plan again P-0001"), "{inbox}");
+    let a = ok(&env, &["plan", "apply", "P-1"]);
+    assert_eq!(a["plan"]["replan_failed"].as_array().unwrap().len(), 2);
+
     // By hand it still works, and the failure is history.
     let r = run(&env, again(), &["plan", "again", "P-1"]);
     assert!(r.json["plan"].get("replan_failed").is_none());
     assert!(r.json["plan"].get("held").is_none());
+    let inbox = ok(&env, &["inbox"]).to_string();
+    assert!(!inbox.contains("replan_failed"), "{inbox}");
+}
+
+fn plan_file(env: &Env, name: &str) -> std::path::PathBuf {
+    env.repo.join(".git/hallmark/plans/P-0001").join(name)
+}
+
+#[test]
+fn the_inbox_never_says_a_plans_default_is_used() {
+    let env = Env::initialized();
+    three(&env);
+    let detail = ok(&env, &["inbox", "1"]).to_string();
+    assert!(detail.contains("P-0001's story"), "{detail}");
+    assert!(
+        detail.contains("recommended; nothing is used until you answer"),
+        "{detail}"
+    );
+    assert!(!detail.contains("used if nobody"), "{detail}");
+    assert!(!detail.contains("resumes"), "{detail}");
+
+    // The suggested command takes the whole default as one argument.
+    let inbox = ok(&env, &["inbox"]).to_string();
+    assert!(inbox.contains("hall answer Q-1 "), "{inbox}");
+    assert!(!inbox.contains("hall answer Q-1 Per order"), "{inbox}");
+}
+
+#[test]
+fn an_answer_shows_at_once_and_reaches_the_pm_with_its_options() {
+    let env = Env::initialized();
+    three(&env);
+    let words = "a, but only for new customers";
+    ok(&env, &["answer", "Q-1", words]);
+
+    let shown = ok(&env, &["plan", "P-1"]);
+    assert_eq!(shown["plan"]["stories"][1]["question"]["answer"], words);
+    assert_eq!(shown["next"][0], "hall plan again P-0001");
+    let a = ok(&env, &["plan", "apply", "P-1"]);
+    assert_eq!(a["next"][0], "hall plan again P-0001", "{a}");
+    assert!(!a["next"].to_string().contains("hall answer"), "{a}");
+
+    let before = env.fake_calls().len();
+    tick(&env, again());
+    let prompt = env.fake_calls()[before]["prompt"].clone();
+    let want = "Asked: Is the cap per customer or per order?\n\
+                Options: a) Per customer, b) Per order\n\
+                Answered: a, but only for new customers";
+    assert!(prompt.as_str().unwrap().contains(want), "{prompt}");
+
+    // The daemon planned it, not you.
+    let journal = std::fs::read_to_string(plan_file(&env, "events.jsonl")).unwrap();
+    let replanned: Value = journal
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|e| e["event"] == "replanned")
+        .unwrap();
+    assert_eq!(replanned["actor"], "hall");
+
+    // The same answer again is still fine.
+    let r = ok(&env, &["answer", "Q-1", words]);
+    assert_eq!(r["changed"], false);
+
+    // A mark left behind costs no model run, and goes.
+    std::fs::write(plan_file(&env, "waiting"), "").unwrap();
+    let calls = env.fake_calls().len();
+    tick(&env, again());
+    assert_eq!(env.fake_calls().len(), calls);
+    assert!(!plan_file(&env, "waiting").exists());
+}
+
+#[test]
+fn a_cap_or_a_usage_limit_is_not_a_failed_try() {
+    let env = Env::initialized();
+    three(&env);
+    ok(&env, &["answer", "Q-1", "a"]);
+    let untouched = || {
+        let p = plan(&env);
+        assert!(p.get("replan_failed").is_none(), "{p}");
+        assert_eq!(p["held"].as_array().unwrap().len(), 2, "{p}");
+        assert!(plan_file(&env, "waiting").exists());
+    };
+    let again_fails = |fail: &str| {
+        let script = env.script(json!([{"role": "pm", "fail": fail}]));
+        let r = env.hall_fake(&env.repo, &script, &["plan", "again", "P-1"]);
+        let e = r.json["error"].clone();
+        assert!(!e.to_string().contains("no plan was made"), "{e}");
+        assert!(!e["next"].to_string().contains("<request>"), "{e}");
+        assert!(
+            e["next"].to_string().contains("hall plan again P-0001"),
+            "{e}"
+        );
+        e
+    };
+
+    ok(&env, &["budget", "--set", "intake.daily=1"]);
+    let before = env.fake_calls().len();
+    for _ in 0..3 {
+        tick(&env, again());
+    }
+    assert_eq!(again_fails("error")["code"], "BUDGET_EXCEEDED");
+    assert_eq!(env.fake_calls().len(), before);
+    untouched();
+    ok(&env, &["budget", "--set", "intake.daily=100000000"]);
+
+    // The error's own setting comes first.
+    let e = again_fails("budget");
+    let first = e["next"][0].as_str().unwrap();
+    assert!(
+        first.starts_with("hall budget --set intake.max_usd="),
+        "{e}"
+    );
+
+    // The failed cap run above was a real try; a usage limit isn't one.
+    let tries = plan(&env)["replan_failed"].as_array().unwrap().len();
+    tick(&env, json!([{"role": "pm", "fail": "rate_limit"}]));
+    again_fails("rate_limit");
+    let p = plan(&env);
+    assert_eq!(p["replan_failed"].as_array().unwrap().len(), tries, "{p}");
+    assert!(plan_file(&env, "waiting").exists());
+}
+
+#[test]
+fn a_question_asked_again_is_said_and_holds_nothing() {
+    let env = Env::initialized();
+    three(&env);
+    ok(&env, &["answer", "Q-1", "It depends on the tier"]);
+    tick(
+        &env,
+        json!([
+            pm(&[unclear("Cap", "Which tier?")]),
+            lead(json!([step(&[1], &[])]))
+        ]),
+    );
+    let p = plan(&env);
+    assert!(p.get("held").is_none(), "{p}");
+    assert!(p["stories"][1].get("question").is_none(), "{p}");
+    let changed = p["changed"].to_string();
+    assert!(changed.contains("was asked about again"), "{p}");
+    assert!(changed.contains("Which tier?"), "{p}");
+}
+
+#[test]
+fn only_one_run_plans_a_plan_at_a_time() {
+    let env = Env::initialized();
+    three(&env);
+    ok(&env, &["answer", "Q-1", "a"]);
+    let lock = std::fs::File::create(plan_file(&env, "planning")).unwrap();
+    lock.lock().unwrap();
+    let before = env.fake_calls().len();
+    tick(&env, again());
+    let r = env.hall(&env.repo, &["plan", "again", "P-1"]);
+    assert_eq!(r.json["error"]["code"], "WRONG_STATE", "{}", r.stdout);
+    assert_eq!(env.fake_calls().len(), before);
 }
 
 #[test]

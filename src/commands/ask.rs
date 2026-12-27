@@ -172,9 +172,16 @@ pub fn answer(cwd: &Path, a: AnswerArgs) -> Result<Response> {
         )
         .next(["hall inbox"])
     })?;
+    // The same words again change nothing, even once the plan that asked has
+    // been planned again.
+    if q.answer.as_deref() == Some(a.answer.trim()) {
+        return Ok(answer_reply(&q, a.answer.trim().to_string(), false));
+    }
     let answer = match resolve_answer(&q, &a.answer) {
         // A plan's options are suggestions: your own words are as good.
-        Err(_) if a.answer.trim().len() > 1 && crate::plans::asked(&repo.hall, &q.qid) => {
+        Err(_)
+            if a.answer.trim().len() > 1 && crate::plans::asker(&repo.hall, &q.qid).is_some() =>
+        {
             a.answer.trim().to_string()
         }
         r => r?,

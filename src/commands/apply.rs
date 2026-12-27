@@ -47,7 +47,23 @@ impl Render for ApplyOut {
             let _ = writeln!(s, "   {}", a.reason);
         }
         for h in &p.held {
-            let _ = writeln!(s, "D{} waits for {}", h.decision, h.questions.join(", "));
+            let qids = h.questions.join(", ");
+            let answered = |id: &String| {
+                let mut asked = p.stories.iter().filter_map(|x| x.question.as_ref());
+                asked.any(|q| q.qid == *id && q.answer.is_some())
+            };
+            let _ = if h.questions.iter().all(answered) {
+                writeln!(
+                    s,
+                    "D{} waits to be planned again with your answer to {qids}",
+                    h.decision
+                )
+            } else {
+                writeln!(s, "D{} waits for {qids}", h.decision)
+            };
+        }
+        if let Some(f) = super::plan::replan_failure(p) {
+            s.push_str(&f);
         }
         s
     }
@@ -57,7 +73,7 @@ pub fn apply(repo: &Repo, id: &str) -> Result<Response> {
     let id: PlanId = id.parse()?;
     let plan = plans::load(&repo.hall, id)?;
     if plan.state == PlanState::Applied {
-        return Ok(reply(plan, false));
+        return reply(repo, plan, false);
     }
     // The diffs are read before the lock; states are read again under it.
     let targets: Vec<ItemId> = plan
@@ -104,10 +120,11 @@ pub fn apply(repo: &Repo, id: &str) -> Result<Response> {
         let changed = plan.applied.len() > before;
         Ok((plans::load(&repo.hall, id)?, changed))
     })?;
-    Ok(reply(plan, changed))
+    reply(repo, plan, changed)
 }
 
-fn reply(plan: Plan, changed: bool) -> Response {
+fn reply(repo: &Repo, plan: Plan, changed: bool) -> Result<Response> {
+    let plan = plans::with_answers(&repo.index()?, plan)?;
     let mut next = super::plan::answers(&plan);
     // What was merged is in started work now: someone has to build it.
     for a in &plan.applied {
@@ -121,7 +138,7 @@ fn reply(plan: Plan, changed: bool) -> Response {
         "hall status --open".into(),
         format!("hall plan {}", plan.id),
     ]);
-    Response::new(ApplyOut { changed, plan }, next)
+    Ok(Response::new(ApplyOut { changed, plan }, next))
 }
 
 /// The decisions in the plan's order, except that one comes after those it

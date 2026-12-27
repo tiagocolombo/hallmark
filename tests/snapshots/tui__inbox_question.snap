@@ -15,7 +15,7 @@ hall · app (1 of 1 repo)   daemon ● running   ⚑ 3 waiting   rejected today 
 │Evidence  question: Billed usage or raw events?                                                                       │
 │          [a] billed                                                                                                  │
 │          [b] raw                                                                                                     │
-│          default: billed, used if nobody answers                                                                     │
+│          default: billed, recommended; nothing is used until you answer                                              │
 │          now: The agent says it looks done; it waits for your call                                                   │
 │          summary: CSV export with 14 tests                                                                           │
 │                                                                                                                      │

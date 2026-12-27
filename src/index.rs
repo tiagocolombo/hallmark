@@ -67,7 +67,8 @@ pub struct InboxEntry {
     /// Escalations: question, escalated, ready, budget, run_failed,
     /// ship_failed, conflict, feedback, checks, ci_failed (after the Delivery
     /// office's fixes), merge_failed, lit, ci_down, base_red, reverted (a merged PR undone on its base), paused
-    /// (Claude's limit), daemon_stopped.
+    /// (Claude's limit), daemon_stopped, replan_failed (a plan's answered
+    /// stories couldn't be planned again).
     /// Notices: stuck, session_waiting, ci_failed (merged, or being fixed),
     /// learnings.
     pub kind: String,
@@ -563,7 +564,9 @@ impl Index {
                 answer_with: vec![format!(
                     "hall answer {} {}",
                     q.qid,
-                    q.default.clone().unwrap_or_else(|| "<answer>".into())
+                    q.default
+                        .as_deref()
+                        .map_or_else(|| "<answer>".into(), crate::commands::new::shell_quote)
                 )],
                 qid: Some(q.qid),
                 text: q.text,
@@ -571,6 +574,20 @@ impl Index {
                 default: q.default,
                 session: q.session,
                 since: q.asked_at,
+                notice: false,
+            });
+        }
+        for (id, reason, since) in crate::plans::gave_up(&self.root) {
+            out.push(InboxEntry {
+                kind: "replan_failed".into(),
+                item: None,
+                qid: None,
+                text: format!("{id} couldn't be planned again with your answers: {reason}"),
+                options: Vec::new(),
+                default: None,
+                session: None,
+                since,
+                answer_with: vec![format!("hall plan again {id}")],
                 notice: false,
             });
         }

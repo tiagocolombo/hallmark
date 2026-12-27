@@ -22,17 +22,29 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     }
     let ix = repo.index()?;
     for id in asking {
+        let Some(_claim) = plans::claim(&repo.hall, id)? else {
+            continue;
+        };
         let plan = plans::load(&repo.hall, id)?;
+        // Planned already, and the mark stayed behind.
+        if plan.held.is_empty() {
+            plans::stop_waiting(&repo.hall, id);
+            continue;
+        }
         let Ok(held) = answered(&ix, &plan)? else {
             continue;
         };
-        return Ok(match again(repo, &plan, &held)? {
+        // Before the board is read, and said as the other model workers do.
+        if let Err(stop) = crate::budget::check(repo, None, "pm") {
+            return Ok(stop.progress());
+        }
+        return Ok(match again(repo, "hall", &plan, &held)? {
             Ok(()) => Progress::worked(format!("{id} planned again with your answers")),
             // The loop is paused, or a cap is reached: as it is until then.
             Err(stop) if stop.limited => Progress::Idle,
             Err(stop) => {
                 if plan.replan_failed.len() + 1 >= TRIES {
-                    plans::stop_waiting(&repo.hall, id);
+                    plans::give_up(&repo.hall, id, &stop.error.message)?;
                 }
                 Progress::worked(format!("{id}: {}", stop.error.message))
             }
@@ -44,18 +56,31 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
 /// `hall plan again <id>`.
 pub fn now(repo: &Repo, id: &str) -> Result<Plan> {
     let id: PlanId = id.parse()?;
+    // An unknown plan is said before anything is written beside it.
+    plans::load(&repo.hall, id)?;
+    let claim = plans::claim(&repo.hall, id)?;
     let plan = plans::load(&repo.hall, id)?;
     if plan.held.is_empty() {
         return Ok(plan);
     }
-    match answered(&repo.index()?, &plan)? {
+    if claim.is_none() {
+        return Err(HallError::new(
+            ErrorCode::WrongState,
+            format!("{id} is being planned again already"),
+        )
+        .next([format!("hall plan {id}")]));
+    }
+    let ix = repo.index()?;
+    match answered(&ix, &plan)? {
         Ok(held) => {
-            again(repo, &plan, &held)?.map_err(|stop| {
+            again(repo, &actor(), &plan, &held)?.map_err(|stop| {
                 // Nothing is lost: the answers stay, and so does the plan.
-                let next = [format!("hall plan again {id}"), "hall budget".into()];
+                // The setting to raise, when there is one, comes first.
+                let mut next = stop.error.next.clone();
+                next.push(format!("hall plan again {id}"));
                 stop.error.next(next)
             })?;
-            plans::load(&repo.hall, id)
+            plans::with_answers(&ix, plans::load(&repo.hall, id)?)
         }
         Err(open) => Err(HallError::new(
             ErrorCode::WrongState,
@@ -81,28 +106,41 @@ fn answered(ix: &Index, plan: &Plan) -> Result<Answered> {
     Ok(if open.is_empty() { Ok(held) } else { Err(open) })
 }
 
+/// The request with what was asked and answered. The options go with it: an
+/// answer such as "a, but only for new customers" refers to them.
+fn request(s: &Planned, answer: &str) -> String {
+    let mut out = s.request.trim().to_string();
+    if let Some(q) = &s.question {
+        out.push_str(&format!("\n\nAsked: {}", q.text));
+        if !q.options.is_empty() {
+            let options: Vec<String> = ('a'..)
+                .zip(&q.options)
+                .map(|(letter, o)| format!("{letter}) {o}"))
+                .collect();
+            out.push_str(&format!("\nOptions: {}", options.join(", ")));
+        }
+    }
+    out.push_str(&format!("\nAnswered: {answer}"));
+    out
+}
+
 fn again(
     repo: &Repo,
+    actor: &str,
     plan: &Plan,
     held: &[(Planned, String)],
 ) -> Result<std::result::Result<(), ListStop>> {
-    let requests: Vec<String> = held
-        .iter()
-        .map(|(s, answer)| {
-            let asked = s.question.as_ref().map_or("", |q| q.text.as_str());
-            format!("{}\n\nAsked: {asked}\nAnswered: {answer}", s.request.trim())
-        })
-        .collect();
+    let requests: Vec<String> = held.iter().map(|(s, a)| request(s, a)).collect();
     match intake::plan_list(repo, &requests, false) {
         Ok(made) => {
             let numbers: Vec<u32> = held.iter().map(|(s, _)| s.n).collect();
-            plans::record_again(&repo.hall, &actor(), plan.id, &numbers, made)?;
+            plans::record_again(&repo.hall, actor, plan.id, &numbers, made)?;
             Ok(Ok(()))
         }
         Err(stop) => {
             if !stop.limited {
                 let why = &stop.error.message;
-                plans::record_replan_failed(&repo.hall, &actor(), plan.id, why)?;
+                plans::record_replan_failed(&repo.hall, actor, plan.id, why)?;
             }
             Ok(Err(stop))
         }

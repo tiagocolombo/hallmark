@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
@@ -172,6 +172,10 @@ pub struct Asked {
     /// What the Product Manager recommends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+    /// Your answer, while the story still waits to be planned again. It is
+    /// read from the inbox, not from the plan's journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
 }
 
 /// A decision that waits for answers: its own story's, or that of one it
@@ -335,8 +339,9 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
                 changed,
             } => {
                 if let (Some((_, s)), Some((d, c))) = (&mut stories, &mut planned) {
-                    replace(s, d, new, decisions);
+                    let refused = replace(s, d, new, decisions, &applied);
                     c.extend(changed.iter().cloned());
+                    c.extend(refused);
                     replan_failed.clear();
                 }
             }
@@ -364,8 +369,16 @@ pub fn fold(id: PlanId, events: &[PlanEvent]) -> Option<Plan> {
 
 /// Puts stories that were planned again, and the decisions on them, in place
 /// of the old ones. What waited for an old decision waits for the new ones
-/// that hold its stories, and they still wait for what it waited for.
-fn replace(stories: &mut [Planned], steps: &mut Vec<Step>, new: &[Planned], again: &[Step]) {
+/// that hold its stories, and they still wait for what it waited for. A merge
+/// that now closes a circle through its target becomes a new item, as in
+/// [`check`]; returns what to say about each.
+fn replace(
+    stories: &mut [Planned],
+    steps: &mut Vec<Step>,
+    new: &[Planned],
+    again: &[Step],
+    applied: &[Applied],
+) -> Vec<String> {
     for s in stories.iter_mut() {
         if let Some(n) = new.iter().find(|n| n.n == s.n) {
             *s = n.clone();
@@ -409,6 +422,60 @@ fn replace(stories: &mut [Planned], steps: &mut Vec<Step>, new: &[Planned], agai
             }
         }
     }
+    refuse_circles(steps, first, applied)
+}
+
+/// Turns each merge that waits for itself into a new item, the ones planned
+/// again (from `first`) before the others. What was applied stays as it is.
+fn refuse_circles(steps: &mut [Step], first: usize, applied: &[Applied]) -> Vec<String> {
+    let mut changed = Vec::new();
+    for i in (first..steps.len()).chain(0..first) {
+        if steps[i].decision != Decision::Merge || applied.iter().any(|a| a.decision == steps[i].n)
+        {
+            continue;
+        }
+        // The graph goes by place, and the numbers have gaps by now.
+        let place = |n: u32| steps.iter().position(|s| s.n == n);
+        let after: Vec<Vec<After>> = steps
+            .iter()
+            .map(|s| {
+                s.after
+                    .iter()
+                    .filter_map(|a| match a {
+                        After::Decision(n) => place(*n).map(|j| After::Decision(j as u32 + 1)),
+                        item => Some(*item),
+                    })
+                    .collect()
+            })
+            .collect();
+        let targets = |d: Decision| -> Vec<Option<ItemId>> {
+            steps
+                .iter()
+                .map(|s| s.target.filter(|_| s.decision == d))
+                .collect()
+        };
+        let g = graph(
+            &after,
+            &targets(Decision::Merge),
+            &targets(Decision::FollowUp),
+        );
+        if !reaches(&g, i, i) {
+            continue;
+        }
+        let step = &mut steps[i];
+        let Some(target) = step.target.take() else {
+            continue;
+        };
+        let why = format!(
+            "it waits for itself: it comes after what waits for {target}, which would take it"
+        );
+        changed.push(format!("D{} is a new item: {why}", step.n));
+        step.decision = Decision::New;
+        step.estimate_lines = None;
+        step.approach = String::new();
+        step.reason = format!("{why}; planned as one new item");
+    }
+    changed
 }
 
 /// Whether decision `from` is `to`, or comes after it through any others.
@@ -604,13 +671,55 @@ pub fn asking(hall: &Hall) -> Vec<PlanId> {
     v
 }
 
-/// Whether an open plan asked this question.
-pub fn asked(hall: &Hall, qid: &str) -> bool {
-    let is = |s: &Planned| s.question.as_ref().is_some_and(|q| q.qid == qid);
+/// The plan and the story's title, when a waiting plan asked this question.
+pub fn asker(hall: &Hall, qid: &str) -> Option<(PlanId, String)> {
+    let is = |s: &&Planned| s.question.as_ref().is_some_and(|q| q.qid == qid);
     asking(hall)
         .into_iter()
         .filter_map(|id| load(hall, id).ok())
-        .any(|p| p.stories.iter().any(is))
+        .find_map(|p| {
+            let title = p.stories.iter().find(is)?.story.title.clone();
+            Some((p.id, title))
+        })
+}
+
+/// Fills in the answers given to a plan's questions so far.
+pub fn with_answers(ix: &crate::index::Index, mut plan: Plan) -> Result<Plan> {
+    for q in plan.stories.iter_mut().filter_map(|s| s.question.as_mut()) {
+        q.answer = ix.question(&q.qid)?.and_then(|row| row.answer);
+    }
+    Ok(plan)
+}
+
+/// Says why the daemon stopped trying to plan the answered stories again.
+fn gave_up_file(root: &Path, id: PlanId) -> PathBuf {
+    root.join("plans").join(id.to_string()).join("gave-up")
+}
+
+/// The daemon won't try this plan again: the inbox says so.
+pub fn give_up(hall: &Hall, id: PlanId, reason: &str) -> Result<()> {
+    std::fs::write(gave_up_file(&hall.root, id), reason)?;
+    stop_waiting(hall, id);
+    Ok(())
+}
+
+/// The plans the daemon gave up on, with the reason and when. `root` is the
+/// hallmark dir.
+pub fn gave_up(root: &Path) -> Vec<(PlanId, String, DateTime<Utc>)> {
+    let Ok(plans) = root.join("plans").read_dir() else {
+        return Vec::new();
+    };
+    let mut v: Vec<_> = plans
+        .filter_map(|e| {
+            let id: PlanId = e.ok()?.file_name().to_str()?.parse().ok()?;
+            let file = gave_up_file(root, id);
+            let reason = std::fs::read_to_string(&file).ok()?;
+            let at = file.metadata().and_then(|m| m.modified()).ok()?;
+            Some((id, reason, DateTime::<Utc>::from(at)))
+        })
+        .collect();
+    v.sort();
+    v
 }
 
 /// The daemon looks at this plan no more.
@@ -620,7 +729,7 @@ pub fn stop_waiting(hall: &Hall, id: PlanId) {
 
 /// Records the held stories planned again. `stories` and `decisions` are
 /// numbered from 1 among themselves; `held` has the stories' own numbers.
-/// False when the plan holds nothing any more: another run was first.
+/// False when the plan holds none of them any more: another run was first.
 pub fn record_again(
     hall: &Hall,
     actor: &str,
@@ -636,6 +745,9 @@ pub fn record_again(
                 .any(|s| s.n == *n && s.question.is_some())
         };
         if held.is_empty() || !held.iter().all(asks) {
+            if plan.held.is_empty() {
+                stop_waiting(hall, id);
+            }
             return Ok(false);
         }
         let own = |n: u32| held.get(n as usize - 1).copied().unwrap_or(n);
@@ -670,16 +782,34 @@ pub fn record_again(
         hall.append(&journal(hall, id), &event(actor, id, body))?;
         save_runs(hall, id, &made.raw);
         stop_waiting(hall, id);
+        let _ = std::fs::remove_file(gave_up_file(&hall.root, id));
         Ok(true)
     })
 }
 
-/// Records that planning the answered stories again failed.
+/// Records that planning the answered stories again failed, unless another
+/// run has planned them meanwhile.
 pub fn record_replan_failed(hall: &Hall, actor: &str, id: PlanId, reason: &str) -> Result<()> {
-    let body = PlanBody::ReplanFailed {
-        reason: reason.into(),
-    };
-    hall.append(&journal(hall, id), &event(actor, id, body))
+    hall.with_repo_lock(|| {
+        if load(hall, id)?.held.is_empty() {
+            return Ok(());
+        }
+        let body = PlanBody::ReplanFailed {
+            reason: reason.into(),
+        };
+        hall.append(&journal(hall, id), &event(actor, id, body))
+    })
+}
+
+/// Claims the planning of a plan's held stories until the file is dropped.
+/// None when another run has it.
+pub fn claim(hall: &Hall, id: PlanId) -> Result<Option<std::fs::File>> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir(hall, id).join("planning"))?;
+    Ok(lock.try_lock().is_ok().then_some(lock))
 }
 
 /// Records that one decision was carried out.
@@ -1104,8 +1234,90 @@ mod tests {
         let mut stories = [story(1), story(2), story(3)];
         let mut steps = vec![step(1, &[1], &[]), step(2, &[2], &[1]), step(3, &[3], &[2])];
         let again = [step(4, &[1, 3], &[])];
-        replace(&mut stories, &mut steps, &[story(1), story(3)], &again);
+        replace(&mut stories, &mut steps, &[story(1), story(3)], &again, &[]);
         assert_eq!(steps, [step(2, &[2], &[4]), step(4, &[1, 3], &[])]);
+    }
+
+    fn planned(n: u32, qid: Option<&str>) -> Planned {
+        Planned {
+            n,
+            request: String::new(),
+            question: qid.map(|q| Asked {
+                qid: q.into(),
+                text: "Per what?".into(),
+                options: vec![],
+                default: None,
+                answer: None,
+            }),
+            story: Story {
+                title: "Cap".into(),
+                criteria: vec![],
+                priority: "next".into(),
+                reason: String::new(),
+                duplicate_of: None,
+            },
+        }
+    }
+
+    /// D1 comes after H-0001 and was applied; the held story, after D1, is
+    /// planned again as a merge into H-0001.
+    #[test]
+    fn a_merge_planned_again_cannot_wait_for_what_waits_for_its_target() {
+        let target: ItemId = "H-0001".parse().unwrap();
+        let mut stories = [planned(1, None), planned(2, Some("Q-1"))];
+        let mut steps = vec![
+            alone(1, 1, vec![After::Item(target)], "x"),
+            alone(2, 2, vec![After::Decision(1)], "x"),
+        ];
+        let mut merge = alone(3, 2, vec![], "x");
+        merge.decision = Decision::Merge;
+        merge.target = Some(target);
+        let applied = [Applied {
+            decision: 1,
+            outcome: Outcome::Created,
+            item: "H-0002".parse().unwrap(),
+            reason: String::new(),
+        }];
+        let changed = replace(
+            &mut stories,
+            &mut steps,
+            &[planned(2, None)],
+            &[merge],
+            &applied,
+        );
+        assert_eq!(steps[1].decision, Decision::New);
+        assert_eq!(steps[1].target, None);
+        assert_eq!(steps[1].after, [After::Decision(1)]);
+        assert!(changed[0].contains("waits for itself"), "{changed:?}");
+    }
+
+    #[test]
+    fn a_second_result_for_the_same_stories_is_thrown_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hall = Hall {
+            root: tmp.path().join("hallmark"),
+        };
+        let plan = record(
+            &hall,
+            "you",
+            vec![planned(1, Some(""))],
+            vec![alone(1, 1, vec![], "x")],
+            vec![],
+            &[],
+        )
+        .unwrap();
+        let made = || intake::ListOutcome {
+            stories: vec![planned(1, None)],
+            decisions: vec![alone(1, 1, vec![], "x")],
+            changed: vec![],
+            raw: vec![],
+        };
+        assert!(record_again(&hall, "you", plan.id, &[1], made()).unwrap());
+        let len = || std::fs::metadata(journal(&hall, plan.id)).unwrap().len();
+        let before = len();
+        assert!(!record_again(&hall, "you", plan.id, &[1], made()).unwrap());
+        record_replan_failed(&hall, "you", plan.id, "too late").unwrap();
+        assert_eq!(len(), before);
     }
 
     fn card(id: &str, state: State, lines: u64) -> Card {
