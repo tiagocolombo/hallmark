@@ -1,8 +1,7 @@
 # 0090. The Assay Office's checkouts go in `assay_dir`
 
-Status: Accepted, 2026-12-06. Amends 0018, 0026. Since 2026-12-27 it also
-holds `<repo>-assay-base`, the base's latest commit for the planners to read
-(H-0136), which amends the "cwd the main checkout" of 0024.
+Status: Accepted, 2026-12-06. Amends 0018, 0026. Amended by 0093: it also
+holds `<repo>-assay-base`.
 
 ## Context
 
