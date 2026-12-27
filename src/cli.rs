@@ -1353,6 +1353,19 @@ mod web_tests {
     }
 
     #[test]
+    fn the_web_starts_and_orders_the_backlog_but_plans_nothing() {
+        assert!(ok(&["start", "H-0001"]));
+        assert!(ok(&["plan", "prioritize", "H-0001", "now"]));
+        assert!(!ok(&["plan", "x"]));
+        assert!(!ok(&["plan", "--open"]));
+        let dir = std::env::temp_dir();
+        let args = ["start".to_string(), "H-0001".to_string()];
+        if let Err(e) = super::run_in_app(&args, &dir) {
+            assert_ne!(e.code, crate::error::ErrorCode::Usage, "{}", e.message);
+        }
+    }
+
+    #[test]
     fn the_web_and_the_app_may_run_stats() {
         assert!(ok(&["stats"]));
         assert!(ok(&["stats", "--since", "30d"]));
