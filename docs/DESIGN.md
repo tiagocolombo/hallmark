@@ -408,6 +408,7 @@ $ echo $?
 | `hall history [--rejected] [--lens] [--since]` | you | Closed and dropped items, and why things were rejected. |
 | `hall stats [--since] [--all]` | you | How the loop is doing: reviews to approval, what became of each finding, the reviewer's noise by lens, disputes (ADR 0056). |
 | `hall plan "<request>"… \| --file <path> \| P-<n> \| --open` | you, your session | Plans a list of requests together and records the plan (`P-0001`); shows one, or lists the ones not applied. Creates no items; spends usage (ADR 0068). |
+| `hall plan again P-<n>` | you, your session | Plans a plan's held stories again with your answers, when the daemon hasn't. Spends usage. |
 | `hall plan apply P-<n>` | you, your session | Makes the plan's items in the backlog, adds a merge's scope to its item. Once, however often it runs; no model. |
 | `hall threads [<id>\|<thread>] [--kind] [--status] [--limit]` | you | The agents' conversations as Q&A threads folded from the journal: findings with their checks, answers and rulings, refuted findings, planning, questions (ADR 0070). |
 | `hall eval [<id>…] [--since] [--limit] [--dry-run]` | you | The reviewer eval: today's reviewer replayed on the reverted changes, scored against the revert then and now; spends usage, never run by the daemon (ADR 0065). |
@@ -690,7 +691,8 @@ changes (ADR 0030).
 
 | Kind | Comes from | What waits |
 | --- | --- | --- |
-| question | `hall ask` without an answer | that item |
+| question | `hall ask` without an answer, or the Product Manager's question about a plan's story (ADR 0068) | that item; for a plan's, that story and what comes after it |
+| replan_failed | planning a plan's answered stories again failed twice | those stories, until `hall plan again` |
 | escalated | the item is `escalated`; the entry carries the escalating verdict's summary | that item |
 | ready? | the item is `awaiting_you` | nothing |
 | budget, run_failed, checks, ship_failed, conflict, feedback, ci_failed | a hold: a per-item cap, two failed runs in a row, `max_check_failures` failed checks in a row, a failed ship, a rebase the Delivery office couldn't finish, PR comments or failing CI its dev run didn't act on | that item, until `hall retry` (which, for a budget hold, grants the item more tokens); a `ci_failed` hold also clears when a re-run of the PR's checks passes (ADR 0047) |
@@ -856,6 +858,21 @@ to an item (`created.backlog.plan`, `scope_added.plan`) names the plan and
 the decision, so an apply that stopped before recording `applied` finds its
 own work and goes on from there.
 
+A story in `stories.json` may carry a `question` (with `options` and a
+`default`), at most five per plan. Recording the plan files each one as an
+ordinary repo-level `question`, and `plans::set_aside` puts the story alone
+in a decision. `plans::fold` works out what is `held`: that decision and all
+that come after it. Without a clear story the Lead doesn't run. The `planner`
+worker (`src/replan.rs`) looks only at plans with a `waiting` file, so an
+idle tick reads no journal. Once every question has an answer it runs both
+roles over the held stories alone, with the answers in their requests, and
+records `replanned`: the new stories and decisions replace the old ones, and
+what waited for an old decision waits for the new one, except that a merge
+which would now wait for itself becomes a new item. A lock file keeps the
+daemon and `hall plan again` from planning at once. A failure is recorded
+(`replan_failed`) and tried once more, after which the inbox says so; a cap or
+a usage limit isn't one.
+
 ## Parallel parts (Stage 2, ADR 0024)
 
 For a `new` decision, the Lead also decides whether the request splits into
@@ -877,7 +894,7 @@ paths) and fails open: any doubt makes one item.
 
 One process (`hall daemon start`, optionally at login) runs passes over every
 registered repo; every repo, worker and slot is scheduled on its own (ADR
-0026): watchman, resume, assayer, fixer, shipper, delivery, delivery-watch,
+0026): watchman, resume, planner, assayer, fixer, shipper, delivery, delivery-watch,
 merger, ci, sweeper, reverts, librarian, notify. Leases
 keep one worker per item and count per phase against `[parallel]` (checks,
 review, fix, ship), not one assayer per repo. A rate limit or the daily budget

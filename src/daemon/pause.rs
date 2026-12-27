@@ -21,7 +21,7 @@ pub const DEFAULT_PAUSE_MINS: i64 = 30;
 
 /// The workers that run models. A pause skips them; the watchman, the
 /// shipper and notifications keep going.
-pub const MODEL_WORKERS: &[&str] = &["resume", "assayer", "fixer", "librarian"];
+pub const MODEL_WORKERS: &[&str] = &["resume", "planner", "assayer", "fixer", "librarian"];
 
 /// The actor on `paused` and `unpaused`.
 pub const ACTOR: &str = "daemon";

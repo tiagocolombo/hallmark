@@ -198,6 +198,21 @@ expression: v
       "usage": "hall plan apply [OPTIONS] <ID>"
     },
     {
+      "about": "Plan the stories you answered questions about again, now (spends usage). The daemon does it by itself once every question has an answer",
+      "args": [
+        {
+          "help": "The plan (P-3)",
+          "name": "id",
+          "required": true,
+          "syntax": "<id>",
+          "takes_value": true
+        }
+      ],
+      "name": "plan again",
+      "schema": "hall schema plan",
+      "usage": "hall plan again [OPTIONS] <ID>"
+    },
+    {
       "about": "Set an open item's priority; a plan never changes yours",
       "args": [
         {
@@ -1112,7 +1127,7 @@ expression: v
           "takes_value": false
         },
         {
-          "help": "Only these workers (comma-separated): watchman, resume, assayer, fixer, shipper, delivery, delivery-watch, ci, sweeper, librarian, notify",
+          "help": "Only these workers (comma-separated): watchman, resume, planner, assayer, fixer, shipper, delivery, delivery-watch, merger, ci, sweeper, reverts, librarian, notify",
           "name": "only",
           "required": false,
           "syntax": "--only <only>",

@@ -196,16 +196,19 @@ impl Hall {
 
     /// Allocates `Q-<n>`. Takes the repo lock itself.
     pub fn next_question_id(&self) -> Result<String> {
-        self.with_repo_lock(|| {
-            let path = self.root.join("counters.json");
-            let mut c: Counters = match fs::read_to_string(&path) {
-                Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-                Err(_) => Counters::default(),
-            };
-            c.question += 1;
-            fs::write(&path, serde_json::to_string(&c)?)?;
-            Ok(format!("Q-{}", c.question))
-        })
+        self.with_repo_lock(|| self.next_question_id_locked())
+    }
+
+    /// Allocates `Q-<n>`. Call under the repo lock.
+    pub fn next_question_id_locked(&self) -> Result<String> {
+        let path = self.root.join("counters.json");
+        let mut c: Counters = match fs::read_to_string(&path) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Err(_) => Counters::default(),
+        };
+        c.question += 1;
+        fs::write(&path, serde_json::to_string(&c)?)?;
+        Ok(format!("Q-{}", c.question))
     }
 
     /// Appends one line, under the journal's lock.

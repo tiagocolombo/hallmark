@@ -20,7 +20,7 @@ use crate::board::Card;
 use crate::config::Role;
 use crate::item::{ItemId, State};
 use crate::output::clip;
-use crate::plans::{Planned, RawStep, Step};
+use crate::plans::{Asked, Planned, RawStep, Step};
 use crate::repo::Repo;
 use crate::runner::{self, Failure, Metered};
 
@@ -67,6 +67,49 @@ pub struct RawStory {
     pub duplicate_of: String,
     #[serde(default)]
     pub reason: String,
+    /// What only the person can decide; empty when nothing is.
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub default: String,
+}
+
+impl RawStory {
+    /// The question, with 2 to 4 options or none, and a default that is one
+    /// of them. It gets its ID when the plan is recorded.
+    fn question(&self) -> Option<Asked> {
+        let text = clip(self.question.trim(), 400);
+        if text.is_empty() {
+            return None;
+        }
+        let mut options: Vec<String> = Vec::new();
+        for o in self
+            .options
+            .iter()
+            .map(|o| o.trim())
+            .filter(|o| !o.is_empty())
+        {
+            if !options.iter().any(|x| x.eq_ignore_ascii_case(o)) {
+                options.push(o.to_string());
+            }
+        }
+        if !(2..=4).contains(&options.len()) {
+            options.clear();
+        }
+        let default = Some(self.default.trim())
+            .filter(|d| !d.is_empty())
+            .filter(|d| options.is_empty() || options.iter().any(|o| o == d))
+            .map(String::from);
+        Some(Asked {
+            qid: String::new(),
+            text,
+            options,
+            default,
+            answer: None,
+        })
+    }
 }
 
 /// The Product Manager's story, after Hallmark cleaned it up.
@@ -524,6 +567,16 @@ impl Outcome {
     }
 }
 
+/// Why a list wasn't planned.
+pub struct ListStop {
+    pub error: crate::error::HallError,
+    /// A cap or Claude's limit stopped it: it can go on later as it is.
+    pub limited: bool,
+}
+
+/// At most this many questions per plan: the PM can't ask about everything.
+pub const MAX_QUESTIONS: usize = 5;
+
 /// A list of requests, planned: the stories, the checked decisions, what the
 /// checks changed, and the runs.
 pub struct ListOutcome {
@@ -537,10 +590,35 @@ pub struct ListOutcome {
 /// then the Lead once over the stories. Unlike [`plan`] it doesn't fail
 /// open: a list with no plan has nothing to fall back to, so a run that
 /// fails or can't start is an error.
-pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListOutcome> {
+///
+/// With `ask`, the Product Manager may hold a story with a question for the
+/// person. Without it, the answers are in the requests and it asks nothing.
+pub fn plan_list(
+    repo: &Repo,
+    requests: &[String],
+    ask_person: bool,
+) -> std::result::Result<ListOutcome, ListStop> {
+    let mut limited = false;
+    list(repo, requests, ask_person, &mut limited).map_err(|error| ListStop { error, limited })
+}
+
+fn list(
+    repo: &Repo,
+    requests: &[String],
+    ask_person: bool,
+    limited: &mut bool,
+) -> crate::error::Result<ListOutcome> {
     use crate::commands::plan::failed;
     use crate::error::ErrorCode;
     const AGAIN: &str = "hall plan \"<request>\" \"<request>\"";
+    // Without `ask_person` the plan exists already, and stays as it is.
+    let failed = |code, why: &str| match ask_person {
+        true => failed(code, why),
+        false => crate::error::HallError::new(code, why).next(match code {
+            ErrorCode::BudgetExceeded => vec!["hall budget"],
+            _ => vec!["hall doctor"],
+        }),
+    };
     if !runner_available() {
         return Err(failed(ErrorCode::CommandFailed, "claude was not found"));
     }
@@ -565,18 +643,32 @@ pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListO
     };
     let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
     let mut ask = |role: &str, schema: &str, prompt: String| {
-        crate::budget::check(repo, None, role)
-            .map_err(|stop| failed(ErrorCode::BudgetExceeded, &stop.reason))?;
+        crate::budget::check(repo, None, role).map_err(|stop| {
+            *limited = true;
+            failed(ErrorCode::BudgetExceeded, &stop.reason)
+        })?;
         match run(repo, &on, role, role, schema, &model, prompt, &mut out) {
             Ran::Answered(v) => Ok(v),
-            Ran::Limited(why, _) => Err(failed(
-                ErrorCode::RunFailed,
-                &format!("{why}; run `hall plan` again after the reset"),
-            )
-            .next([AGAIN, "hall inbox"])),
+            Ran::Limited(why, _) => {
+                *limited = true;
+                let (then, next) = match ask_person {
+                    true => (
+                        "run `hall plan` again after the reset",
+                        vec![AGAIN, "hall inbox"],
+                    ),
+                    false => (
+                        "your answers stay; run `hall plan again` for it after the reset",
+                        vec!["hall inbox"],
+                    ),
+                };
+                Err(failed(ErrorCode::RunFailed, &format!("{why}; {then}")).next(next))
+            }
             Ran::Failed(why, Some(setting)) => {
-                let set = format!("hall budget --set {setting}");
-                Err(failed(ErrorCode::RunFailed, &why).next([set.as_str(), AGAIN]))
+                let mut next = vec![format!("hall budget --set {setting}")];
+                if ask_person {
+                    next.push(AGAIN.into());
+                }
+                Err(failed(ErrorCode::RunFailed, &why).next(next))
             }
             Ran::Failed(why, None) | Ran::Skipped(why) => Err(failed(ErrorCode::RunFailed, &why)),
         }
@@ -593,7 +685,7 @@ pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListO
     let v = ask(
         "pm",
         "schemas/stories.json",
-        pm_list_prompt(&repo.name, requests, &board_text),
+        pm_list_prompt(&repo.name, requests, &board_text, ask_person),
     )?;
     let got: Stories = serde_json::from_value(v).map_err(|e| {
         failed(
@@ -611,15 +703,62 @@ pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListO
             ),
         ));
     }
-    let stories: Vec<Planned> = (1..)
-        .zip(requests)
-        .zip(got.stories)
-        .map(|((n, request), s)| Planned {
+    let mut asked = 0;
+    let mut dropped: Vec<String> = Vec::new();
+    let mut stories: Vec<Planned> = Vec::new();
+    for ((n, request), s) in (1..).zip(requests).zip(got.stories) {
+        let mut question = s.question();
+        // Asked once: a second question would hold the story for good.
+        if !ask_person && let Some(q) = question.take() {
+            dropped.push(format!(
+                "\"{}\" was asked about again and planned without that answer, so check its \
+                 criteria: {}",
+                clip(s.title.trim(), 72),
+                q.text
+            ));
+        }
+        asked += usize::from(question.is_some());
+        if asked > MAX_QUESTIONS
+            && let Some(q) = question.take()
+        {
+            dropped.push(format!(
+                "story {n} was planned without its question, over the {MAX_QUESTIONS} a plan \
+                 may ask: {}",
+                q.text
+            ));
+        }
+        stories.push(Planned {
             n,
             request: request.clone(),
+            question,
             story: Story::from_raw(s),
-        })
+        });
+    }
+    let held: Vec<u32> = stories
+        .iter()
+        .filter(|s| s.question.is_some())
+        .map(|s| s.n)
         .collect();
+    let checks = Checks {
+        board: &on.board,
+        max_lines,
+        security: &repo.config.security_review,
+        no_merge: false,
+        exists: &known,
+    };
+    let count = stories.len() as u32;
+    // Nothing to plan until the answers are in: no Lead.
+    if held.len() == stories.len() {
+        let raw = crate::plans::set_aside(Vec::new(), &held);
+        let (decisions, mut changed) = crate::plans::check(raw, count, &checks);
+        changed.extend(dropped);
+        return Ok(ListOutcome {
+            stories,
+            decisions,
+            changed,
+            raw: out.raw,
+        });
+    }
 
     let mut prompt = list_prompt(
         &repo.name,
@@ -640,14 +779,9 @@ pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListO
             &format!("the decisions were unreadable ({e})"),
         )
     })?;
-    let checks = Checks {
-        board: &on.board,
-        max_lines,
-        security: &repo.config.security_review,
-        no_merge: false,
-        exists: &known,
-    };
-    let (decisions, changed) = crate::plans::check(got.decisions, stories.len() as u32, &checks);
+    let raw = crate::plans::set_aside(got.decisions, &held);
+    let (decisions, mut changed) = crate::plans::check(raw, count, &checks);
+    changed.extend(dropped);
     Ok(ListOutcome {
         stories,
         decisions,
@@ -657,7 +791,7 @@ pub fn plan_list(repo: &Repo, requests: &[String]) -> crate::error::Result<ListO
 }
 
 /// The Product Manager's prompt for a list.
-pub fn pm_list_prompt(project: &str, requests: &[String], board: &str) -> String {
+pub fn pm_list_prompt(project: &str, requests: &[String], board: &str, ask: bool) -> String {
     let mut s = format!(
         "Write one story for each of these {} requests, in their order.\n\n{}",
         requests.len(),
@@ -672,6 +806,13 @@ pub fn pm_list_prompt(project: &str, requests: &[String], board: &str) -> String
     s.push_str(&format!(
         "The items already open, for duplicates and context:\n\n<board>\n{board}</board>\n"
     ));
+    let word = if ask {
+        "\nHold a story with a question only when the answer is the person's to give.\n"
+    } else {
+        "\nThe questions you asked were answered, in the requests: write the criteria from the \
+         answers and ask nothing more.\n"
+    };
+    s.push_str(word);
     s
 }
 
@@ -702,6 +843,9 @@ pub fn list_prompt(
         }
         if let Some(d) = p.story.duplicate_of {
             s.push_str(&format!("duplicate of: {d} (a hint)\n"));
+        }
+        if let Some(q) = &p.question {
+            s.push_str(&format!("waiting for an answer to: {}\n", q.text));
         }
         s.push_str("</story>\n\n");
     }
@@ -1175,6 +1319,27 @@ fn glob_reaches(g: &str, plain: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_question_has_two_to_four_options_or_none() {
+        let asked = |options: &[&str], default: &str| {
+            let raw = RawStory {
+                question: "Per what?".into(),
+                options: options.iter().map(|o| o.to_string()).collect(),
+                default: default.into(),
+                ..Default::default()
+            };
+            let q = raw.question().unwrap();
+            (q.options.join(","), q.default)
+        };
+        let some = |d: &str| Some(d.to_string());
+        assert_eq!(asked(&["a", "b"], "b"), ("a,b".into(), some("b")));
+        assert_eq!(asked(&["a"], "a"), (String::new(), some("a")));
+        assert_eq!(asked(&["a", "b", "c", "d", "e"], ""), (String::new(), None));
+        assert_eq!(asked(&["a", " A ", "", "b"], ""), ("a,b".into(), None));
+        assert_eq!(asked(&["a", "b"], "c"), ("a,b".into(), None));
+        assert!(RawStory::default().question().is_none());
+    }
+
     fn part(title: &str, paths: &[&str]) -> Part {
         Part {
             title: title.into(),
@@ -1515,6 +1680,7 @@ mod tests {
             priority: "urgent".into(),
             duplicate_of: "H-0042".into(),
             reason: " normal work ".into(),
+            ..RawStory::default()
         });
         assert_eq!(s.title, "Retry webhooks");
         assert_eq!(s.criteria, vec!["c0", "c2", "c3", "c4", "c5", "c6", "c7"]);
@@ -1568,7 +1734,7 @@ mod tests {
         for p in [
             pm_prompt("shop", "a", ""),
             prompt("shop", "a", "", 3),
-            pm_list_prompt("shop", &["a".into()], ""),
+            pm_list_prompt("shop", &["a".into()], "", true),
             list_prompt("shop", &[], "", "", 400),
         ] {
             assert!(p.contains("You plan for the project \"shop\""), "{p}");
@@ -1705,7 +1871,16 @@ mod tests {
             (
                 "schemas/stories.json",
                 "stories",
-                serde_json::json!(["title", "criteria", "priority", "duplicate_of", "reason"]),
+                serde_json::json!([
+                    "title",
+                    "criteria",
+                    "priority",
+                    "duplicate_of",
+                    "reason",
+                    "question",
+                    "options",
+                    "default"
+                ]),
             ),
             (
                 "schemas/decisions.json",

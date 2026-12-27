@@ -611,9 +611,9 @@ pub enum DaemonAction {
         /// One pass over the repos, then exit.
         #[arg(long)]
         once: bool,
-        /// Only these workers (comma-separated): watchman, resume, assayer,
-        /// fixer, shipper, delivery, delivery-watch, ci, sweeper, librarian,
-        /// notify.
+        /// Only these workers (comma-separated): watchman, resume, planner,
+        /// assayer, fixer, shipper, delivery, delivery-watch, merger, ci,
+        /// sweeper, reverts, librarian, notify.
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         /// Only this repository (default: every registered repo; with
@@ -742,6 +742,12 @@ pub enum PlanAction {
     /// Make the plan's items, all in the backlog. Uses no model, and can be
     /// run again after it was interrupted.
     Apply {
+        /// The plan (P-3).
+        id: String,
+    },
+    /// Plan the stories you answered questions about again, now (spends
+    /// usage). The daemon does it by itself once every question has an answer.
+    Again {
         /// The plan (P-3).
         id: String,
     },

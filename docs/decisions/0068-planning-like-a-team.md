@@ -2,12 +2,16 @@
 
 Status: Accepted in part, 2026-11-25: step 1 is built (H-0109). Steps 3 to 5
 accepted, 2026-12-26, to be built before 0.4's M1; of them, the backlog (step 5)
-is built (H-0128), and so are lists and applying them, without slices, spikes
-or questions (H-0127, H-0130). Of the Applying section, these are not built:
-applying a plan of only new items at once, applying at once in a headless run,
-`--yes`, `--no-merge`, and starting the first startable item. The rest is
+is built (H-0128), and so are lists and applying them, without slices or
+spikes (H-0127, H-0130), and the Product Manager's questions (step 4, H-0131):
+they go to the inbox and `hall answer` settles them, there is no `hall plan
+answer`, and applying what was held stays yours. The Lead asks nothing yet. Of
+the Applying section, these are not built: applying a plan of only new items at
+once, applying at once in a headless run, `--yes`, `--no-merge`, and starting
+the first startable item. The rest is
 proposed. Amends 0008 (a new state), 0024 (the Front
-Desk), 0036 (the test audit) and 0057 (the PR description). Amended by 0076,
+Desk), 0031 (`replan_failed` reaches the inbox), 0036 (the test audit) and 0057
+(the PR description). Amended by 0076,
 0084, 0085 and 0092.
 
 ## Context

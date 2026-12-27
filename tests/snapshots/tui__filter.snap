@@ -22,7 +22,7 @@ hall · app (1 of 1 repo)   daemon ● running   ⚑ 3 waiting   rejected today 
 │evidence    question: Billed usage or raw events?                                                                     │
 │            [a] billed                                                                                                │
 │            [b] raw                                                                                                   │
-│            default: billed, used if nobody answers                                                                   │
+│            default: billed, recommended; nothing is used until you answer                                            │
 │            … 1 more · i shows it all                                                                                 │
 │keys        r sends it to review · p pulls it back to development · x drops it · i your office                        │
 │hh:mm  you       created · "Export tenant usage"                                                                      │
