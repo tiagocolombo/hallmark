@@ -680,7 +680,12 @@ system prompt.
 | Daily total | `daily` | The daemon pauses. Your session isn't blocked. |
 | Plan limit (usage, session, weekly) | Claude | The daemon pauses until the limit resets and retries by itself; `hall daemon resume` retries now. |
 
-**Views.** `hall usage` totals by item, room, role, model or day.
+**Views.** `hall usage` totals by item, room, role, model or day. Planning
+runs come before their item, so their `usage` stays in the repo's journal; the
+item gets a `planning_cost { cost_usd, plan? }` event with its share, folded
+into `planning_usd` and shown beside its own usage, never added to it. A plan's
+decisions share its cost equally; planning again (failed tries too) splits
+what no applied decision has taken equally over the others.
 
 ## The inbox
 

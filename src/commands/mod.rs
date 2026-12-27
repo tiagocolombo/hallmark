@@ -109,6 +109,9 @@ pub struct ItemView {
     /// The Lead's estimate of the changed lines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate_lines: Option<u64>,
+    /// Its share of what planning cost, at list prices. Not in `usage`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning_usd: Option<f64>,
     /// The items this one starts after.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<ItemId>,
@@ -150,6 +153,7 @@ impl From<&Item> for ItemView {
             needs_person: i.needs_person.clone(),
             priority: i.priority.clone(),
             estimate_lines: i.estimate_lines,
+            planning_usd: i.planning_usd,
             after: i.after.clone(),
             waits_for: Vec::new(),
             created_at: i.created_at,
@@ -189,6 +193,9 @@ impl Render for ItemView {
         }
         if let Some(n) = self.estimate_lines {
             s.push_str(&format!("  estimate  {n} lines\n"));
+        }
+        if let Some(usd) = self.planning_usd {
+            s.push_str(&format!("  planning  {}\n", crate::usage::fmt_usd(usd)));
         }
         if !self.after.is_empty() {
             s.push_str(&format!("  after     {}\n", id_list(&self.after)));

@@ -727,7 +727,9 @@ async function runs(id, n) {
 async function itemUsage(id) {
   const r = await hall(['usage', '--by', 'role', '--item', id]);
   if (errorOf(r)) return failure(r, 'hall usage');
-  return usageTable(r.reply, 'Role');
+  const planning = r.reply.planning_usd;
+  return usageTable(r.reply, 'Role')
+    + (planning ? `<p class="small muted">Planning it cost ${usd(planning)} more, booked to the Front Desk.</p>` : '');
 }
 
 function usageTable(u, what) {

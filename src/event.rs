@@ -469,6 +469,15 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<ItemId>,
     },
+    /// What planning this item, or scope added to it, cost at list prices:
+    /// its share of the Product Manager's and the Lead's runs. Those runs'
+    /// own `usage` is in the repo's journal, so no total counts this.
+    PlanningCost {
+        cost_usd: f64,
+        /// The plan's decision it is the share of (`hall plan apply`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::item::PlanStep>,
+    },
     /// This child item was merged into its parent's branch (it closes).
     Merged {
         into: ItemId,
@@ -676,6 +685,7 @@ impl Body {
             Body::Notified { .. } => "notified",
             Body::Distilled { .. } => "distilled",
             Body::Planned { .. } => "planned",
+            Body::PlanningCost { .. } => "planning_cost",
             Body::ScopeAdded { .. } => "scope_added",
             Body::Merged { .. } => "merged",
             Body::Reopened { .. } => "reopened",
@@ -960,6 +970,9 @@ impl Body {
                     "planned as one item".into()
                 }
             }
+            Body::PlanningCost { cost_usd, .. } => {
+                format!("planning cost {}", crate::usage::fmt_usd(*cost_usd))
+            }
             Body::ScopeAdded { request, .. } => format!("scope added · \"{}\"", c(request, 70)),
             Body::Merged { into, sha } => format!("merged into {into} at {}", short(sha)),
             Body::Reopened { pr_url, base, .. } => {
@@ -1222,6 +1235,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         priority: backlog.as_ref().and_then(|b| b.priority.clone()),
         priority_by_you: false,
         estimate_lines: backlog.as_ref().and_then(|b| b.estimate_lines),
+        planning_usd: None,
         after: backlog
             .as_ref()
             .map(|b| b.after.clone())
@@ -1252,7 +1266,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         // The watchman's flag lasts until something else happens.
         match &e.body {
             Body::Stuck { since, .. } => item.stuck_since = Some(*since),
-            Body::Notified { .. } | Body::Usage(_) => {}
+            Body::Notified { .. } | Body::Usage(_) | Body::PlanningCost { .. } => {}
             _ => item.stuck_since = None,
         }
         ledger.apply(&e.body);
@@ -1275,6 +1289,9 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             Body::Prioritized { priority, by } => {
                 item.priority = Some(priority.clone());
                 item.priority_by_you = *by == PrioritizedBy::You;
+            }
+            Body::PlanningCost { cost_usd, .. } => {
+                *item.planning_usd.get_or_insert(0.0) += cost_usd;
             }
             Body::ProposedReady { summary, .. } => item.summary = Some(summary.clone()),
             Body::Ready { sha, round, .. } => {

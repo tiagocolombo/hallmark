@@ -361,6 +361,7 @@ mod tests {
             priority: None,
             priority_by_you: false,
             estimate_lines: None,
+            planning_usd: None,
             after: Vec::new(),
             hold: None,
             stuck_since: None,

@@ -798,6 +798,10 @@ pub struct UsageOut {
     pub since: Option<DateTime<Utc>>,
     pub rows: Vec<UsageRow>,
     pub total: UsageRow,
+    /// With `--item`: its share of what planning cost, which is in no row
+    /// and not in `total`. The planners' own rows have no item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning_usd: Option<f64>,
     /// Costs are API list-price equivalents, not a bill.
     pub cost_basis: String,
 }
@@ -818,6 +822,12 @@ impl Render for UsageOut {
                 r.records,
                 fmt_tokens(r.tokens),
                 crate::usage::fmt_usd(r.cost_usd).trim_start_matches('$')
+            ));
+        }
+        if let Some(usd) = self.planning_usd {
+            s.push_str(&format!(
+                "\nPlanning it cost {} more, booked to the Front Desk.\n",
+                crate::usage::fmt_usd(usd)
             ));
         }
         s.push_str("\nCosts are API list-price equivalents, not a bill.\n");
@@ -841,6 +851,21 @@ pub fn usage(cwd: &Path, a: UsageArgs) -> Result<Response> {
         None => None,
     };
     let item = a.item.as_deref().map(str::parse).transpose()?;
+    let planning_usd = match (item, since) {
+        (Some(id), None) => repo.hall.load_item(id).ok().and_then(|i| i.planning_usd),
+        // Only what was booked in the window, like the rows.
+        (Some(id), Some(since)) => repo
+            .hall
+            .read_item(id)?
+            .iter()
+            .filter(|e| e.t >= since)
+            .filter_map(|e| match e.body {
+                crate::event::Body::PlanningCost { cost_usd, .. } => Some(cost_usd),
+                _ => None,
+            })
+            .reduce(|a, b| a + b),
+        (None, _) => None,
+    };
     let ix = repo.index()?;
     let rows = ix.usage(a.by, since, item)?;
     let mut total = UsageRow {
@@ -862,6 +887,7 @@ pub fn usage(cwd: &Path, a: UsageArgs) -> Result<Response> {
         since,
         rows,
         total,
+        planning_usd,
         cost_basis: "list".into(),
     };
     Ok(Response::new(

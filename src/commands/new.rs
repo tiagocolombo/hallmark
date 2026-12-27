@@ -333,6 +333,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
         _ => None,
     };
     let raw: Vec<(String, String)> = intake.as_ref().map(|o| o.raw.clone()).unwrap_or_default();
+    let planning_usd = intake.as_ref().map_or(0.0, |o| o.cost_usd);
     let mut plan: Option<Plan> = intake.map(|o| o.plan);
 
     // The Lead folded it into an open item, or found it covered: no new
@@ -346,7 +347,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
         let text = request.clone().unwrap_or_else(|| title.clone());
         match p.decision {
             Decision::Duplicate => return covered(&repo, target, p, &raw, &text),
-            Decision::Merge => match add_scope(&repo, target, p, &raw, &text)? {
+            Decision::Merge => match add_scope(&repo, target, p, &raw, &text, planning_usd)? {
                 Some(resp) => return Ok(resp),
                 None => {
                     p.decision = Decision::New;
@@ -462,10 +463,13 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
             },
         )?;
         save_runs(&repo, item.id, &raw);
+        // Before the return below: the Product Manager may have run although
+        // the Lead did not.
+        book_planning(&repo, item.id, planning_usd, None)?;
         let mut children: Vec<(Item, Part)> = Vec::new();
         // The `planned` event is written only when intake actually ran.
         let Some(p) = plan.as_mut().filter(|p| p.ran) else {
-            return Ok((item, children));
+            return Ok((repo.hall.load_item(item.id)?, children));
         };
         if p.parallel {
             let mut failed = Vec::new();
@@ -511,7 +515,7 @@ pub fn new(cwd: &Path, a: NewArgs, mode: Mode) -> Result<Response> {
             },
         );
         repo.hall.append_item(item.id, &planned)?;
-        Ok((item, children))
+        Ok((repo.hall.load_item(item.id)?, children))
     })?;
 
     let open = open_command(&item);
@@ -892,9 +896,14 @@ pub fn add_scope(
     plan: &Plan,
     raw: &[(String, String)],
     request: &str,
+    planning_usd: f64,
 ) -> Result<Option<Response>> {
     let item = repo.hall.with_repo_lock(|| {
-        scope_into(repo, target, request, plan.criteria(), &plan.reason, None)
+        let item = scope_into(repo, target, request, plan.criteria(), &plan.reason, None)?;
+        if item.is_some() {
+            book_planning(repo, target, planning_usd, None)?;
+        }
+        Ok(item)
     })?;
     let Some(item) = item else { return Ok(None) };
     save_runs(repo, target, raw);
@@ -903,6 +912,21 @@ pub fn add_scope(
     // No "build it as its own item instead": the scope is already on the
     // target's journal, and nothing withdraws it.
     Ok(Some(to_item(&item, plan, next)))
+}
+
+/// Records the item's share of what planning it cost, when a model planned it.
+/// `plan` is the decision of a plan it is the share of.
+pub(super) fn book_planning(
+    repo: &Repo,
+    id: ItemId,
+    cost_usd: f64,
+    plan: Option<PlanStep>,
+) -> Result<()> {
+    if cost_usd > 0.0 {
+        let e = ev(&actor(), Some(id), Body::PlanningCost { cost_usd, plan });
+        repo.hall.append_item(id, &e)?;
+    }
+    Ok(())
 }
 
 /// Adds a request to `target`'s scope, or None when it is past development.

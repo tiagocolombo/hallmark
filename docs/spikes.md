@@ -602,6 +602,7 @@ under `tests/fixtures/antigravity/`, with paths sanitized.
   `hall usage --item` can't show what an issue's planning cost. 0.4 must
   book planning and desk runs to the issues they create or touch, or the
   receipt (ADR 0087) and the M2 target can't be measured per issue.
+  (Closed for planning by H-0134: `planning_usd` on each item.)
 - The sample is small (5 Lead runs, most requests made with `--no-split`).
   M2 measures it again on a bootstrapped repository.
 
