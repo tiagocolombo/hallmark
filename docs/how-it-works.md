@@ -402,7 +402,9 @@ Pocock's skills, for one, with `hall extensions enable mattpocock`
 fit its job:
 
 - **The Front Desk** (planner) reads `to-tickets` while it plans, so it sees
-  the request as tickets with blocking edges; any edge keeps it one item.
+  the request as tickets with blocking edges; any edge between parallel parts
+  keeps it one item. When `hall plan` slices a large story, the same skill
+  guides the cut, and each slice comes after the one before.
 - **Development sessions** (developer) are told which skills are on and when
   each applies (`tdd`, `diagnosing-bugs`, `codebase-design`), and read one
   with `hall extensions show` when the work calls for it.
