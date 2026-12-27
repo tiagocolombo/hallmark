@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.51](https://github.com/tiagocolombo/hallmark/compare/v0.3.50...v0.3.51) - 2026-12-27
+
+### Added
+
+- Show what planning cost on each item. When hall new or hall plan apply … ([#250](https://github.com/tiagocolombo/hallmark/pull/250))
+
 ## [0.3.50](https://github.com/tiagocolombo/hallmark/compare/v0.3.49...v0.3.50) - 2026-12-27
 
 ### Added
