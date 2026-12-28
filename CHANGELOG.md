@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.70](https://github.com/tiagocolombo/hallmark/compare/v0.3.69...v0.3.70) - 2026-12-28
+
+### Added
+
+- Hand over to a session, and turn on for new projects ([#275](https://github.com/tiagocolombo/hallmark/pull/275))
+
 ## [0.3.69](https://github.com/tiagocolombo/hallmark/compare/v0.3.68...v0.3.69) - 2026-12-28
 
 ### Added
