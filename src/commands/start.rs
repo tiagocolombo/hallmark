@@ -165,13 +165,20 @@ const TRIES: usize = 3;
 /// item is tried, [`TRIES`] at most: when one starts, the failure was the
 /// failed item's own, and it is held too. When none does, it may hit every
 /// item, such as a broken worktree command: nothing is held, and the first
-/// error is returned.
-pub fn on_autopilot(repo: &Repo) -> Result<Option<(String, bool)>> {
+/// error is returned. `after` then names the last one tried, and the next look
+/// begins behind it, so items that always fail don't block the rest. Those
+/// aren't held: what failed for all of them may since have been put right.
+pub fn on_autopilot(repo: &Repo, after: &mut Option<ItemId>) -> Result<Option<(String, bool)>> {
     let who = crate::autopilot::ACTOR;
     let items = repo.index()?.items(false)?;
     let mut lookup = Lookup::new(repo)?;
     let mut failed: Vec<(ItemId, HallError)> = Vec::new();
-    for item in backlog::ordered(&items) {
+    let mut queue = backlog::ordered(&items);
+    let last = after.take();
+    if let Some(i) = queue.iter().position(|item| Some(item.id) == last) {
+        queue.rotate_left(i + 1);
+    }
+    for item in queue {
         if item.hold.is_some() {
             continue;
         }
@@ -201,6 +208,7 @@ pub fn on_autopilot(repo: &Repo) -> Result<Option<(String, bool)>> {
             }
         }
     }
+    *after = failed.last().map(|(id, _)| *id);
     match failed.into_iter().next() {
         Some((_, e)) => Err(e),
         None => Ok(None),
@@ -210,8 +218,11 @@ pub fn on_autopilot(repo: &Repo) -> Result<Option<(String, bool)>> {
 /// Holds a backlog item the daemon couldn't start, and says what it did.
 fn hold(repo: &Repo, id: ItemId, e: &HallError) -> Result<String> {
     let mut reason = format!("it couldn't start: {}", e.message);
-    if !e.next.is_empty() {
+    // Only a branch left behind comes with steps that clear it.
+    if e.code == ErrorCode::WrongState {
         reason.push_str(&format!(". To clear it: {}", e.next.join("; ")));
+    } else {
+        reason.push_str(&format!(". Fix what it names, then run `hall retry {id}`"));
     }
     let what = format!("{id} held: {reason}");
     repo.hall.with_repo_lock(|| {

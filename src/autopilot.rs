@@ -11,6 +11,7 @@ use crate::backlog;
 use crate::commands::init::{Autopilot, Registry};
 use crate::commands::start;
 use crate::error::Result;
+use crate::item::ItemId;
 use crate::repo::Repo;
 use crate::worker::{Progress, WorkerCtx};
 
@@ -25,6 +26,9 @@ const AGAIN: Duration = Duration::from_secs(60);
 type Looked = Mutex<BTreeMap<PathBuf, Instant>>;
 
 static LOOKED: Looked = Mutex::new(BTreeMap::new());
+
+/// Where each repository's next look begins: behind the items that just failed.
+static AFTER: Mutex<BTreeMap<PathBuf, ItemId>> = Mutex::new(BTreeMap::new());
 
 /// The project's level, read from the registry each time, so a change needs
 /// no restart. A repository that isn't registered is on `assisted`.
@@ -49,7 +53,16 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         return Ok(Progress::Idle);
     }
     look(&LOOKED, &repo.main_root, Instant::now, || {
-        start::on_autopilot(repo)
+        let root = &repo.main_root;
+        let mut after = AFTER.lock().ok().and_then(|m| m.get(root).copied());
+        let found = start::on_autopilot(repo, &mut after);
+        if let Ok(mut m) = AFTER.lock() {
+            match after {
+                Some(id) => m.insert(root.clone(), id),
+                None => m.remove(root),
+            };
+        }
+        found
     })
 }
 

@@ -360,7 +360,8 @@ it waits for, but it has no branch yet, so nothing goes stale while it waits.
   failure the daemon tries the next item, three at most. If one starts, the
   failed ones are held with the reason. If none does, as with a broken
   worktree command, nothing is held: the daemon logs it and tries again a
-  minute later.
+  minute later, beginning with the items behind the ones that failed, and
+  comes back to those after.
 
 `hall status` and the Kanban view in `hall web` show the backlog. Opening an
 item there shows its story: the request, the acceptance criteria, the

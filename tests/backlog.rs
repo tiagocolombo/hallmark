@@ -915,19 +915,71 @@ fn an_item_whose_worktree_fails_is_held_once_another_starts() {
     ok(&env, &["config", "set", "autopilot", "autopilot"]);
     let stuck = add(&env, "Stuck", &[]);
     let next = add(&env, "Next", &[]);
-    // A folder left where the first item's worktree goes.
-    let name = env.repo.file_name().unwrap().to_string_lossy();
-    let folder = env.repo.with_file_name(format!("{name}-{stuck}"));
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("left"), "x").unwrap();
+    leftover(&env, &stuck);
 
     let step = autopilot(&env);
     let what = step["what"].as_str().unwrap();
     assert!(what.contains(&format!("{stuck} held")), "{step}");
     assert_eq!(state(&env, &next), "development");
     assert_eq!(state(&env, &stuck), "backlog");
+    // The advice is what clears it, not the command's own checks.
     let inbox = ok(&env, &["inbox"]).json.to_string();
     assert!(inbox.contains("couldn't start"), "{inbox}");
+    assert!(
+        inbox.contains(&format!("then run `hall retry {stuck}`")),
+        "{inbox}"
+    );
+    assert!(!inbox.contains("To clear it"), "{inbox}");
+}
+
+/// A folder left where an item's worktree goes, so its start fails.
+fn leftover(env: &Env, id: &str) {
+    let name = env.repo.file_name().unwrap().to_string_lossy();
+    let folder = env.repo.with_file_name(format!("{name}-{id}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("left"), "x").unwrap();
+}
+
+#[test]
+fn one_look_tries_a_third_item_after_two_fail() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let ids = ["A", "B", "C"].map(|t| add(&env, t, &[]));
+    leftover(&env, &ids[0]);
+    leftover(&env, &ids[1]);
+
+    let step = autopilot(&env);
+    let what = step["what"].as_str().unwrap();
+    for id in &ids[..2] {
+        assert!(what.contains(&format!("{id} held")), "{step}");
+    }
+    assert_eq!(state(&env, &ids[2]), "development");
+}
+
+#[test]
+fn the_next_look_begins_behind_three_that_failed() {
+    let env = Env::initialized();
+    wip(&env, 0);
+    let ids = ["A", "B", "C", "D", "E"].map(|t| add(&env, t, &[]));
+    for id in &ids[..3] {
+        leftover(&env, id);
+    }
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let mut after = None;
+    let mut look = || hallmark::commands::start::on_autopilot(&repo, &mut after);
+
+    // Three at most: the fourth isn't tried, and nothing is held.
+    assert!(look().is_err());
+    assert_eq!(state(&env, &ids[3]), "backlog");
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(!inbox.contains("couldn't start"), "{inbox}");
+
+    assert!(look().unwrap().unwrap().1);
+    assert_eq!(state(&env, &ids[3]), "development");
+    // Back in order: the three get another try, then the fifth its turn.
+    assert!(look().is_err());
+    assert!(look().unwrap().unwrap().1);
+    assert_eq!(state(&env, &ids[4]), "development");
 }
 
 #[test]
