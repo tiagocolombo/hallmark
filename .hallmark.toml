@@ -108,7 +108,7 @@ require_approval = "one_approval"
 [roles]
 
 [roles.review]
-fallback = ["antigravity:gemini-4-neon-high", "codex:gpt-6-astra"]
+fallback = ["antigravity:gemini-4-neon-high", "codex:gpt-6.3-astra"]
 
 [engines]
 fallback = ["antigravity:gemini-4-neon-high"]
