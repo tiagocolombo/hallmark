@@ -1127,7 +1127,7 @@ expression: v
           "takes_value": false
         },
         {
-          "help": "Only these workers (comma-separated): watchman, resume, planner, assayer, fixer, builder, shipper, delivery, delivery-watch, merger, ci, sweeper, reverts, librarian, notify",
+          "help": "Only these workers (comma-separated): watchman, resume, planner, autopilot, assayer, fixer, builder, shipper, delivery, delivery-watch, merger, ci, sweeper, reverts, librarian, notify",
           "name": "only",
           "required": false,
           "syntax": "--only <only>",

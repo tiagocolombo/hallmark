@@ -28,7 +28,9 @@ type Looked = Mutex<BTreeMap<PathBuf, Instant>>;
 static LOOKED: Looked = Mutex::new(BTreeMap::new());
 
 /// Where each repository's next look begins: behind the items that just failed.
-static AFTER: Mutex<BTreeMap<PathBuf, ItemId>> = Mutex::new(BTreeMap::new());
+static AFTER: Resume = Mutex::new(BTreeMap::new());
+
+type Resume = Mutex<BTreeMap<PathBuf, ItemId>>;
 
 /// The project's level, read from the registry each time, so a change needs
 /// no restart. A repository that isn't registered is on `assisted`.
@@ -53,17 +55,22 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         return Ok(Progress::Idle);
     }
     look(&LOOKED, &repo.main_root, Instant::now, || {
-        let root = &repo.main_root;
-        let mut after = AFTER.lock().ok().and_then(|m| m.get(root).copied());
-        let found = start::on_autopilot(repo, &mut after);
-        if let Ok(mut m) = AFTER.lock() {
-            match after {
-                Some(id) => m.insert(root.clone(), id),
-                None => m.remove(root),
-            };
-        }
-        found
+        carry(&AFTER, &repo.main_root, |after| start::on_autopilot(repo, after))
     })
+}
+
+/// Runs `go` with the resume point kept for `repo` in `kept`, and keeps what
+/// it leaves behind for the next look.
+fn carry<T>(kept: &Resume, repo: &Path, go: impl FnOnce(&mut Option<ItemId>) -> T) -> T {
+    let mut after = kept.lock().ok().and_then(|m| m.get(repo).copied());
+    let found = go(&mut after);
+    if let Ok(mut m) = kept.lock() {
+        match after {
+            Some(id) => m.insert(repo.to_path_buf(), id),
+            None => m.remove(repo),
+        };
+    }
+    found
 }
 
 /// Runs `start` unless a look at `repo` started nothing less than [`AGAIN`]
@@ -117,6 +124,22 @@ mod tests {
         )
         .unwrap();
         ran
+    }
+
+    #[test]
+    fn the_resume_point_is_carried_between_looks_and_a_start_clears_it() {
+        let kept = Resume::default();
+        let repo = Path::new("repo");
+        carry(&kept, repo, |after| {
+            assert_eq!(*after, None);
+            *after = Some(ItemId(3));
+        });
+        carry(&kept, repo, |after| {
+            assert_eq!(*after, Some(ItemId(3)));
+            *after = None;
+        });
+        carry(&kept, repo, |after| assert_eq!(*after, None));
+        assert!(kept.lock().unwrap().is_empty());
     }
 
     #[test]
