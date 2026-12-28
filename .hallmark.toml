@@ -25,6 +25,8 @@ dev_commands = [
 max_rejects = 3
 stuck_after = "45m"
 rules = ["CLAUDE.md"]
+builder = true
+gates_timeout = "30m"
 
 # Headless runs are sandboxed (ADR 0053). The gates' Nix shell needs its
 # cache, cargo's home and the daemon's socket (by its resolved path), and a
@@ -63,12 +65,13 @@ split     = "auto"
 max_parts = 4
 
 [budget]
-review_model    = "claude-opus-5-5"     # reviews
-fix_model       = "claude-sonnet-5-5"   # fixes
+review_model    = "claude-opus-5-6"     # reviews
+fix_model       = "claude-sonnet-5-6"   # fixes
 intake_model    = "claude-fable-5-1"    # planning: the Front Desk
 librarian_model = "claude-haiku-5-5"
-per_item = "6M"
-daily    = "40M"
+per_item = "20M"
+daily    = "100M"
+build_model = "opus"
 
 [budget.review]
 effort  = "high"
@@ -80,7 +83,7 @@ max_usd = 4.0
 timeout = "40m"
 
 [budget.intake]
-fallback = "claude-opus-5-5"            # when Fable isn't available
+fallback = "claude-opus-5-6"            # when Fable isn't available
 max_usd  = 1.0
 timeout  = "4m"
 
@@ -88,6 +91,7 @@ timeout  = "4m"
 search         = "builtin"
 briefing_limit = "6k"
 retire_after   = "90d"
+commit = true
 
 [specs]
 mode             = "auto"
@@ -100,3 +104,11 @@ check_invariants = true
 [contracts]
 locked           = ["specs/**", "tests/e2e/**"]
 require_approval = "one_approval"
+
+[roles]
+
+[roles.review]
+fallback = ["antigravity:gemini-4-neon-high", "codex:gpt-6-astra"]
+
+[engines]
+fallback = ["antigravity:gemini-4-neon-high"]
