@@ -924,7 +924,7 @@ function hall([cmd]) {
   return new Promise(resolve=>pending.push(live=>resolve({reply:{live}})));
 }
 (async()=>{
-  const lines=['Engine changed','Model changed','Primary restored','Engines exhausted']
+  const lines=['Engine changed','Model changed','Primary restored','Engine available','Engines exhausted']
       .map(x=>'2026-01-01T00:00:00Z '+x+': H-0001 builder');
   const seed=refreshShell(); pending.shift()([lines[0]]); await seed;
   assert.equal(alerts.length,0);

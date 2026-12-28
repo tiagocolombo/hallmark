@@ -199,6 +199,12 @@ fn a_run_from_before_the_item_moved_explains_no_changes() {
     assert_eq!(env.fake_calls().len(), 1);
 }
 
+fn codex_build() -> Value {
+    json!({"role":"builder","files":{"built":"ok\n"},"structured":{
+        "complete":true,"summary":"feat: build", "tested":"Verified built", "files":["built"], "ask":false
+    }})
+}
+
 #[test]
 fn builder_retries_on_codex_in_the_same_pass_after_a_claude_limit() {
     let env = on();
@@ -206,7 +212,7 @@ fn builder_retries_on_codex_in_the_same_pass_after_a_claude_limit() {
     let (id, _) = env.new_item("Retry webhooks");
     let script = env.script(json!([
         {"role": "builder", "fail": "rate_limit"},
-        builds(),
+        codex_build(),
     ]));
     let step = pass(&env, &script);
     assert_eq!(state(&env, &id), "checks", "{step}");
@@ -781,6 +787,7 @@ fn fallback_chain_skips_limited_engines_then_restores_the_primary() {
     assert_eq!(models, ["sonnet", "first", "last", "last", "sonnet"]);
     let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
     assert!(log.contains("from codex:first to gemini:last"), "{log}");
+    assert_eq!(log.lines().count(), 3, "{log}");
     assert!(log.contains("Primary restored:"), "{log}");
     assert!(log.contains("from gemini:last to claude:sonnet"), "{log}");
 }
@@ -795,48 +802,55 @@ fn exhausting_the_chain_pauses_until_the_earliest_reset() {
     );
     let (id, _) = env.new_item("Every provider limited");
     let script = env.script(json!([
-        {"role":"builder", "fail":"rate_limit"},
-        {"role":"builder", "fail":"rate_limit"},
-        {"role":"builder", "fail":"rate_limit"},
+        {"role":"builder","fail":"rate_limit"},
+        {"role":"builder","fail":"rate_limit_short"},
+        {"role":"builder","fail":"rate_limit_unknown"},
     ]));
     let step = pass(&env, &script);
     assert_eq!(step["progress"], "pause", "{step}");
     let file = hall(&env).root.join("engine-limits.json");
     let cache: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    assert_eq!(step["until"], cache["limits"]["claude"], "{step}");
+    assert_eq!(step["until"], cache["limits"]["codex"], "{step}");
     assert_eq!(env.fake_calls().len(), 3);
     assert!(events(&env, &id, "held").is_empty());
     let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
     assert!(log.contains("Engines exhausted:"), "{log}");
+    assert!(log.contains(cache["limits"]["codex"].as_str().unwrap()));
+    let unknown: jiff::Timestamp = cache["limits"]["gemini"].as_str().unwrap().parse().unwrap();
+    assert!((1700..=1800).contains(&unknown.duration_since(jiff::Timestamp::now()).as_secs()));
+    assert_eq!(pass(&env, &script)["progress"], "pause");
+    assert_eq!(env.fake_calls().len(), 3);
+    let resume = env.hall(&env.repo, &["daemon", "resume"]);
+    assert_eq!(resume.code, 0, "{}", resume.stdout);
+    let script = env.script(json!([{"role":"builder","fail":"rate_limit"},codex_build()]));
+    let step = pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks", "{step}");
+    assert_eq!(env.fake_calls().last().unwrap()["engine"], "codex");
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert!(log.contains("Engine available:"), "{log}");
 }
 
 #[cfg(unix)]
 #[test]
-fn codex_builder_gets_linked_git_metadata_and_proposes_without_a_pause() {
+fn codex_builder_proposes_without_access_to_shared_git_metadata() {
     use std::os::unix::fs::PermissionsExt;
     let env = on();
     set_config(&env, "roles.build.engine", r#""codex""#);
     let (id, _) = env.new_item("Linked Codex builder");
     let cli = env.root.join("codex-stub");
-    std::fs::write(
-        &cli,
+    let response = json!({"type":"item.completed","item":{"type":"agent_message","text":json!({"files":["built"], "complete":true,"tested":"Checked","summary":"feat: build","ask":false}).to_string()}});
+    let body = format!(
         r#"#!/bin/sh
 set -eu
 [ "$1" = --version ] && exit 0
-common=$(git rev-parse --git-common-dir)
-index=$(git rev-parse --absolute-git-dir)
 case " $* " in *" --sandbox workspace-write "*) ;; *) exit 1;; esac
-for root in "$common/objects" "$common/refs/heads" "$common/hallmark" "$index"; do
-  case " $* " in *" --add-dir $root "*) ;; *) echo "missing $root" >&2; exit 1;; esac
-done
+case " $* " in *" --add-dir "*) exit 1;; esac
 echo ok > built
-git add built
-git commit -qm "feat: build"
-"$TEST_HALL" propose-ready --summary Built --tested Checked
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"Built"}}'
+printf '%s\n' '{}'
 "#,
-    )
-    .unwrap();
+        response
+    );
+    std::fs::write(&cli, body).unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
     let out = env
@@ -883,4 +897,23 @@ fn unavailable_model_notice_is_informational_even_when_desktop_fails() {
             assert!(std::fs::read_to_string(log).unwrap().contains(&notice));
         }
     }
+}
+
+#[test]
+fn primary_recovery_is_announced_once_after_all_engines_were_limited() {
+    let env = on();
+    set_config(&env, "engines.fallback", r#"["codex:first"]"#);
+    let (id, _) = env.new_item("Primary recovery");
+    let script = env.script(json!([
+        {"role":"builder","fail":"rate_limit"},
+        {"role":"builder","fail":"rate_limit"},builds(),builds()
+    ]));
+    assert_eq!(pass(&env, &script)["progress"], "pause");
+    pass_at(&env, &script, 600);
+    assert_eq!(state(&env, &id), "checks");
+    env.new_item("Already recovered");
+    pass_at(&env, &script, 601);
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert_eq!(log.matches("Engine available:").count(), 1, "{log}");
+    assert!(log.contains("resumed on claude:sonnet"), "{log}");
 }

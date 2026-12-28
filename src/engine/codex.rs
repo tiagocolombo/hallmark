@@ -110,13 +110,6 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     };
     a.extend(["--sandbox".into(), sandbox.into()]);
     a.extend(["--cd".into(), crate::paths::display(&req.cwd)]);
-    // Git's index, objects and journal live outside a linked worktree.
-    // Read-only additions (`req.add_dirs`) must never become writable here.
-    if !req.read_only && !req.sandbox_off {
-        for dir in &req.codex_write_dirs {
-            a.extend(["--add-dir".into(), crate::paths::display(dir)]);
-        }
-    }
     if let Some(sp) = schema_path {
         a.extend(["--output-schema".into(), crate::paths::display(sp)]);
     }

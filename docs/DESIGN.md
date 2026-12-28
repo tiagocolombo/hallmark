@@ -610,7 +610,7 @@ intake and the librarian run with `--setting-sources user`,
 `--agent` run doesn't preload skills.
 
 **Confinement** (ADR 0053, `[sandbox]`). Isolation keeps a run on its task;
-confinement keeps it off the host. Every headless run, the resume included,
+confinement keeps it off the host. Every Claude Code run, the resume included,
 gets `--settings` from `runner::confinement`:
 
 - its file tools read only inside the run's directories, and never the
@@ -621,6 +621,11 @@ gets `--settings` from `runner::confinement`:
   under `allow_read` (ADR 0088: toolchains in the home directory, never
   writable, never overlapping `deny_read`). They reach only the repo's `domains` and
   `unix_sockets`, can't skip `--allowedTools`, and can't retry unsandboxed.
+
+Codex uses `read-only` for review and `workspace-write` for the Builder
+and fixer. Hall grants no extra writable directories. Hall checks the lease,
+branch, HEAD and reported paths before it commits the worktree changes and
+records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 
 The widenings: `allow_read` above, and (ADR 0071) a fixer run after failed checks also reads the
 item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`). `Edit` and

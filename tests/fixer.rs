@@ -997,3 +997,26 @@ fn fixer_gets_failing_gate_section_read_only_checks_dir_and_surfaces_failure_det
     assert!(reason.contains("cargo fmt --check"), "{reason}");
     assert!(reason.contains("Still blocked by sandbox."), "{reason}");
 }
+
+#[test]
+fn codex_fixer_submits_only_the_reported_files_for_its_item() {
+    for mismatch in [true, false] {
+        let env = Env::initialized();
+        set_config(&env, "roles.fix.engine", r#""codex""#);
+        let (id, wt, before) = fixing_item(&env, "Scoped fix");
+        let script = env.script(json!([{
+            "role":"fixer","files":{"retry.rs":"fn retry() { lock(); deliver(); }\n"},
+            "structured":{"complete":true,"files":[if mismatch {"../outside"} else {"retry.rs"}],
+                "summary":"fix: lock before delivery","fixed":["F1","F2"],"disputed":[]}
+        }]));
+        let step = fixer_pass(&env, &script);
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        if mismatch {
+            assert_eq!(before, head, "{step}");
+            assert!(events(&env, &id, "fix_submitted").is_empty());
+        } else {
+            assert_ne!(before, head, "{step}");
+            assert_eq!(state(&env, &id), "checks", "{step}");
+        }
+    }
+}

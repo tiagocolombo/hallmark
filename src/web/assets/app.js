@@ -1310,7 +1310,7 @@ function rail() {
 }
 
 // One line of the daemon's log: "2026-10-18T18:00:54Z H-0086 checks 2/3: …".
-const fallbackLine = /^\S+ ((Engine|Model) changed|Primary restored|Engines exhausted): /;
+const fallbackLine = /^\S+ ((Engine|Model) changed|Primary restored|Engine available|Engines exhausted): /;
 const fallbackHistory = new Map();
 
 // Seed each repo from its first snapshot so opening the page doesn't replay old alerts.

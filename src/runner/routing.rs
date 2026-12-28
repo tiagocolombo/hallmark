@@ -18,26 +18,36 @@ impl std::fmt::Display for Target {
 struct State {
     limits: BTreeMap<String, Timestamp>,
     last: BTreeMap<String, Target>,
+    #[serde(default)]
+    exhausted: std::collections::BTreeSet<String>,
 }
 
-fn update<T>(repo: &Repo, f: impl FnOnce(&mut State) -> T) -> Option<T> {
-    let path = repo.hall.root.join("engine-limits.json");
-    repo.hall
-        .with_repo_lock(|| {
-            let bytes = std::fs::read(&path).unwrap_or_default();
-            let mut state: State = serde_json::from_slice(&bytes).unwrap_or_default();
-            state.limits.retain(|_, until| *until > Timestamp::now());
-            let result = f(&mut state);
-            let new = serde_json::to_vec(&state)?;
-            if new != bytes
-                && (!bytes.is_empty() || !state.limits.is_empty() || !state.last.is_empty())
-            {
-                std::fs::write(path, new)?;
-            }
-            Ok(result)
-        })
-        .map_err(|e| repo.hall.live(&format!("engine limit cache: {e}")))
-        .ok()
+fn update<T>(hall: &crate::journal::Hall, f: impl FnOnce(&mut State) -> T) -> Option<T> {
+    let path = hall.root.join("engine-limits.json");
+    hall.with_repo_lock(|| {
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let mut state: State = serde_json::from_slice(&bytes).unwrap_or_default();
+        state
+            .limits
+            .retain(|_, until| *until > crate::worker::now());
+        let result = f(&mut state);
+        let new = serde_json::to_vec(&state)?;
+        if new != bytes
+            && (!bytes.is_empty()
+                || !state.limits.is_empty()
+                || !state.last.is_empty()
+                || !state.exhausted.is_empty())
+        {
+            std::fs::write(path, new)?;
+        }
+        Ok(result)
+    })
+    .map_err(|e| hall.live(&format!("engine limit cache: {e}")))
+    .ok()
+}
+
+pub(crate) fn retry_all(hall: &crate::journal::Hall) {
+    update(hall, |s| s.limits.clear());
 }
 
 fn announce(repo: &Repo, message: String) {
@@ -73,13 +83,12 @@ pub(super) fn run(
     let chain = targets(repo, req);
     let primary = &chain[0];
     let who = format!("{} {}", label(item), req.role);
-    let mut limits = update(repo, |s| s.limits.clone()).unwrap_or_default();
+    let (mut limits, last) = update(&repo.hall, |s| {
+        (s.limits.clone(), s.last.get(&req.role).cloned())
+    })
+    .unwrap_or_default();
     let initial = limits.clone();
-    // A manual resume while every engine is cooling down probes the primary.
-    if chain.iter().all(|t| limits.contains_key(&t.engine)) {
-        limits.remove(&primary.engine);
-    }
-    let mut previous = primary;
+    let mut previous = last.as_ref().unwrap_or(primary);
     let mut outcome: Option<RunOutcome> = None;
     for target in &chain {
         if limits.contains_key(&target.engine) {
@@ -92,7 +101,7 @@ pub(super) fn run(
             break;
         }
         let mut next = req.clone();
-        if target != primary {
+        if target != primary && target != previous {
             let change = if previous.engine == target.engine {
                 "Model changed"
             } else {
@@ -106,6 +115,8 @@ pub(super) fn run(
                 repo,
                 format!("{change}: {who} switched from {previous} to {target} ({reason})"),
             );
+        }
+        if target != primary {
             next.engine = (target.engine != "claude").then(|| target.engine.clone());
             next.model = Some(target.model.clone());
             next.fallback_model = None;
@@ -119,7 +130,7 @@ pub(super) fn run(
                     now + SignedDuration::from_mins(crate::daemon::pause::DEFAULT_PAUSE_MINS)
                 });
                 limits.insert(target.engine.clone(), reset);
-                update(repo, |s| {
+                update(&repo.hall, |s| {
                     let entry = s.limits.entry(target.engine.clone()).or_insert(reset);
                     if *entry > now && Some(&*entry) != initial.get(&target.engine) {
                         *entry = (*entry).max(reset);
@@ -134,20 +145,18 @@ pub(super) fn run(
                 }
             }
             None => {
-                let old = update(repo, |s| {
-                    if !limits.contains_key(&target.engine)
-                        && s.limits.get(&target.engine) == initial.get(&target.engine)
-                    {
-                        s.limits.remove(&target.engine);
-                    }
-                    if target == primary {
+                let (old, recovered) = update(&repo.hall, |s| {
+                    let old = if target == primary {
                         s.last.remove(&req.role)
                     } else {
                         s.last.insert(req.role.clone(), target.clone())
-                    }
+                    };
+                    (old, s.exhausted.remove(&req.role))
                 })
-                .flatten();
-                if target == primary
+                .unwrap_or_default();
+                if recovered {
+                    announce(repo, format!("Engine available: {who} resumed on {target}"));
+                } else if target == primary
                     && let Some(from) = old
                     && from != *target
                 {
@@ -163,7 +172,17 @@ pub(super) fn run(
         previous = target;
         outcome = Some(result);
     }
-    let mut result = outcome.expect("at least the primary is eligible");
+    // All candidates may already be cooling down. Do not launch a probe
+    // or charge usage until a reset or explicit daemon resume.
+    let mut result = outcome.unwrap_or_else(|| RunOutcome {
+        result: None,
+        raw: String::new(),
+        stderr: String::new(),
+        exit_code: None,
+        duration_ms: 0,
+        failure: Some(Failure::RateLimited { until: None }),
+        left_running: None,
+    });
     if !matches!(result.failure, Some(Failure::TakenOver)) {
         let earliest = chain
             .iter()
@@ -176,7 +195,9 @@ pub(super) fn run(
             result.failure = Some(Failure::RateLimited { until: Some(reset) });
             message.push_str(&format!(". Retry at {reset}"));
         }
-        announce(repo, message);
+        if update(&repo.hall, |s| s.exhausted.insert(req.role.clone())).unwrap_or(true) {
+            announce(repo, message);
+        }
     }
     Ok(result)
 }

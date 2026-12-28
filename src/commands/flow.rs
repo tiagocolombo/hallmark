@@ -580,8 +580,11 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
 
 pub fn propose_ready(cwd: &Path, a: ProposeReadyArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
+    propose_as(&repo, a, actor())
+}
+
+pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Result<Response> {
     let item = repo.resolve(a.id.as_deref())?;
-    let actor = actor();
     // A repeat (a lost reply, a retry) after it went straight to review is a
     // no-op, as `hall ready` is.
     if matches!(item.state, State::Checks | State::Review | State::Fixing)
@@ -621,7 +624,7 @@ pub fn propose_ready(cwd: &Path, a: ProposeReadyArgs) -> Result<Response> {
     let wait_for = if a.ask {
         Some("you asked for the human's call".to_string())
     } else {
-        left_to_confirm(&repo, &item)?
+        left_to_confirm(repo, &item)?
     };
     let head = (wait_for.is_none())
         .then(|| git::head(Path::new(&item.worktree)).ok())

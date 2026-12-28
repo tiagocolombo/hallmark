@@ -16,7 +16,8 @@
 //! Tests never spend model usage: `HALL_RUNNER=fake:<script.json>` swaps in
 //! [`FakeRunner`], which replays scripted results and side effects.
 
-mod routing;
+pub(crate) mod routing;
+mod writer;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -83,9 +84,6 @@ pub struct RunRequest {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_dirs: Vec<PathBuf>,
-    /// Trusted Git metadata needed by Codex writers in linked worktrees.
-    #[serde(skip)]
-    pub codex_write_dirs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,11 +277,6 @@ pub fn request(
         timeout_secs: resolved.timeout_secs,
         cwd: cwd.to_path_buf(),
         add_dirs: Vec::new(),
-        codex_write_dirs: if matches!(role, R::Builder | R::Fixer) {
-            git_write_dirs(repo, cwd)
-        } else {
-            Vec::new()
-        },
         allowed_tools: Vec::new(),
         permission_mode: None,
         resume: None,
@@ -299,24 +292,6 @@ pub fn request(
         custom_engines: safe_cfg.engines.custom,
         lease: None,
     })
-}
-
-/// Grant only metadata under the trusted common directory. In particular,
-/// never grant a path supplied by a worktree's .git file outside this repo.
-fn git_write_dirs(repo: &Repo, cwd: &Path) -> Vec<PathBuf> {
-    let common = &repo.common_dir;
-    let mut paths: Vec<_> = ["objects", "refs/heads", "logs/refs/heads", "hallmark"]
-        .iter()
-        .map(|name| common.join(name))
-        .collect();
-    if let Ok(path) = crate::git::run(cwd, &["rev-parse", "--absolute-git-dir"])
-        && let Ok(dir) = dunce::canonicalize(path.trim())
-        && dir.parent() == Some(common.join("worktrees").as_path())
-    {
-        paths.push(dir);
-    }
-    paths.retain(|path| path.is_dir() && dunce::canonicalize(path).is_ok_and(|p| p == *path));
-    paths
 }
 
 /// What confines every run (ADR 0053): `claude_args`, then no MCP servers,
@@ -1260,6 +1235,10 @@ impl Runner for FakeRunner {
         let failure = match step.fail.as_deref() {
             Some("timeout") => Some(Failure::Timeout),
             Some("budget") => Some(Failure::Budget),
+            Some("rate_limit_unknown") => Some(Failure::RateLimited { until: None }),
+            Some("rate_limit_short") => Some(Failure::RateLimited {
+                until: Some(Timestamp::now() + SignedDuration::from_mins(10)),
+            }),
             Some("rate_limit") => Some(Failure::RateLimited {
                 until: Some(Timestamp::now() + SignedDuration::from_hours(1)),
             }),
@@ -1446,10 +1425,20 @@ pub fn run_metered(
     let outcome = routing::run(repo, item, req, |candidate| {
         let mut run = candidate.clone();
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
-        let result = runner.run(&run);
+        let writer = writer::Writer::prepare(repo, item, &mut run)?;
+        let mut result = runner.run(&run);
         keep_stderr(&run, &result);
         say_left_running(repo, item, &run, &result);
         record_usage(&result)?;
+        if result.failure.is_none()
+            && let Some(writer) = writer
+            && let Some(report) = result.structured()
+            && let Err(e) = writer.finish(repo, &run, report)
+        {
+            result.failure = Some(Failure::Error {
+                message: e.to_string(),
+            });
+        }
         Ok(result)
     })?;
     let Some(failure) = outcome.failure.clone() else {
