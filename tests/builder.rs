@@ -472,6 +472,7 @@ fn a_session_takes_the_item_over_from_a_running_builder() {
     assert_eq!(env.fake_calls().len(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_run_that_proposed_before_a_session_took_over_still_counts_as_built() {
     let env = on();
@@ -497,6 +498,7 @@ fn a_run_that_proposed_before_a_session_took_over_still_counts_as_built() {
     let step = pass(&env, &script);
     assert!(what(&step).contains("built"), "{step}");
     assert!(!what(&step).contains("took it over"), "{step}");
+    assert_eq!(events(&env, &id, "session_bound").len(), 1);
     assert_eq!(state(&env, &id), "checks");
     assert_words_given(&env, &id);
 }

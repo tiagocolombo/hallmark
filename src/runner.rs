@@ -630,7 +630,11 @@ impl ClaudeRunner {
                 let look = Instant::now() + LEASE_POLL;
                 let until = deadline.map_or(look, |d| d.min(look));
                 match wait_until(until, |left| child.wait_timeout(left)) {
-                    Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => break Ok(None),
+                    Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                        // A take-over in the last poll is still a take-over.
+                        taken = lease.lost();
+                        break Ok(None);
+                    }
                     Ok(None) if lease.lost() => {
                         taken = true;
                         break Ok(None);
@@ -2437,6 +2441,22 @@ model = "x"
         assert_eq!(o.failure, Some(Failure::Timeout));
         assert!(o.duration_ms < 30_000, "{}", o.duration_ms);
         assert!(crate::lease::current(&hall, id).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_take_over_before_the_time_limit_is_not_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
+        crate::lease::take_over(&hall, id).unwrap();
+        let mut req = streaming(dir.path(), 1);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let o = claude(dir.path(), "exec sleep 50").run(&req);
+        assert_eq!(o.failure, Some(Failure::TakenOver));
     }
 
     #[cfg(unix)]

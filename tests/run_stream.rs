@@ -205,6 +205,7 @@ fn a_run_stopped_before_its_result_line_is_charged_from_its_stream() {
     let u = &usage[0];
     assert_eq!(u.source, "headless");
     assert_eq!(u.role, "reviewer");
+    assert_eq!(u.room, "assay");
     assert_eq!(u.requests, 2, "{u:?}");
     assert_eq!(u.input_tokens, 4, "{u:?}");
     assert_eq!(u.cache_read_tokens, 37401, "{u:?}");
