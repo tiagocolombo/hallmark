@@ -1316,10 +1316,15 @@ function welcomeProgress(w) {
 }
 
 function welcomePlan(w) {
-  return `<p style="margin:0">Nothing is built yet. These are the stories, starting with the foundation the others are built on.</p>
+  const built = w.plan.state === 'applied' ? 'The plan is applied: its stories are on the board.'
+    : (w.plan.applied || []).length ? 'Part of the plan is applied: those stories are on the board, and the rest wait.'
+      : 'Nothing is built yet.';
+  return `<p style="margin:0">${built} These are the stories, starting with the foundation the others are built on.</p>
     ${w.plan.stories.map((s) => `<section class="card" data-key="story-${esc(s.n)}"><h2>${esc(s.n)}. ${esc(s.title)}</h2>
       ${(s.criteria || []).length ? `<ul style="margin:0;padding-left:18px">${s.criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
-      ${s.question ? `<div><b>It waits for your answer:</b> ${esc(s.question.text)}</div>` : ''}</section>`).join('')}
+      ${!s.question ? '' : s.question.answer
+        ? `<div><b>You answered:</b> ${esc(s.question.answer)}. It waits to be planned again.</div>`
+        : `<div><b>It waits for your answer:</b> ${esc(s.question.text)}</div>`}</section>`).join('')}
     <div class="row"><a class="btn" href="#/floor">Open the board</a></div>`;
 }
 
@@ -1754,6 +1759,8 @@ setInterval(checkUpdate, 60 * 60 * 1000);
   if (!S.token) return locked();
   const r = await loadRepos();
   if (!S.repo || (S.opened && r.welcome)) history.replaceState(null, '', '#/welcome');
+  // Welcome is over: a reload of its address leads to the board.
+  else if (r.welcome === false && route()[0] === 'welcome') history.replaceState(null, '', '#/floor');
   draw();
   if (!['floor', 'welcome'].includes(route()[0])) refreshShell();
   checkUpdate();

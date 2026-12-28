@@ -23,7 +23,7 @@ use crate::commands::project;
 use crate::error::{HallError, Result};
 use crate::instances::write_private;
 use crate::paths;
-use crate::plans::{Plan, PlanState};
+use crate::plans::{self, Plan};
 use crate::repo::{Repo, user_dir};
 
 const STOPPED: &str = "It stopped before it finished, perhaps because hall was closed.";
@@ -109,13 +109,13 @@ fn claim() -> Result<Option<File>> {
 fn status() -> Result<Status> {
     let lock = lock_file()?;
     match lock.try_lock_shared() {
-        Ok(()) => Ok(read(false)),
-        Err(TryLockError::WouldBlock) => Ok(read(true)),
+        Ok(()) => read(false),
+        Err(TryLockError::WouldBlock) => read(true),
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }
 
-fn read(running: bool) -> Status {
+fn read(running: bool) -> Result<Status> {
     let mut s = Status {
         state: if running { State::Creating } else { State::New },
         registered: false,
@@ -125,11 +125,11 @@ fn read(running: bool) -> Status {
         error: None,
         plan: None,
     };
-    let Some(r) = record() else { return s };
+    let Some(r) = record() else { return Ok(s) };
     let entry = registered(&r);
     // Made, planned, and since taken out of the registry: not a project now.
     if entry.is_none() && r.done && !running {
-        return s;
+        return Ok(s);
     }
     s.registered = entry.is_some();
     // As the registry has them: the name may have been changed since.
@@ -144,12 +144,15 @@ fn read(running: bool) -> Status {
         if s.registered {
             s.state = State::Planning;
         }
-        return s;
+        return Ok(s);
     }
-    let plan = match entry.map(|e| Repo::discover(Path::new(&e.path))) {
-        Some(Ok(repo)) => project::brief_plan(&repo),
-        _ => None,
-    };
+    let mut plan = None;
+    if let Some(Ok(repo)) = entry.map(|e| Repo::discover(Path::new(&e.path)))
+        && let Some(p) = project::brief_plan(&repo)
+    {
+        // The answers are in the inbox, not in the plan's journal.
+        plan = Some(plans::with_answers(&repo.index()?, p)?);
+    }
     if plan.is_some() {
         s.state = State::Planned;
         s.plan = plan;
@@ -157,7 +160,7 @@ fn read(running: bool) -> Status {
         s.state = State::Failed;
         s.error = Some(r.error.unwrap_or_else(|| STOPPED.into()));
     }
-    s
+    Ok(s)
 }
 
 fn registered(r: &Record) -> Option<RegisteredRepo> {
@@ -178,7 +181,7 @@ pub fn opens() -> bool {
                 State::New => false,
                 State::Creating | State::Planning => true,
                 State::Failed => !r.done,
-                State::Planned => s.plan.is_some_and(|p| p.state == PlanState::Proposed),
+                State::Planned => s.plan.is_some_and(|p| p.applied.is_empty()),
             })
         }
         _ => false,
@@ -189,11 +192,13 @@ pub fn opens() -> bool {
 pub fn greets() -> bool {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     let desktop = cfg!(any(target_os = "macos", windows));
-    has_browser(
-        set,
-        desktop || crate::gh::which("xdg-open").is_some(),
-        desktop,
-    ) && opens()
+    let opener = desktop || crate::gh::which("xdg-open").is_some();
+    greeting(has_browser(set, opener, desktop), opens)
+}
+
+/// Welcome greets only where a browser can show it and it is there to open.
+fn greeting(browser: bool, opens: impl FnOnce() -> bool) -> bool {
+    browser && opens()
 }
 
 /// Whether a browser can open on this screen: not over SSH, and elsewhere
@@ -213,7 +218,7 @@ pub fn get() -> Result<Value> {
 /// it is. A name or a brief that won't do is an error, and creates nothing.
 pub fn post(exe: &Path, body: &Value) -> Result<Value> {
     let Some(lock) = claim()? else { return get() };
-    let now = read(false);
+    let now = read(false)?;
     let asked = if body["retry"] == true {
         now.state == State::Failed
     } else {
@@ -290,7 +295,16 @@ fn run(exe: &Path, mut r: Record, brief: &Path, lock: File, stdin: Stdio) {
 
 #[cfg(test)]
 mod tests {
-    use super::has_browser;
+    use super::{greeting, has_browser};
+
+    #[test]
+    fn welcome_greets_only_with_a_browser_and_something_to_open() {
+        assert!(greeting(true, || true));
+        // A project is registered: the terminal app, as before.
+        assert!(!greeting(true, || false));
+        assert!(!greeting(false, || true));
+        assert!(!greeting(false, || false));
+    }
 
     #[test]
     fn a_browser_needs_a_screen_of_this_machine() {

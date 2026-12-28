@@ -1,6 +1,6 @@
 # 0052. The web app: `hall web` runs hall's own commands for a page on this machine
 
-Status: Accepted, 2026-10-18. Amended by 0082.
+Status: Accepted, 2026-10-18. Amended by 0082. Amended by 0100.
 
 ## Context
 

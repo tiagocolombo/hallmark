@@ -214,6 +214,66 @@ fn a_project_that_cannot_be_made_says_why() {
     wait_for(&web, "planned");
 }
 
+/// A story with a question shows the answer once given, and a plan applied
+/// in part is being built: hall web opens as before.
+#[test]
+fn an_answered_and_partly_applied_plan_reads_as_it_is() {
+    let env = env();
+    let mut all = steps(&[]);
+    let held = &mut all[0]["structured"]["stories"][1];
+    held["question"] = json!("By link or by email?");
+    held["options"] = json!(["Link", "Email"]);
+    held["default"] = json!("Link");
+    let web = serve(&env, all);
+    post(&web, json!({ "name": "box", "brief": BRIEF }));
+    let v = wait_for(&web, "planned");
+    let question = &v["plan"]["stories"][2]["question"];
+    assert!(question["qid"].is_string(), "{v}");
+    assert_eq!(question["answer"], Value::Null, "{v}");
+    let qid = question["qid"].as_str().unwrap().to_string();
+    let dir = root(&env).join("box");
+
+    let r = env.hall(&dir, &["answer", &qid, "Email"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let v = ask(&web);
+    assert_eq!(
+        v["plan"]["stories"][2]["question"]["answer"], "Email",
+        "{v}"
+    );
+    assert!(opens_on_welcome(&web), "nothing is built from it yet");
+
+    let r = env.hall(&dir, &["plan", "apply", "P-1"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let v = ask(&web);
+    assert_eq!(v["plan"]["state"], "proposed", "{v}");
+    assert!(!v["plan"]["applied"].as_array().unwrap().is_empty(), "{v}");
+    assert!(!opens_on_welcome(&web));
+}
+
+/// The registry has the last word on a planned project's name, and on whether
+/// there is one.
+#[test]
+fn a_renamed_or_removed_project_is_read_from_the_registry() {
+    let env = env();
+    let web = serve(&env, steps(&[]));
+    post(&web, json!({ "name": "box", "brief": BRIEF }));
+    wait_for(&web, "planned");
+
+    let r = env.hall(&env.root, &["project", "rename", "box", "crate"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let v = ask(&web);
+    assert_eq!(
+        (&v["state"], &v["name"]),
+        (&json!("planned"), &json!("crate"))
+    );
+
+    let r = env.hall(&env.root, &["project", "remove", "crate"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let v = ask(&web);
+    assert_eq!(v["state"], "new", "{v}");
+    assert_eq!((&v["name"], &v["error"]), (&Value::Null, &Value::Null));
+}
+
 /// The run outlives the server that started it, and one opened meanwhile
 /// waits for it instead of starting another.
 #[cfg(unix)]
@@ -338,6 +398,12 @@ fn the_page_asks_shows_progress_and_the_stories() {
         "role=\"status\"",
         "role=\"alert\"",
         "w.plan.stories.map(",
+        // A reload after Welcome is over leads to the board.
+        "else if (r.welcome === false && route()[0] === 'welcome') history.replaceState(null, '', '#/floor');",
+        // What is said about building follows what was applied.
+        "w.plan.state === 'applied' ?",
+        "(w.plan.applied || []).length ?",
+        "s.question.answer",
     ] {
         assert!(js.contains(needle), "app.js lost `{needle}`");
     }

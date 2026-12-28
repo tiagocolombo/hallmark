@@ -30,8 +30,9 @@ reload, and a second one would pay for the plan twice.
   can't show something else.
 - **The page reads only that state,** every three seconds and only during a
   run.
-- **Welcome stays the first page** until the plan is applied or another
-  project is registered.
+- **Welcome stays the first page** until any of the plan is applied or
+  another project is registered. After that a reload of its address leads to
+  the board.
 
 ## Consequences
 

@@ -963,7 +963,7 @@ $ echo $?
   <h2>The terminal app</h2>
   <div class="two">
     <div>
-      <p>One Rust binary, <code>hall</code>, does everything. Run it with no arguments and it opens the terminal app, the human view of everything above. The subcommands are what agents, hooks and the daemon call. Because the hooks call the binary rather than shell scripts, it runs the same on macOS, Linux and Windows.</p>
+      <p>One Rust binary, <code>hall</code>, does everything. Run it with no arguments and it opens the terminal app, the human view of everything above; before your first project, where a browser is available, it opens <code>hall web</code> on Welcome instead. The subcommands are what agents, hooks and the daemon call. Because the hooks call the binary rather than shell scripts, it runs the same on macOS, Linux and Windows.</p>
       <p>The app only reads the journal. Closing it never stops work; the loops run in <code>hall daemon</code>. Opening it on another terminal, or after a restart, shows the same state.</p>
       <div class="dl-label" style="margin-top: 16px">Views</div>
       <ul>
