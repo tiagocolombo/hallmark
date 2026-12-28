@@ -6,12 +6,16 @@
 //! advice. As with the fixer, **a script decides when it's done**: the item
 //! left development because the run called `hall propose-ready`, or the run
 //! failed. The next tick retries once; the second failure holds the item.
+//!
+//! A new project's foundation gets a tick of the Architect first
+//! ([`crate::architect`]).
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use jiff::{SignedDuration, Timestamp};
 
+use crate::architect;
 use crate::config::Role;
 use crate::error::Result;
 use crate::event::{Body, Event, short};
@@ -99,11 +103,17 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         );
     }
 
+    // A new project's stack is picked before anything is built on it.
+    let designed = architect::designs(repo, &events)?;
+    if designed && !architect::noted(&wt)? {
+        return architect::work(ctx, item, held, &events);
+    }
+
     let mut req = runner::request(
         repo,
         Role::Builder,
         Some(ACTOR),
-        prompt(repo, item, &events, &dirty),
+        prompt(repo, item, &events, &dirty, designed),
         &wt,
     )?;
     req.permission_mode = Some("acceptEdits".into());
@@ -246,8 +256,9 @@ pub(crate) fn tools(commands: &[String]) -> Vec<String> {
 }
 
 /// The run's prompt: everything it needs, since the agent replaces the
-/// default system prompt (docs/spikes.md, spike 3).
-fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String]) -> String {
+/// default system prompt (docs/spikes.md, spike 3). `designed`: the item is a
+/// new project's foundation, and the Architect's note is on its branch.
+fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String], designed: bool) -> String {
     let id = item.id;
     let mut s = format!(
         "Build Hallmark item {id} \"{}\".\n\n\
@@ -259,6 +270,13 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String]) -> Strin
     match crate::event::request_with_criteria(events) {
         Some(r) => s.push_str(&format!("\n## The request\n\n{}\n", r.trim())),
         None => s.push_str("\nThe title is the whole request.\n"),
+    }
+    if designed {
+        s.push_str(&format!(
+            "\n## The stack\n\nThe Architect picked it. Read its design note, `{}`, committed on \
+             this branch, and build on that stack.\n",
+            architect::NOTE
+        ));
     }
     if let Some(w) = crate::words::pending(events, ACTOR) {
         s.push_str(&format!("\n{}", w.section));

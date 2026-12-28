@@ -1,0 +1,16 @@
+{
+  "title": "Hallmark stack choice",
+  "type": "object",
+  "properties": {
+    "stack": {
+      "description": "The stack in a few words on one line, led by the one the brief names when it names one (SvelteKit with SQLite).",
+      "type": "string"
+    },
+    "note": {
+      "description": "The design note in Markdown, under one page, without a title: Hallmark adds it.",
+      "type": "string"
+    }
+  },
+  "required": ["stack", "note"],
+  "additionalProperties": false
+}

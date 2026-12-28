@@ -666,6 +666,18 @@ new` writes). `agents/builder.md`:
   (`lease::take_over`), and the runner, which looks at that file every two
   seconds, stops the run. No `run_failed` is recorded.
 
+**The Architect** (ADR 0099, `src/architect.rs`). `agents/architect.md`,
+`schemas/architect.json`:
+
+- runs on a tick of the Builder's worker, before the Builder's first run, and
+  only on the item that a plan's `foundation` decision made;
+- gets the foundation's request, which holds the brief, and returns a stack
+  and a short design note. A stack the brief names is the one it picks;
+- writes nothing: Hallmark commits the note as `docs/stack.md` on the item's
+  branch. While the branch's history has that file, it doesn't run again;
+- is isolated and budgeted as intake is, and gives way to a session as the
+  Builder does.
+
 An item records that a session joined it, or that you took it back (a
 pull-back without a reason, a reopen), as `attended`, so an idle tick reads
 only the index.
@@ -705,6 +717,7 @@ write), turns, duration and list-price cost.
 | Intake (the Product Manager and the Lead) | Sonnet; Haiku when no other item is open |
 | Librarian | Haiku |
 | Build (the Builder) | Sonnet |
+| The Architect | intake's: Sonnet |
 
 **Fewer, larger runs.** Even a trivial headless run loads about 30k tokens of
 context. An agent run loads about 4k, because its prompt replaces the default
