@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.66](https://github.com/tiagocolombo/hallmark/compare/v0.3.65...v0.3.66) - 2026-12-28
+
+### Added
+
+- multi-provider AI engines, direct API loop, MCP server, git hooks, and factory audit ([#280](https://github.com/tiagocolombo/hallmark/pull/280))
+
 ## [0.3.65](https://github.com/tiagocolombo/hallmark/compare/v0.3.64...v0.3.65) - 2026-12-28
 
 ### Added
