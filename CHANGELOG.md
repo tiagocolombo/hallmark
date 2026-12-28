@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.63](https://github.com/tiagocolombo/hallmark/compare/v0.3.62...v0.3.63) - 2026-12-28
+
+### Added
+
+- Start backlog items by themselves on autopilot ([#272](https://github.com/tiagocolombo/hallmark/pull/272))
+
 ## [0.3.62](https://github.com/tiagocolombo/hallmark/compare/v0.3.61...v0.3.62) - 2026-12-28
 
 ### Added
