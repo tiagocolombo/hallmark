@@ -616,6 +616,37 @@ fn a_refresh_changes_the_page_in_place() {
     }
 }
 
+/// The lines of the patch algorithm that carry the behaviour, and the keys
+/// that let lists move entries instead of rewriting them.
+#[test]
+fn the_patch_keeps_what_the_reader_has_changed() {
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        // keyed reuse, so a reordered list moves its rows
+        "const was = k ? old.get(k) :",
+        "if (wanted.has(k) && !old.has(k)) old.set(k, n); else n.remove();",
+        // typed text stays on an automatic refresh
+        "if (!reset) return;",
+        // an open <details> stays open
+        "const theirs = (a) => a === 'open' && was.nodeName === 'DETAILS';",
+        "!theirs(name)",
+        // text, attributes and children are changed, not replaced
+        "was.nodeValue = n.nodeValue",
+        "was.setAttribute(name, value)",
+        "patchChildren(was, n, reset);",
+        // keys on the lists
+        "class=\"kcard${cardTone}\" data-key=",
+        "class=\"icard${cardTone}\" data-key=",
+        "data-key=\"${esc(i.id)}\" href=\"#/item/${esc(i.id)}\" title=",
+        "class=\"frow ${f.tone}\" data-key=",
+        // a different question gets a fresh answer form
+        "data-form=\"answer\" data-key=\"answer-${esc(x.qid)}\"",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+    assert!(!js.contains("el.innerHTML = html"), "patch rewrites with innerHTML");
+}
+
 /// The floor's loop card counts this repo's items, so its caption is about
 /// them too, not every worker the daemon has in every repo.
 #[test]
