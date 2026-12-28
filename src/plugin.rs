@@ -36,6 +36,10 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("../plugin/skills/hallmark-setup/SKILL.md"),
     ),
     (
+        "skills/hallmark-verify/SKILL.md",
+        include_str!("../plugin/skills/hallmark-verify/SKILL.md"),
+    ),
+    (
         "agents/principal-engineer.md",
         include_str!("../plugin/agents/principal-engineer.md"),
     ),
@@ -49,8 +53,16 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("../plugin/agents/verifier.md"),
     ),
     (
+        "agents/spec-designer.md",
+        include_str!("../plugin/agents/spec-designer.md"),
+    ),
+    (
         "schemas/verification.json",
         include_str!("../plugin/schemas/verification.json"),
+    ),
+    (
+        "schemas/protocol_spec.json",
+        include_str!("../plugin/schemas/protocol_spec.json"),
     ),
     (
         "agents/intake.md",
@@ -242,7 +254,11 @@ mod tests {
                 assert!(c.starts_with("---\nname: "), "{p}");
             }
             if p.ends_with(".json") {
-                serde_json::from_str::<serde_json::Value>(c).unwrap_or_else(|e| panic!("{p}: {e}"));
+                let v: serde_json::Value =
+                    serde_json::from_str(c).unwrap_or_else(|e| panic!("{p}: {e}"));
+                if p.starts_with("schemas/") {
+                    assert!(v.get("$schema").is_none(), "{p} must omit $schema");
+                }
             }
         }
     }

@@ -468,6 +468,13 @@ fn the_run_gets_the_repos_skill_and_its_own_note_and_status() {
         "---\nname: hallmark\ndescription: rules\n---\nRun the code generator.\n",
     )
     .unwrap();
+    let verify_skill = env.repo.join(".hallmark/skills/verify/SKILL.md");
+    std::fs::create_dir_all(verify_skill.parent().unwrap()).unwrap();
+    std::fs::write(
+        &verify_skill,
+        "---\nname: verify\ndescription: live\n---\nCurl /healthz before proposing.\n",
+    )
+    .unwrap();
     git(&env.repo, &["add", ".hallmark/skills"]);
     git(&env.repo, &["commit", "-qm", "skill"]);
     let (id, wt) = env.new_item("Retry webhooks");
@@ -491,8 +498,16 @@ fn the_run_gets_the_repos_skill_and_its_own_note_and_status() {
     hallmark::lease::release(&hall(&env), item, "other").unwrap();
 
     pass(&env, &env.script(json!([builds()])));
-    let prompt = env.fake_calls()[0]["prompt"].as_str().unwrap().to_string();
+    let call = &env.fake_calls()[0];
+    let prompt = call["prompt"].as_str().unwrap().to_string();
     assert!(prompt.contains("Run the code generator."), "{prompt}");
+    assert!(
+        prompt.contains("Curl /healthz before proposing."),
+        "{prompt}"
+    );
+    let tools = call["allowed_tools"].to_string();
+    assert!(tools.contains("Bash(hall spec:*)"), "{tools}");
+    assert!(tools.contains("Bash(hall verify:*)"), "{tools}");
 }
 
 #[test]

@@ -217,6 +217,14 @@ const REPO_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "verify",
                 "The verifier model that refutes blocking findings; off to skip",
             ),
+            (
+                "verify_exec",
+                "Let the verifier run targeted test/spec/verify commands inside the sandbox",
+            ),
+            (
+                "verify_command",
+                "Optional live-app verification command run by `hall verify`",
+            ),
             ("max_check_failures", ""),
             ("auto_ready", ""),
             ("stuck_after", ""),
@@ -364,6 +372,18 @@ const REPO_SECTIONS_AFTER: &[(&str, &[(&str, &str)])] = &[
             ("specs.max_memory", ""),
             ("specs.traces", ""),
             ("specs.check_coverage", ""),
+            (
+                "specs.conform_hidden",
+                "Default unlogged step budget (-hidden) for automatic trace conformance",
+            ),
+            (
+                "specs.conform_stutter",
+                "Allow observations without an action to match an unchanged state in traces",
+            ),
+            (
+                "specs.check_invariants",
+                "Fail `hall spec check` when a declared invariant isn't mapped to code/tests or traces",
+            ),
             ("contracts.locked", ""),
             (
                 "contracts.require_approval",
@@ -1430,7 +1450,7 @@ mod tests {
             "",                // update
             "",                // review_comment
         ];
-        answers.extend([""; 17]); // the loop: fixer … parallel.ship
+        answers.extend([""; 19]); // the loop: fixer … parallel.ship
         answers.extend([
             "2", // capture: ask
             "",  // capture.free
@@ -1454,7 +1474,7 @@ mod tests {
         answers.push("y"); // Matt Pocock's skills
         answers.extend([""; 8]); // the Library
         answers.extend([""; 8]); // the sandbox
-        answers.extend([""; 9]); // formal specs and locked contracts
+        answers.extend([""; 12]); // formal specs and locked contracts
         answers.extend([""; 2]); // engines.vendor, engines.fallback
         answers.extend([""; 35]); // the five roles.* tables
         answers.extend([""; 8]); // claude, antigravity, codex, gemini, opencode, gh, qmd, cargo

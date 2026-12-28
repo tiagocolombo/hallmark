@@ -34,6 +34,7 @@ impl Filter for Spec {
             if t.starts_with('✗')
                 || t.starts_with("violated:")
                 || t.starts_with("dead actions:")
+                || t.starts_with("unmapped ")
                 || t.starts_with("Error:")
                 || t.contains("Invariant ")
                 || t.contains("Temporal properties were violated")
@@ -133,6 +134,19 @@ fn keep_json(lines: &[&str]) -> Option<Vec<String>> {
                 out.push(format!("FAIL trace {path}{line}: {msg}"));
             }
         }
+        if let Some(inv) = v.get("invariants")
+            && inv.get("passed").and_then(Value::as_bool) == Some(false)
+        {
+            push_invariant_audit_failures(inv, &mut out);
+        }
+        return (!out.is_empty()).then(|| capped(&out, 80));
+    }
+
+    // `hall spec audit --json`
+    if v.get("mappings").and_then(Value::as_array).is_some()
+        && v.get("passed").and_then(Value::as_bool) == Some(false)
+    {
+        push_invariant_audit_failures(&v, &mut out);
         return (!out.is_empty()).then(|| capped(&out, 80));
     }
 
@@ -216,6 +230,26 @@ fn keep_json(lines: &[&str]) -> Option<Vec<String>> {
     None
 }
 
+fn push_invariant_audit_failures(v: &Value, out: &mut Vec<String>) {
+    let mapped = v.get("mapped").and_then(Value::as_u64).unwrap_or(0);
+    let total = v.get("total").and_then(Value::as_u64).unwrap_or(0);
+    let unmapped = v.get("unmapped").and_then(Value::as_u64).unwrap_or(0);
+    out.push(format!(
+        "FAIL invariant audit: {mapped}/{total} mapped ({unmapped} unmapped)"
+    ));
+    if let Some(mappings) = v.get("mappings").and_then(Value::as_array) {
+        for m in mappings {
+            if m.get("mapped").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let spec = m.get("spec").and_then(Value::as_str).unwrap_or("spec");
+            let name = m.get("name").and_then(Value::as_str).unwrap_or("invariant");
+            let kind = m.get("kind").and_then(Value::as_str).unwrap_or("invariant");
+            out.push(format!("  unmapped {kind}: {spec}::{name}"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +322,62 @@ mod tests {
         );
         assert!(c.text.contains("State 1:"));
         assert!(!c.text.contains("Progress(10)"));
+    }
+
+    #[test]
+    fn condenses_invariant_audit_failures_in_check_audit_and_text() {
+        let padding = "x".repeat(2500);
+        let check_raw = format!(
+            "{{\"passed\":false,\"runner\":\"builtin\",\"checks\":[{{\"name\":\"Pay\",\"tla\":\"specs/Pay.tla\",\"cfg\":\"specs/Pay.cfg\",\"passed\":true,\"status\":\"ok\",\"generated\":50,\"distinct\":20,\"depth\":5,\"duration_ms\":4,\"pad\":\"{padding}\"}}],\"invariants\":{{\"passed\":false,\"total\":2,\"mapped\":1,\"unmapped\":1,\"mappings\":[{{\"spec\":\"Pay\",\"name\":\"ValidAmount\",\"kind\":\"invariant\",\"mapped\":true,\"references\":[\"tests/pay.rs:1\"]}},{{\"spec\":\"Pay\",\"name\":\"NoDoubleCharge\",\"kind\":\"invariant\",\"mapped\":false}}]}},\"next\":[]}}\n"
+        );
+        let c = condense(
+            &["hall spec check".into()],
+            &check_raw,
+            6,
+            &Limits::default(),
+        );
+        assert!(
+            c.text
+                .contains("FAIL invariant audit: 1/2 mapped (1 unmapped)"),
+            "{}",
+            c.text
+        );
+        assert!(
+            c.text.contains("unmapped invariant: Pay::NoDoubleCharge"),
+            "{}",
+            c.text
+        );
+        assert!(!c.text.contains("ValidAmount"), "{}", c.text);
+
+        let audit_raw = format!(
+            "{{\"dir\":\"specs\",\"passed\":false,\"total\":1,\"mapped\":0,\"unmapped\":1,\"mappings\":[{{\"spec\":\"Pay\",\"name\":\"NoDoubleCharge\",\"kind\":\"invariant\",\"mapped\":false,\"pad\":\"{padding}\"}}],\"next\":[]}}\n"
+        );
+        let c = condense(
+            &["hall spec audit".into()],
+            &audit_raw,
+            6,
+            &Limits::default(),
+        );
+        assert!(
+            c.text.contains("unmapped invariant: Pay::NoDoubleCharge"),
+            "{}",
+            c.text
+        );
+
+        let text_raw = format!(
+            "{}✗ invariant audit · 0/1 mapped\n  unmapped invariant: Pay::NoDoubleCharge\n",
+            "✓ ok · 10 states\n".repeat(150)
+        );
+        let c = condense(
+            &["hall spec check".into()],
+            &text_raw,
+            6,
+            &Limits::default(),
+        );
+        assert!(
+            c.text.contains("unmapped invariant: Pay::NoDoubleCharge"),
+            "{}",
+            c.text
+        );
     }
 }

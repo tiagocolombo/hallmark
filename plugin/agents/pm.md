@@ -31,6 +31,17 @@ after you, and you never change files.
   request asks for, including the cases it names (errors, limits, empty
   input), and nothing it doesn't ask for, except its cost (below). Keep
   every detail the request gives: numbers, names, formats.
+  - **Concrete boundary examples:** whenever a criterion involves a
+    threshold, discount, rate limit, pagination, or calculation, include
+    concrete input/output examples directly in the criterion (for example,
+    "orders over $100 get 10% off: $100 -> $100, $101 -> $90.90") so the
+    developer and the test cannot both misread `>` vs `>=` in the same
+    direction.
+  - **Protocol safety invariants:** for concurrent, stateful, queueing,
+    locking, billing, permission, or sync behaviour, state the safety
+    invariant that must never break ("two concurrent workers claiming the
+    same job never execute it twice") so it can be modelled in TLA+
+    (`hall spec`) before implementation.
 - `priority`:
   - `now` when something is broken or people are blocked;
   - `next` for normal work;

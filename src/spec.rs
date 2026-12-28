@@ -126,6 +126,78 @@ pub struct ConformResult {
     pub duration_ms: u64,
 }
 
+/// One invariant or temporal property mapped to code/tests and traces (ADR 0098).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InvariantMapping {
+    pub spec: String,
+    pub name: String,
+    /// `invariant` or `property`
+    pub kind: String,
+    pub mapped: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<String>,
+}
+
+/// Result of mechanically checking that every declared non-type invariant and
+/// temporal property is pinned in code/tests or covered by a companion trace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuditResult {
+    pub passed: bool,
+    pub total: usize,
+    pub mapped: usize,
+    pub unmapped: usize,
+    pub mappings: Vec<InvariantMapping>,
+}
+
+/// One documented action parsed from a TLA+ specification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActionDoc {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_states: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_states: Vec<String>,
+}
+
+/// One documented invariant or temporal property parsed from a TLA+ spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InvariantDoc {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub formula: String,
+}
+
+/// Deterministic plain-English summary and Mermaid state diagram extracted
+/// directly from a `.tla` + `.cfg` specification (ADR 0098).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SpecExplain {
+    pub name: String,
+    pub tla: String,
+    pub cfg: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionDoc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<InvariantDoc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<InvariantDoc>,
+    pub mermaid: String,
+    pub markdown: String,
+}
+
 /// Options for running model checks.
 #[derive(Debug, Clone)]
 pub struct CheckOpts {
@@ -834,6 +906,755 @@ fn last_json_line(stdout: &str) -> Option<Value> {
         .find_map(|l| serde_json::from_str::<Value>(l).ok())
 }
 
+/// Boilerplate type invariants excluded from code/test traceability checks.
+fn is_type_invariant(name: &str) -> bool {
+    matches!(name, "TypeOK" | "TypeInvariant" | "TypeInv")
+}
+
+/// Deterministically checks that every non-type `INVARIANT` and `PROPERTY`
+/// declared across `discovered` specs is referenced in repository source/test
+/// files (outside `specs_dir`, `traces_dir`, and `docs/`) or covered by at
+/// least one companion JSONL trace.
+pub fn audit_invariants(
+    repo_root: &Path,
+    specs_dir: &Path,
+    traces_dir: &Path,
+    discovered: &Discovered,
+) -> AuditResult {
+    let candidates = collect_code_files(repo_root, specs_dir, traces_dir);
+    let mut loaded: Vec<(String, String)> = Vec::new();
+    for (rel, abs) in candidates {
+        if let Ok(meta) = std::fs::metadata(&abs)
+            && meta.len() <= 512 * 1024
+            && let Ok(text) = std::fs::read_to_string(&abs)
+        {
+            loaded.push((rel, text));
+        }
+    }
+
+    let mut mappings = Vec::new();
+    for entry in &discovered.specs {
+        let items = entry
+            .invariants
+            .iter()
+            .filter(|n| !is_type_invariant(n))
+            .map(|n| (n.as_str(), "invariant"))
+            .chain(entry.properties.iter().map(|n| (n.as_str(), "property")));
+        for (name, kind) in items {
+            let mut refs = Vec::new();
+            for (rel, text) in &loaded {
+                if let Some(idx) = text.lines().position(|line| contains_ident(line, name)) {
+                    refs.push(format!("{rel}:{}", idx + 1));
+                    if refs.len() >= 20 {
+                        break;
+                    }
+                }
+            }
+            let mapped = !refs.is_empty() || !entry.traces.is_empty();
+            mappings.push(InvariantMapping {
+                spec: entry.name.clone(),
+                name: name.to_string(),
+                kind: kind.to_string(),
+                mapped,
+                references: refs,
+                traces: entry.traces.clone(),
+            });
+        }
+    }
+
+    let total = mappings.len();
+    let mapped = mappings.iter().filter(|m| m.mapped).count();
+    let unmapped = total - mapped;
+    AuditResult {
+        passed: unmapped == 0,
+        total,
+        mapped,
+        unmapped,
+        mappings,
+    }
+}
+
+fn contains_ident(line: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    line.match_indices(ident).any(|(pos, _)| {
+        let before = line[..pos].chars().next_back();
+        let after = line[pos + ident.len()..].chars().next();
+        !before.is_some_and(is_id) && !after.is_some_and(is_id)
+    })
+}
+
+fn collect_code_files(
+    repo_root: &Path,
+    specs_dir: &Path,
+    traces_dir: &Path,
+) -> Vec<(String, PathBuf)> {
+    let norm_root = paths::normalize(repo_root);
+    let rel_prefix = |p: &Path| -> Option<String> {
+        let n = paths::normalize(p);
+        n.strip_prefix(&norm_root)
+            .ok()
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .map(|s| s.trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let specs_rel = rel_prefix(specs_dir);
+    let traces_rel = rel_prefix(traces_dir);
+
+    let excluded = |rel: &str| -> bool {
+        let rel = rel.trim_start_matches("./");
+        if rel.is_empty()
+            || rel.starts_with(".git/")
+            || rel.starts_with("target/")
+            || rel.starts_with("node_modules/")
+            || rel.starts_with(".hallmark/")
+            || rel.starts_with("docs/")
+            || rel.ends_with(".md")
+            || rel.ends_with(".tla")
+            || rel.ends_with(".cfg")
+            || rel.ends_with(".jsonl")
+            || rel.ends_with(".lock")
+            || rel.ends_with(".snap")
+        {
+            return true;
+        }
+        for pref in [&specs_rel, &traces_rel].into_iter().flatten() {
+            if rel == pref.as_str() || rel.starts_with(&format!("{pref}/")) {
+                return true;
+            }
+        }
+        false
+    };
+
+    let mut files: Vec<String> = Vec::new();
+    let mut from_git = false;
+    if let Ok(tracked) = crate::git::run(repo_root, &["ls-files"]) {
+        from_git = true;
+        files.extend(
+            tracked
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from),
+        );
+        if let Ok(untracked) =
+            crate::git::run(repo_root, &["ls-files", "--others", "--exclude-standard"])
+        {
+            files.extend(
+                untracked
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(String::from),
+            );
+        }
+    }
+    if !from_git {
+        walk_non_git(repo_root, repo_root, &mut files);
+    }
+    files.sort();
+    files.dedup();
+    files
+        .into_iter()
+        .filter(|rel| !excluded(rel))
+        .map(|rel| {
+            let abs = repo_root.join(&rel);
+            (rel, abs)
+        })
+        .filter(|(_, abs)| abs.is_file())
+        .collect()
+}
+
+fn walk_non_git(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if matches!(
+                name.as_ref(),
+                ".git" | "target" | "node_modules" | ".hallmark" | "docs"
+            ) {
+                continue;
+            }
+            walk_non_git(root, &path, out);
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+/// Parses a `.tla` + `.cfg` pair and produces a deterministic plain-English
+/// invariant summary and Mermaid `stateDiagram-v2` (ADR 0098).
+pub fn explain_one(tla: &Path, cfg: &Path) -> Result<SpecExplain> {
+    let tla_text = std::fs::read_to_string(tla)
+        .map_err(|e| HallError::usage(format!("could not read {}: {e}", paths::display(tla))))?;
+    let cfg_text = std::fs::read_to_string(cfg)
+        .map_err(|e| HallError::usage(format!("could not read {}: {e}", paths::display(cfg))))?;
+    let name = tla
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("spec")
+        .to_string();
+    Ok(explain_str(
+        &name,
+        &paths::display(tla),
+        &paths::display(cfg),
+        &tla_text,
+        &cfg_text,
+    ))
+}
+
+#[derive(Debug, Clone)]
+struct ParsedOp {
+    description: String,
+    body: String,
+}
+
+/// Pure parser backing [`explain_one`]: deterministic plain-English summary
+/// and Mermaid `stateDiagram-v2` directly from TLA+ and `.cfg` source.
+pub fn explain_str(
+    name: &str,
+    tla_path: &str,
+    cfg_path: &str,
+    tla_text: &str,
+    cfg_text: &str,
+) -> SpecExplain {
+    let summary = extract_module_comment(tla_text);
+    let constants = extract_decl_list(tla_text, &["CONSTANT", "CONSTANTS"]);
+    let variables = extract_decl_list(tla_text, &["VARIABLE", "VARIABLES"]);
+    let ops = parse_operators(tla_text);
+    let (inv_names, prop_names) = parse_cfg_names_str(cfg_text);
+
+    let mut states = ops
+        .get("States")
+        .map(|op| extract_quoted_strings(&op.body))
+        .unwrap_or_default();
+
+    let init_state = ops
+        .get("Init")
+        .and_then(|op| extract_state_eq(&op.body, "state").into_iter().next());
+    if let Some(ref s) = init_state
+        && !states.contains(s)
+    {
+        states.push(s.clone());
+    }
+
+    let action_names = ops
+        .get("Next")
+        .map(|op| extract_next_actions(&op.body))
+        .unwrap_or_default();
+
+    let mut actions = Vec::new();
+    for act in action_names {
+        let Some(op) = ops.get(&act) else {
+            continue;
+        };
+        let mut from_states = extract_from_states(&op.body, &states);
+        let mut to_states = extract_state_eq(&op.body, "state'");
+        from_states.sort();
+        from_states.dedup();
+        to_states.sort();
+        to_states.dedup();
+        for s in from_states.iter().chain(to_states.iter()) {
+            if !states.contains(s) {
+                states.push(s.clone());
+            }
+        }
+        actions.push(ActionDoc {
+            name: act,
+            description: op.description.clone(),
+            from_states,
+            to_states,
+        });
+    }
+
+    let make_doc = |n: &String| -> InvariantDoc {
+        match ops.get(n) {
+            Some(op) => InvariantDoc {
+                name: n.clone(),
+                description: op.description.clone(),
+                formula: normalize_formula(&op.body),
+            },
+            None => InvariantDoc {
+                name: n.clone(),
+                description: String::new(),
+                formula: String::new(),
+            },
+        }
+    };
+    let invariants: Vec<InvariantDoc> = inv_names.iter().map(make_doc).collect();
+    let properties: Vec<InvariantDoc> = prop_names.iter().map(make_doc).collect();
+
+    let mermaid = build_mermaid(&states, init_state.as_deref(), &actions);
+    let markdown = build_explain_markdown(
+        name,
+        tla_path,
+        &summary,
+        &constants,
+        &variables,
+        &invariants,
+        &properties,
+        &actions,
+        &mermaid,
+    );
+
+    SpecExplain {
+        name: name.to_string(),
+        tla: tla_path.to_string(),
+        cfg: cfg_path.to_string(),
+        summary,
+        constants,
+        variables,
+        states,
+        actions,
+        invariants,
+        properties,
+        mermaid,
+        markdown,
+    }
+}
+
+fn extract_module_comment(tla: &str) -> String {
+    let Some(start) = tla.find("(*") else {
+        return String::new();
+    };
+    let rest = &tla[start + 2..];
+    let Some(end) = rest.find("*)") else {
+        return String::new();
+    };
+    rest[..end]
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_decl_list(tla: &str, keywords: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut active = false;
+    let stop_words = [
+        "EXTENDS",
+        "CONSTANT",
+        "CONSTANTS",
+        "VARIABLE",
+        "VARIABLES",
+        "ASSUME",
+        "THEOREM",
+        "LOCAL",
+        "INSTANCE",
+    ];
+    for raw in tla.lines() {
+        let line = raw.split("\\*").next().unwrap_or(raw).trim();
+        if line.is_empty() || line.starts_with("(*") || line.starts_with("====") {
+            if active && line.is_empty() {
+                active = false;
+            }
+            continue;
+        }
+        let first = line.split_whitespace().next().unwrap_or("");
+        if keywords.contains(&first) {
+            active = true;
+            let rest = line[first.len()..].trim();
+            collect_ident_tokens(rest, &mut out);
+            continue;
+        }
+        if active {
+            if line.contains("==") || stop_words.contains(&first) {
+                active = false;
+                continue;
+            }
+            collect_ident_tokens(line, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_ident_tokens(s: &str, out: &mut Vec<String>) {
+    for part in s.split(',') {
+        let tok = part.split_whitespace().next().unwrap_or("");
+        if !tok.is_empty()
+            && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !out.iter().any(|x| x == tok)
+        {
+            out.push(tok.to_string());
+        }
+    }
+}
+
+fn parse_operators(tla: &str) -> BTreeMap<String, ParsedOp> {
+    let mut ops = BTreeMap::new();
+    let mut comment_buf: Vec<String> = Vec::new();
+    let mut current: Option<(String, String, Vec<String>)> = None;
+    let mut in_block_comment = false;
+
+    let flush = |cur: &mut Option<(String, String, Vec<String>)>,
+                 ops: &mut BTreeMap<String, ParsedOp>| {
+        if let Some((name, desc, body_lines)) = cur.take() {
+            let body = body_lines.join("\n").trim().to_string();
+            ops.insert(
+                name,
+                ParsedOp {
+                    description: desc,
+                    body,
+                },
+            );
+        }
+    };
+
+    for raw in tla.lines() {
+        let trimmed = raw.trim();
+        if in_block_comment {
+            if trimmed.contains("*)") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("(*") {
+            if !trimmed.contains("*)") {
+                in_block_comment = true;
+            }
+            flush(&mut current, &mut ops);
+            comment_buf.clear();
+            continue;
+        }
+        if trimmed.starts_with("----") || trimmed.starts_with("====") {
+            flush(&mut current, &mut ops);
+            comment_buf.clear();
+            continue;
+        }
+        if let Some(c) = trimmed.strip_prefix("\\*") {
+            // An indented `\*` comment inside an operator body is an inline
+            // remark, not a new top-level operator's doc comment (F4).
+            if current.is_some() && (raw.starts_with(' ') || raw.starts_with('\t')) {
+                continue;
+            }
+            let c = c.trim();
+            if !c.starts_with("---") && !c.is_empty() {
+                if current.is_some() {
+                    flush(&mut current, &mut ops);
+                }
+                comment_buf.push(c.to_string());
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            flush(&mut current, &mut ops);
+            continue;
+        }
+        if !raw.starts_with(' ')
+            && !raw.starts_with('\t')
+            && let Some((lhs, rhs)) = raw.split_once("==")
+        {
+            let head = lhs.trim();
+            let op_name = head.split('(').next().unwrap_or(head).trim();
+            if !op_name.is_empty()
+                && op_name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                flush(&mut current, &mut ops);
+                let desc = comment_buf.join(" ");
+                comment_buf.clear();
+                let mut body_lines = Vec::new();
+                let r = rhs.split("\\*").next().unwrap_or(rhs).trim();
+                if !r.is_empty() {
+                    body_lines.push(r.to_string());
+                }
+                current = Some((op_name.to_string(), desc, body_lines));
+                continue;
+            }
+        }
+        if let Some((_, _, ref mut body_lines)) = current {
+            let code = raw.split("\\*").next().unwrap_or(raw).trim_end();
+            if !code.trim().is_empty() {
+                body_lines.push(code.to_string());
+            }
+        } else {
+            comment_buf.clear();
+        }
+    }
+    flush(&mut current, &mut ops);
+    ops
+}
+
+fn extract_next_actions(next_body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in next_body.lines() {
+        let mut s = line.trim();
+        while let Some(rest) = s.strip_prefix("\\/") {
+            s = rest.trim();
+        }
+        if s.starts_with("\\E") || s.starts_with("EXISTS") {
+            if let Some((_, after)) = s.split_once(':') {
+                s = after.trim();
+                while let Some(rest) = s.strip_prefix("\\/") {
+                    s = rest.trim();
+                }
+            } else {
+                continue;
+            }
+        }
+        for part in s.split("\\/") {
+            let tok = part.trim();
+            let name = tok.split(['(', ' ', '\t']).next().unwrap_or("").trim();
+            if !name.is_empty()
+                && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !out.iter().any(|x| x == name)
+            {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn extract_quoted_strings(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            let mut val = String::new();
+            for c in chars.by_ref() {
+                if c == '"' {
+                    break;
+                }
+                val.push(c);
+            }
+            if !val.is_empty() && !out.contains(&val) {
+                out.push(val);
+            }
+        }
+    }
+    out
+}
+
+fn extract_state_eq(body: &str, var: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let needle = format!("{var} = \"");
+    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for line in body.lines() {
+        let l = line.trim();
+        for (idx, _) in l.match_indices(&needle) {
+            if l[..idx].chars().next_back().is_some_and(is_id) {
+                continue;
+            }
+            let rest = &l[idx + needle.len()..];
+            if let Some(end) = rest.find('"') {
+                let v = rest[..end].to_string();
+                if !v.is_empty() && !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_from_states(body: &str, all_states: &[String]) -> Vec<String> {
+    let mut out = extract_state_eq(body, "state");
+    for line in body.lines() {
+        let l = line.trim();
+        if let Some(idx) = l.find("state \\in {") {
+            let rest = &l[idx + "state \\in {".len()..];
+            if let Some(end) = rest.find('}') {
+                for s in extract_quoted_strings(&rest[..end]) {
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        } else if let Some(idx) = l.find("state \\notin {") {
+            let rest = &l[idx + "state \\notin {".len()..];
+            if let Some(end) = rest.find('}') {
+                let excluded = extract_quoted_strings(&rest[..end]);
+                for s in all_states {
+                    if !excluded.contains(s) && !out.contains(s) {
+                        out.push(s.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn normalize_formula(body: &str) -> String {
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn sanitize_mermaid_id(label: &str, used: &mut std::collections::BTreeSet<String>) -> String {
+    let mut base: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if base.is_empty() || base.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        base = format!("s_{base}");
+    }
+    let mut cand = base.clone();
+    let mut n = 2usize;
+    while !used.insert(cand.clone()) {
+        cand = format!("{base}_{n}");
+        n += 1;
+    }
+    cand
+}
+
+fn build_mermaid(states: &[String], init_state: Option<&str>, actions: &[ActionDoc]) -> String {
+    let mut lines = vec!["stateDiagram-v2".to_string()];
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut used = std::collections::BTreeSet::new();
+    let mut all_labels: Vec<String> = states.to_vec();
+    if let Some(init) = init_state
+        && !all_labels.iter().any(|s| s == init)
+    {
+        all_labels.push(init.to_string());
+    }
+    for a in actions {
+        for s in a.from_states.iter().chain(a.to_states.iter()) {
+            if !all_labels.contains(s) {
+                all_labels.push(s.clone());
+            }
+        }
+    }
+    for label in &all_labels {
+        let id = sanitize_mermaid_id(label, &mut used);
+        ids.insert(label.clone(), id);
+    }
+    for label in &all_labels {
+        let id = &ids[label];
+        if id != label {
+            let escaped = label.replace('"', "\\\"");
+            lines.push(format!("    state \"{escaped}\" as {id}"));
+        }
+    }
+    if let Some(init) = init_state
+        && let Some(id) = ids.get(init)
+    {
+        lines.push(format!("    [*] --> {id}"));
+    }
+    let mut edges: Vec<String> = Vec::new();
+    for a in actions {
+        if a.to_states.is_empty() {
+            continue;
+        }
+        let froms: Vec<&str> = if a.from_states.is_empty() {
+            vec!["*"]
+        } else {
+            a.from_states.iter().map(String::as_str).collect()
+        };
+        for f in froms {
+            if f == "*" {
+                continue;
+            }
+            let Some(fid) = ids.get(f) else { continue };
+            for t in &a.to_states {
+                let Some(tid) = ids.get(t) else { continue };
+                let edge = format!("    {fid} --> {tid}: {}", a.name);
+                if !edges.contains(&edge) {
+                    edges.push(edge);
+                }
+            }
+        }
+    }
+    if edges.is_empty() {
+        for label in states {
+            let id = &ids[label];
+            if id == label {
+                lines.push(format!("    state \"{label}\" as {id}"));
+            }
+        }
+    } else {
+        lines.extend(edges);
+    }
+    lines.join("\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_explain_markdown(
+    name: &str,
+    tla_path: &str,
+    summary: &str,
+    constants: &[String],
+    variables: &[String],
+    invariants: &[InvariantDoc],
+    properties: &[InvariantDoc],
+    actions: &[ActionDoc],
+    mermaid: &str,
+) -> String {
+    use std::fmt::Write as _;
+    let mut md = format!("# Protocol Specification: {name}\n\nSource: `{tla_path}`\n");
+    if !summary.is_empty() {
+        let _ = write!(md, "\n{summary}\n");
+    }
+    if !constants.is_empty() || !variables.is_empty() {
+        md.push_str("\n## Model\n");
+        if !constants.is_empty() {
+            let _ = writeln!(md, "- **Constants:** {}", constants.join(", "));
+        }
+        if !variables.is_empty() {
+            let _ = writeln!(md, "- **Variables:** {}", variables.join(", "));
+        }
+    }
+    if !invariants.is_empty() {
+        md.push_str("\n## Safety Invariants (must hold in every reachable state)\n");
+        for inv in invariants {
+            if inv.description.is_empty() {
+                let _ = writeln!(md, "- **{}**: `{}`", inv.name, inv.formula);
+            } else {
+                let _ = writeln!(
+                    md,
+                    "- **{}** — {} (`{}`)",
+                    inv.name, inv.description, inv.formula
+                );
+            }
+        }
+    }
+    if !properties.is_empty() {
+        md.push_str("\n## Liveness Properties (must eventually hold)\n");
+        for prop in properties {
+            if prop.description.is_empty() {
+                let _ = writeln!(md, "- **{}**: `{}`", prop.name, prop.formula);
+            } else {
+                let _ = writeln!(
+                    md,
+                    "- **{}** — {} (`{}`)",
+                    prop.name, prop.description, prop.formula
+                );
+            }
+        }
+    }
+    if !actions.is_empty() {
+        md.push_str("\n## Actions\n");
+        for a in actions {
+            if a.description.is_empty() {
+                let _ = writeln!(md, "- **{}**", a.name);
+            } else {
+                let _ = writeln!(md, "- **{}** — {}", a.name, a.description);
+            }
+        }
+    }
+    let _ = write!(md, "\n## State Machine\n\n```mermaid\n{mermaid}\n```\n");
+    md
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,6 +1709,127 @@ PROPERTIES
                 "<DiscardStale line 178, col 1 to line 178, col 15 of module HallmarkLoop>"
             ),
             "DiscardStale (line 178)"
+        );
+    }
+
+    #[test]
+    fn explains_hallmark_loop_with_plain_english_invariants_and_mermaid() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ex = explain_one(
+            &root.join("specs/HallmarkLoop.tla"),
+            &root.join("specs/HallmarkLoop.cfg"),
+        )
+        .expect("explain HallmarkLoop");
+        assert_eq!(ex.name, "HallmarkLoop");
+        assert!(ex.summary.contains("Hallmark's item lifecycle"));
+        assert!(ex.constants.contains(&"Workers".to_string()));
+        assert!(ex.variables.contains(&"state".to_string()));
+        let no_double = ex
+            .invariants
+            .iter()
+            .find(|i| i.name == "NoDoubleShip")
+            .expect("NoDoubleShip invariant");
+        assert!(
+            no_double
+                .description
+                .contains("Never ship the same item twice"),
+            "{:?}",
+            no_double
+        );
+        assert!(no_double.formula.contains("shippedCount <= 1"));
+        assert!(
+            ex.properties
+                .iter()
+                .any(|p| p.name == "EventuallyTerminates")
+        );
+        assert!(ex.mermaid.starts_with("stateDiagram-v2\n"));
+        assert!(ex.mermaid.contains("[*] --> Development"), "{}", ex.mermaid);
+        assert!(
+            ex.mermaid.contains("Development --> Checks: Ready"),
+            "{}",
+            ex.mermaid
+        );
+        assert!(
+            ex.mermaid.contains("Hallmarked --> Closed: FinishShip"),
+            "{}",
+            ex.mermaid
+        );
+        assert!(ex.markdown.contains("```mermaid\nstateDiagram-v2"));
+    }
+
+    #[test]
+    fn contains_ident_matches_whole_identifiers_only() {
+        assert!(contains_ident(
+            "assert_eq!(NoDoubleShip, true);",
+            "NoDoubleShip"
+        ));
+        assert!(contains_ident("// NoDoubleShip", "NoDoubleShip"));
+        assert!(!contains_ident("NoDoubleShipExtra", "NoDoubleShip"));
+        assert!(!contains_ident("MyNoDoubleShip", "NoDoubleShip"));
+    }
+
+    #[test]
+    fn explain_preserves_multiline_operators_with_internal_comments_and_sanitizes_mermaid() {
+        let tla = r#"---- MODULE Payout ----
+VARIABLE state, prev_state
+States == {"awaiting review", "in-progress", "done"}
+Init == state = "awaiting review" /\ prev_state = "none"
+\* Start processing an order.
+Start ==
+    /\ state = "awaiting review"
+    \* ensure previous state does not confuse parser
+    /\ prev_state = "none"
+    /\ state' = "in-progress"
+    /\ prev_state' = "awaiting review"
+Finish ==
+    /\ (state = "in-progress" \/ state = "awaiting review")
+    /\ state' = "done"
+    /\ UNCHANGED prev_state
+Next ==
+    \/ Start
+    \* another branch
+    \/ Finish
+\* Must never skip validation.
+ValidState == state \in States
+====
+"#;
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT ValidState\n";
+        let ex = explain_str("Payout", "specs/Payout.tla", "specs/Payout.cfg", tla, cfg);
+        assert_eq!(ex.actions.len(), 2, "{:?}", ex.actions);
+        assert_eq!(ex.actions[0].name, "Start");
+        assert_eq!(ex.actions[0].from_states, vec!["awaiting review"]);
+        assert_eq!(ex.actions[0].to_states, vec!["in-progress"]);
+        assert_eq!(ex.actions[1].name, "Finish");
+        assert_eq!(
+            ex.actions[1].from_states,
+            vec!["awaiting review", "in-progress"]
+        );
+        assert!(
+            ex.mermaid
+                .contains("state \"awaiting review\" as awaiting_review"),
+            "{}",
+            ex.mermaid
+        );
+        assert!(
+            ex.mermaid.contains("state \"in-progress\" as in_progress"),
+            "{}",
+            ex.mermaid
+        );
+        assert!(
+            ex.mermaid.contains("[*] --> awaiting_review"),
+            "{}",
+            ex.mermaid
+        );
+        assert!(
+            ex.mermaid
+                .contains("awaiting_review --> in_progress: Start"),
+            "{}",
+            ex.mermaid
+        );
+        assert!(
+            ex.mermaid.contains("in_progress --> done: Finish"),
+            "{}",
+            ex.mermaid
         );
     }
 }

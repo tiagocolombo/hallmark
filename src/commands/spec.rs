@@ -11,7 +11,9 @@ use crate::config::Config;
 use crate::error::{ErrorCode, HallError, Result};
 use crate::output::{Out, Render, Response};
 use crate::repo::Repo;
-use crate::spec::{self, CheckOpts, CheckResult, ConformResult, Discovered, NegResult};
+use crate::spec::{
+    self, AuditResult, CheckOpts, CheckResult, ConformResult, Discovered, NegResult, SpecExplain,
+};
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SpecListOut {
@@ -68,6 +70,8 @@ pub struct SpecCheckOut {
     pub mutations: Vec<NegResult>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub traces: Vec<ConformResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariants: Option<AuditResult>,
 }
 
 impl Render for SpecCheckOut {
@@ -125,7 +129,21 @@ impl Render for SpecCheckOut {
                 }
             }
         }
-        if self.checks.is_empty() && self.mutations.is_empty() && self.traces.is_empty() {
+        if let Some(inv) = &self.invariants {
+            let mark = if inv.passed { "✓" } else { "✗" };
+            s.push_str(&format!(
+                "{mark} invariant audit · {}/{} mapped\n",
+                inv.mapped, inv.total
+            ));
+            for m in inv.mappings.iter().filter(|m| !m.mapped) {
+                s.push_str(&format!("  unmapped {}: {}::{}\n", m.kind, m.spec, m.name));
+            }
+        }
+        if self.checks.is_empty()
+            && self.mutations.is_empty()
+            && self.traces.is_empty()
+            && self.invariants.is_none()
+        {
             s.push_str("No TLA+ specs found.\n");
         }
         s
@@ -184,6 +202,68 @@ impl Render for SpecVerifyNegOut {
     }
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SpecAuditOut {
+    pub dir: String,
+    #[serde(flatten)]
+    pub audit: AuditResult,
+}
+
+impl Render for SpecAuditOut {
+    fn render(&self) -> String {
+        if self.audit.total == 0 {
+            return format!(
+                "No non-type invariants or temporal properties found in {}.\n",
+                self.dir
+            );
+        }
+        let mark = if self.audit.passed { "✓" } else { "✗" };
+        let mut s = format!(
+            "{mark} invariant traceability: {}/{} mapped ({} unmapped)\n",
+            self.audit.mapped, self.audit.total, self.audit.unmapped
+        );
+        for m in &self.audit.mappings {
+            let m_mark = if m.mapped { "✓" } else { "✗" };
+            let mut detail = Vec::new();
+            if !m.references.is_empty() {
+                detail.push(format!("code/tests: {}", m.references.join(", ")));
+            }
+            if !m.traces.is_empty() {
+                detail.push(format!("traces: {}", m.traces.len()));
+            }
+            let tail = if detail.is_empty() {
+                "unmapped — reference this invariant in a test/assertion or add a conform trace"
+                    .to_string()
+            } else {
+                detail.join("; ")
+            };
+            s.push_str(&format!(
+                "  {m_mark} {}::{} ({}) — {tail}\n",
+                m.spec, m.name, m.kind
+            ));
+        }
+        s
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SpecExplainOut {
+    pub specs: Vec<SpecExplain>,
+}
+
+impl Render for SpecExplainOut {
+    fn render(&self) -> String {
+        if self.specs.is_empty() {
+            return "No TLA+ specs found.\n".to_string();
+        }
+        self.specs
+            .iter()
+            .map(|e| e.markdown.as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n\n")
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 #[allow(dead_code, clippy::large_enum_variant)]
@@ -192,6 +272,8 @@ pub enum SpecReply {
     Check(Out<SpecCheckOut>),
     Conform(Out<SpecConformOut>),
     VerifyNeg(Out<SpecVerifyNegOut>),
+    Audit(Out<SpecAuditOut>),
+    Explain(Out<SpecExplainOut>),
 }
 
 pub fn run(cwd: &Path, a: SpecArgs) -> Result<Response> {
@@ -207,6 +289,9 @@ pub fn run(cwd: &Path, a: SpecArgs) -> Result<Response> {
             max_memory,
             workers,
             hidden,
+            stutter,
+            check_invariants,
+            no_invariants,
         } => check(
             cwd,
             path.as_deref(),
@@ -217,6 +302,9 @@ pub fn run(cwd: &Path, a: SpecArgs) -> Result<Response> {
             max_memory.as_deref(),
             workers.as_deref(),
             hidden,
+            stutter,
+            check_invariants,
+            no_invariants,
         ),
         SpecAction::Conform {
             spec_file,
@@ -230,6 +318,8 @@ pub fn run(cwd: &Path, a: SpecArgs) -> Result<Response> {
             config,
             max_memory,
         } => verify_neg(cwd, &spec_file, &config, max_memory.as_deref()),
+        SpecAction::Audit { path } => audit(cwd, path.as_deref()),
+        SpecAction::Explain { path, config } => explain(cwd, path.as_deref(), config.as_deref()),
     }
 }
 
@@ -273,9 +363,15 @@ fn check(
     no_traces: bool,
     max_memory: Option<&str>,
     workers: Option<&str>,
-    hidden: u32,
+    hidden: Option<u32>,
+    stutter: bool,
+    check_invariants: bool,
+    no_invariants: bool,
 ) -> Result<Response> {
     let (root, cfg) = repo_config(cwd)?;
+    let eff_hidden = hidden.unwrap_or(cfg.specs.conform_hidden);
+    let eff_stutter = stutter || cfg.specs.conform_stutter;
+    let run_invariants = (check_invariants || cfg.specs.check_invariants) && !no_invariants;
     let opts = CheckOpts {
         runner: cfg.specs.runner,
         max_memory: max_memory
@@ -288,6 +384,8 @@ fn check(
     let mut checks = Vec::new();
     let mut mutations = Vec::new();
     let mut traces = Vec::new();
+    let mut audited_disc: Option<(PathBuf, Discovered)> = None;
+    let traces_dir = root.join(&cfg.specs.traces);
 
     if let Some(p) = path {
         let resolved = resolve(cwd, p);
@@ -304,9 +402,9 @@ fn check(
                 .next(["hall spec list"]));
             }
             checks.push(spec::check_one(&resolved, &cfg_path, &opts, cwd)?);
-            if (!no_mutations || !no_traces) && explicit_cfg.is_none() {
+            if (!no_mutations || !no_traces || run_invariants) && explicit_cfg.is_none() {
                 let parent = resolved.parent().unwrap_or(cwd);
-                let disc = spec::discover(parent, &root.join(&cfg.specs.traces));
+                let disc = spec::discover(parent, &traces_dir);
                 if let Some(entry) = disc
                     .specs
                     .iter()
@@ -328,27 +426,40 @@ fn check(
                                 &resolved,
                                 &cfg_path,
                                 Path::new(tr),
-                                hidden,
-                                false,
+                                eff_hidden,
+                                eff_stutter,
                                 cwd,
                             )?);
                         }
                     }
+                    if run_invariants {
+                        audited_disc = Some((
+                            parent.to_path_buf(),
+                            Discovered {
+                                specs: vec![entry.clone()],
+                                modules_without_cfg: Vec::new(),
+                            },
+                        ));
+                    }
                 }
             }
         } else if resolved.is_dir() {
-            let disc = spec::discover(&resolved, &root.join(&cfg.specs.traces));
+            let disc = spec::discover(&resolved, &traces_dir);
             run_discovered(
                 &disc,
                 &opts,
                 no_mutations,
                 no_traces,
-                hidden,
+                eff_hidden,
+                eff_stutter,
                 cwd,
                 &mut checks,
                 &mut mutations,
                 &mut traces,
             )?;
+            if run_invariants {
+                audited_disc = Some((resolved, disc));
+            }
         } else {
             return Err(HallError::usage(format!(
                 "spec path not found: {}",
@@ -358,24 +469,31 @@ fn check(
         }
     } else {
         let specs_dir = root.join(&cfg.specs.dir);
-        let traces_dir = root.join(&cfg.specs.traces);
         let disc = spec::discover(&specs_dir, &traces_dir);
         run_discovered(
             &disc,
             &opts,
             no_mutations,
             no_traces,
-            hidden,
+            eff_hidden,
+            eff_stutter,
             cwd,
             &mut checks,
             &mut mutations,
             &mut traces,
         )?;
+        if run_invariants {
+            audited_disc = Some((specs_dir, disc));
+        }
     }
+
+    let invariants =
+        audited_disc.map(|(sdir, disc)| spec::audit_invariants(&root, &sdir, &traces_dir, &disc));
 
     let passed = checks.iter().all(|c| c.passed)
         && mutations.iter().all(|m| m.passed)
-        && traces.iter().all(|t| t.passed);
+        && traces.iter().all(|t| t.passed)
+        && invariants.as_ref().is_none_or(|a| a.passed);
 
     let out = SpecCheckOut {
         passed,
@@ -383,11 +501,12 @@ fn check(
         checks,
         mutations,
         traces,
+        invariants,
     };
     let next = if passed {
-        vec!["hall spec list".into()]
+        vec!["hall spec list".into(), "hall spec explain".into()]
     } else {
-        vec!["hall spec check".into(), "hall spec list".into()]
+        vec!["hall spec check".into(), "hall spec audit".into()]
     };
     let mut resp = Response::new(out, next);
     if !passed {
@@ -403,6 +522,7 @@ fn run_discovered(
     no_mutations: bool,
     no_traces: bool,
     hidden: u32,
+    stutter: bool,
     cwd: &Path,
     checks: &mut Vec<CheckResult>,
     mutations: &mut Vec<NegResult>,
@@ -424,7 +544,7 @@ fn run_discovered(
                     cfg,
                     Path::new(tr),
                     hidden,
-                    false,
+                    stutter,
                     cwd,
                 )?);
             }
@@ -438,9 +558,12 @@ fn conform(
     spec_file: &Path,
     trace: &Path,
     explicit_cfg: Option<&Path>,
-    hidden: u32,
+    hidden: Option<u32>,
     stutter: bool,
 ) -> Result<Response> {
+    let (_, repo_cfg) = repo_config(cwd)?;
+    let eff_hidden = hidden.unwrap_or(repo_cfg.specs.conform_hidden);
+    let eff_stutter = stutter || repo_cfg.specs.conform_stutter;
     let tla = resolve(cwd, spec_file);
     let trace_path = resolve(cwd, trace);
     let cfg = match explicit_cfg {
@@ -465,7 +588,7 @@ fn conform(
             crate::paths::display(&trace_path)
         )));
     }
-    let result = spec::conform_one(&tla, &cfg, &trace_path, hidden, stutter, cwd)?;
+    let result = spec::conform_one(&tla, &cfg, &trace_path, eff_hidden, eff_stutter, cwd)?;
     let passed = result.passed;
     let out = SpecConformOut { result };
     let mut resp = Response::new(out, vec!["hall spec check".into()]);
@@ -473,6 +596,126 @@ fn conform(
         resp.exit = ErrorCode::ChecksFailed.exit_code();
     }
     Ok(resp)
+}
+
+fn audit(cwd: &Path, path: Option<&Path>) -> Result<Response> {
+    let (root, cfg) = repo_config(cwd)?;
+    let traces_dir = root.join(&cfg.specs.traces);
+    let (specs_dir, disc) = match path {
+        Some(p) => {
+            let resolved = resolve(cwd, p);
+            if resolved.is_file() {
+                let cfg_path = resolved.with_extension("cfg");
+                if !cfg_path.is_file() {
+                    return Err(HallError::usage(format!(
+                        "no config file found at {}",
+                        crate::paths::display(&cfg_path)
+                    ))
+                    .next(["hall spec list"]));
+                }
+                let parent = resolved.parent().unwrap_or(cwd).to_path_buf();
+                let all = spec::discover(&parent, &traces_dir);
+                let norm = crate::paths::display(&resolved);
+                let entry = all
+                    .specs
+                    .into_iter()
+                    .find(|e| e.tla == norm)
+                    .ok_or_else(|| {
+                        HallError::usage(format!(
+                            "{} is not a runnable .tla specification",
+                            crate::paths::display(&resolved)
+                        ))
+                        .next(["hall spec list"])
+                    })?;
+                (
+                    parent,
+                    Discovered {
+                        specs: vec![entry],
+                        modules_without_cfg: Vec::new(),
+                    },
+                )
+            } else if resolved.is_dir() {
+                let d = spec::discover(&resolved, &traces_dir);
+                (resolved, d)
+            } else {
+                return Err(HallError::usage(format!(
+                    "spec path not found: {}",
+                    crate::paths::display(&resolved)
+                ))
+                .next(["hall spec list"]));
+            }
+        }
+        None => {
+            let sdir = root.join(&cfg.specs.dir);
+            let d = spec::discover(&sdir, &traces_dir);
+            (sdir, d)
+        }
+    };
+    let audit = spec::audit_invariants(&root, &specs_dir, &traces_dir, &disc);
+    let passed = audit.passed;
+    let out = SpecAuditOut {
+        dir: crate::paths::display(&specs_dir),
+        audit,
+    };
+    let next = if passed {
+        vec!["hall spec check".into(), "hall spec explain".into()]
+    } else {
+        vec!["hall spec audit".into(), "hall spec check".into()]
+    };
+    let mut resp = Response::new(out, next);
+    if !passed {
+        resp.exit = ErrorCode::ChecksFailed.exit_code();
+    }
+    Ok(resp)
+}
+
+fn explain(cwd: &Path, path: Option<&Path>, explicit_cfg: Option<&Path>) -> Result<Response> {
+    let (root, cfg) = repo_config(cwd)?;
+    let mut specs = Vec::new();
+    if let Some(p) = path {
+        let resolved = resolve(cwd, p);
+        if resolved.is_file() {
+            let cfg_path = match explicit_cfg {
+                Some(c) => resolve(cwd, c),
+                None => resolved.with_extension("cfg"),
+            };
+            if !cfg_path.is_file() {
+                return Err(HallError::usage(format!(
+                    "no config file found at {}; pass --config <file>",
+                    crate::paths::display(&cfg_path)
+                ))
+                .next(["hall spec list"]));
+            }
+            specs.push(spec::explain_one(&resolved, &cfg_path)?);
+        } else if resolved.is_dir() {
+            let disc = spec::discover(&resolved, &root.join(&cfg.specs.traces));
+            for entry in &disc.specs {
+                specs.push(spec::explain_one(
+                    Path::new(&entry.tla),
+                    Path::new(&entry.cfg),
+                )?);
+            }
+        } else {
+            return Err(HallError::usage(format!(
+                "spec path not found: {}",
+                crate::paths::display(&resolved)
+            ))
+            .next(["hall spec list"]));
+        }
+    } else {
+        let disc = spec::discover(&root.join(&cfg.specs.dir), &root.join(&cfg.specs.traces));
+        for entry in &disc.specs {
+            specs.push(spec::explain_one(
+                Path::new(&entry.tla),
+                Path::new(&entry.cfg),
+            )?);
+        }
+    }
+    let out = SpecExplainOut { specs };
+    Ok(Response::new(
+        out,
+        vec!["hall spec check".into(), "hall spec audit".into()],
+    ))
 }
 
 fn verify_neg(

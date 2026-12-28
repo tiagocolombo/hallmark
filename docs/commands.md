@@ -164,6 +164,16 @@ Built-in TLA+ model checking and JSONL trace conformance powered by embedded
 | Command | Does |
 | --- | --- |
 | `hall spec list [<path>]` | Lists `.tla` specs, `.cfg` files, invariants, properties, `.neg.cfg` mutation proofs and matching `.jsonl` trace files under `[specs] dir`. |
-| `hall spec check [<path>]` | Model-checks one `.tla` file or every spec under `[specs] dir`, each in an isolated subprocess with `-Xmx` (`[specs] max_memory`), plus companion `*.neg.cfg` anti-vacuity checks and `*.jsonl` traces. Fails (exit 6) on invariant, liveness or deadlock violations, or dead actions (`generated == 0`, unless `--no-coverage`). |
-| `hall spec conform <spec> --trace <jsonl>` | Validates a real JSONL execution trace against `<spec>`. `--config`, `--hidden <n>` (allow up to N unlogged intermediate steps), `--stutter`. |
+| `hall spec check [<path>]` | Model-checks one `.tla` file or every spec under `[specs] dir`, each in an isolated subprocess with `-Xmx` (`[specs] max_memory`), plus companion `*.neg.cfg` anti-vacuity checks and `*.jsonl` traces (using `[specs] conform_hidden` and `conform_stutter`, overridable via `--hidden` / `--stutter`). Fails (exit 6) on invariant, liveness or deadlock violations, dead actions (`generated == 0`, unless `--no-coverage`), or unmapped invariants when `--check-invariants` or `[specs] check_invariants = true` is set. |
+| `hall spec conform <spec> --trace <jsonl>` | Validates a real JSONL execution trace against `<spec>`. `--config`, `--hidden <n>` (allow up to N unlogged intermediate steps; defaults to `[specs] conform_hidden`), `--stutter` (defaults to `[specs] conform_stutter`). |
 | `hall spec verify-neg <spec> --config <neg.cfg>` | Anti-vacuity proof: succeeds (exit 0) only when the broken mutation triggers a safety, liveness or deadlock violation. |
+| `hall spec audit [<path>]` | Mechanical invariant-to-code/trace traceability audit: verifies every non-type `INVARIANT` and `PROPERTY` declared in `specs/*.cfg` is pinned in repository source/test files or covered by a companion JSONL trace (exit 6 when any is unmapped; [ADR 0098](decisions/0098-protocol-specs-and-runtime-verification.md)). |
+| `hall spec explain [<path>]` | Deterministic plain-English invariant summary and Mermaid `stateDiagram-v2` extracted directly from `.tla` + `.cfg` specs for pre-code human sign-off, PR descriptions and the Gazette ([ADR 0098](decisions/0098-protocol-specs-and-runtime-verification.md)). |
+
+## Runtime verification
+
+Live-app verification recipe and optional smoke runner ([ADR 0098](decisions/0098-protocol-specs-and-runtime-verification.md)).
+
+| Command | Does |
+| --- | --- |
+| `hall verify` | Reports `.hallmark/skills/verify/SKILL.md` status (on base and in worktree) and verifier settings (`verify`, `verify_exec`, `verify_command`), or runs `verify_command` when configured. `--init` (`--force`) scaffolds a stack-aware `.hallmark/skills/verify/SKILL.md`; `--status` only reports status; `--run` runs `verify_command` (`--timeout <dur>`). |

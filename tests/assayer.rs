@@ -3092,3 +3092,113 @@ fn an_assay_dir_inside_the_git_directory_stops_the_checks_with_a_reason() {
     assert_eq!(state(&env, &id), "checks", "nothing was checked");
     assert!(!env.repo.join(".git/assay").exists());
 }
+
+#[test]
+fn executable_verifier_uses_base_config_and_base_verify_skill() {
+    let env = Env::initialized();
+    commit_file(
+        &env.repo,
+        ".hallmark/skills/verify/SKILL.md",
+        "---\nname: verify\n---\n\nBASE_LIVE_CHECK_STEP\n",
+    );
+    configure(
+        &env,
+        &[
+            ("verify", "\"sonnet\""),
+            ("verify_exec", "true"),
+            ("verify_command", "\"echo SMOKE_OK\""),
+            ("gates", &format!("[\"{PASS}\"]")),
+        ],
+    );
+
+    let (id, wt) = env.new_item("Retry webhooks");
+    commit_file(&wt, "retry.rs", "fn retry() {}\n");
+    // Branch tampers with verify skill and .hallmark.toml: must be ignored (ADR 0012).
+    commit_file(
+        &wt,
+        ".hallmark/skills/verify/SKILL.md",
+        "---\nname: verify\n---\n\nBRANCH_TAMPERED_SKILL\n",
+    );
+    commit_file(
+        &wt,
+        ".hallmark.toml",
+        "base = \"main\"\nverify_exec = true\nverify_command = \"sh\"\n",
+    );
+    assert_eq!(env.hall(&wt, &["ready"]).code, 0);
+
+    let script = env.script(json!([
+        reviewer(verdict(
+            vec![finding("blocker", "retry.rs", "Double delivery")],
+            json!([])
+        )),
+        {
+            "role": "verifier",
+            "structured": {
+                "rulings": [{"index": 1, "real": false, "reason": "verified live"}]
+            }
+        }
+    ]));
+    tick(&env, &script);
+    tick(&env, &script);
+
+    assert_eq!(state(&env, &id), "hallmarked");
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 2);
+    let vcall = &calls[1];
+    assert_eq!(vcall["role"], "verifier");
+    let tools = vcall["allowed_tools"].to_string();
+    assert!(tools.contains("Bash(hall spec:*)"), "{tools}");
+    assert!(tools.contains("Bash(hall verify --status:*)"), "{tools}");
+    assert!(tools.contains("Bash(hall verify --run:*)"), "{tools}");
+    assert!(tools.contains("Bash(echo SMOKE_OK:*)"), "{tools}");
+    assert!(!tools.contains("\"Bash(hall verify:*)\""), "{tools}");
+    assert!(!tools.contains("Bash(sh:*)"), "{tools}");
+    for forbidden in ["\"Edit\"", "\"Write\"", "\"Bash\""] {
+        assert!(!tools.contains(forbidden), "{forbidden} in {tools}");
+    }
+    let prompt = vcall["prompt"].as_str().unwrap();
+    assert!(prompt.contains("verify_exec = true"), "{prompt}");
+    assert!(prompt.contains("BASE_LIVE_CHECK_STEP"), "{prompt}");
+    assert!(!prompt.contains("BRANCH_TAMPERED_SKILL"), "{prompt}");
+
+    // Now test fail-closed when base has verify_exec = false even if main_root
+    // working tree has uncommitted verify_exec = true (F1).
+    let env2 = Env::initialized();
+    configure(&env2, &[("verify", "\"sonnet\"")]);
+    // Uncommitted edit on main_root sets verify_exec = true, verify_command = "sh":
+    // base_sha still has verify_exec = false, so verifier MUST stay read-only!
+    let mut cfg_text = std::fs::read_to_string(env2.repo.join(".hallmark.toml")).unwrap();
+    cfg_text = cfg_text.replacen(
+        "verify = \"sonnet\"",
+        "verify = \"sonnet\"\nverify_exec = true\nverify_command = \"sh\"",
+        1,
+    );
+    std::fs::write(env2.repo.join(".hallmark.toml"), cfg_text).unwrap();
+    let (_, wt2) = env2.new_item("Check read-only base");
+    commit_file(&wt2, "retry.rs", "fn retry() {}\n");
+    assert_eq!(env2.hall(&wt2, &["ready"]).code, 0);
+    let script2 = env2.script(json!([
+        reviewer(verdict(
+            vec![finding("blocker", "retry.rs", "Race")],
+            json!([])
+        )),
+        {
+            "role": "verifier",
+            "structured": {
+                "rulings": [{"index": 1, "real": true, "reason": "real race"}]
+            }
+        }
+    ]));
+    tick(&env2, &script2);
+    tick(&env2, &script2);
+    let vcall2 = &env2.fake_calls()[1];
+    let tools2 = vcall2["allowed_tools"].to_string();
+    assert!(!tools2.contains("Bash(sh:*)"), "{tools2}");
+    assert!(!tools2.contains("Bash(hall spec:*)"), "{tools2}");
+    assert!(
+        !vcall2["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("verify_exec = true")
+    );
+}

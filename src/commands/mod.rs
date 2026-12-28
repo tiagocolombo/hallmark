@@ -35,6 +35,7 @@ pub mod status;
 pub mod threads;
 pub mod trace;
 pub mod update;
+pub mod verify;
 pub mod watch;
 pub mod wizard;
 
