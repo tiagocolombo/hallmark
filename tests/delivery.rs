@@ -1689,7 +1689,7 @@ fn a_ci_fix_run_gets_the_words() {
 /// Two items, the second stacked on the first, whose PR is shipped and then
 /// squash-merged; `main` changed the same file after. The second is at its
 /// hallmarked commit. Returns the first's commit and the second item.
-fn stack_with_merged_lower(env: &Env, gh: &Path) -> (String, String, PathBuf) {
+fn stack_with_merged_lower(env: &Env, gh: &Path, sweep: bool) -> (String, String, PathBuf) {
     remote_with_main(env);
     let (lower, lower_wt, below) = hallmarked_item(env, "Retry webhooks");
     let branch = git(&lower_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -1722,6 +1722,12 @@ fn stack_with_merged_lower(env: &Env, gh: &Path) -> (String, String, PathBuf) {
         "retry.rs",
         "fn retry() { /* squashed, then changed */ }\n",
     );
+    if sweep {
+        // `git branch -d` after the merge: the worktree goes first.
+        let w = lower_wt.to_str().unwrap();
+        git(&env.repo, &["worktree", "remove", "--force", w]);
+        git(&env.repo, &["branch", "-D", &branch]);
+    }
     let merged = Body::Delivered {
         pr_url: URL.into(),
         outcome: "merged".into(),
@@ -1746,7 +1752,7 @@ fn only_its_own_commit_on_main(wt: &Path) {
 fn a_stacked_item_ships_onto_main_once_the_pr_below_merged() {
     let env = Env::initialized();
     let gh = fake_gh(&env);
-    let (below, id, wt) = stack_with_merged_lower(&env, &gh);
+    let (below, id, wt) = stack_with_merged_lower(&env, &gh, false);
     pr(&gh, "MERGED", "UNKNOWN", &below);
     let step = pass(&env, &gh, "shipper", json!([]));
     assert_eq!(state(&env, &id), "closed", "{step}");
@@ -1763,7 +1769,7 @@ fn a_stacked_item_ships_onto_main_once_the_pr_below_merged() {
 fn a_shipped_stacked_item_moves_onto_main_when_its_pr_does() {
     let env = Env::initialized();
     let gh = fake_gh(&env);
-    let (_, id, wt) = stack_with_merged_lower(&env, &gh);
+    let (_, id, wt) = stack_with_merged_lower(&env, &gh, false);
     let head = git(&wt, &["rev-parse", "HEAD"]);
     let lower = base_of(&env, &id);
     let shipped = Body::Shipped {
@@ -1799,6 +1805,60 @@ fn a_shipped_stacked_item_moves_onto_main_when_its_pr_does() {
     assert!(env.fake_calls().is_empty());
     only_its_own_commit_on_main(&wt);
     assert_eq!(events(&env, &id, "retargeted").len(), 1);
+
+    // `main` changes the file it changed before, and the PR conflicts again:
+    // the fork point with the merged branch is in `main` now, so the rebase
+    // must not replay main's own commits.
+    approve(&env, &id, &wt, 2, vec![], counts(0, 0, 0, 0));
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let shipped = Body::Shipped {
+        sha: head.clone(),
+        pr_url: Some(URL.replace("/1", "/2")),
+    };
+    append(&env, &id, "shipper", shipped);
+    main_moves(
+        &env,
+        "retry.rs",
+        "fn retry() { /* squashed, then changed, again */ }\n",
+    );
+    pr(&gh, "OPEN", "CONFLICTING", &head);
+    forget(&env);
+    let step = pass(&env, &gh, "delivery-watch", json!([]));
+    let st = env.hall(&env.repo, &["status", &id]).json;
+    assert_eq!(
+        events(&env, &id, "rebase_requested").len(),
+        2,
+        "{step} {st}"
+    );
+    pass(&env, &gh, "delivery", json!([]));
+    assert!(env.fake_calls().is_empty());
+    only_its_own_commit_on_main(&wt);
+}
+
+/// The merged branch was deleted locally: the sha it had when the item was
+/// moved is where the replay stops.
+#[test]
+fn a_swept_lower_branch_still_leaves_only_the_items_own_commit() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (below, id, wt) = stack_with_merged_lower(&env, &gh, true);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let shipped = Body::Shipped {
+        sha: head.clone(),
+        pr_url: Some(URL.replace("/1", "/2")),
+    };
+    append(&env, &id, "shipper", shipped);
+    pr(&gh, "OPEN", "CONFLICTING", &head);
+    forget(&env);
+    pass(&env, &gh, "delivery-watch", json!([]));
+    assert_eq!(base_of(&env, &id), "main");
+    let moved = events(&env, &id, "retargeted");
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["below"], below.as_str(), "{moved:?}");
+    pass(&env, &gh, "delivery-watch", json!([]));
+    pass(&env, &gh, "delivery", json!([]));
+    assert!(env.fake_calls().is_empty());
+    only_its_own_commit_on_main(&wt);
 }
 
 /// While the PR below is open, pointing this one at `main` by hand would
