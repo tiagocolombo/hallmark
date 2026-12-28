@@ -82,6 +82,20 @@ impl Response {
         }
     }
 
+    pub fn json_string(&self, mode: Mode) -> String {
+        if self.raw {
+            return if self.value.is_null() {
+                String::new()
+            } else {
+                self.value.to_string()
+            };
+        }
+        match mode {
+            Mode::Json => self.value.to_string(),
+            Mode::Text => self.text.clone(),
+        }
+    }
+
     pub fn print(&self, mode: Mode) {
         let mut out = std::io::stdout().lock();
         if self.raw {

@@ -495,6 +495,41 @@ pub fn run<R: BufRead, W: Write>(ctx: &Context, ask: Ask, input: R, out: W) -> R
         for (heading, keys) in REPO_SECTIONS_AFTER {
             w.section(heading, keys)?;
         }
+        w.section(
+            "Engines: multi-provider vendor profile and fallbacks",
+            &[
+                (
+                    "engines.vendor",
+                    "Default vendor profile (claude, google, openai)",
+                ),
+                (
+                    "engines.fallback",
+                    "Cross-provider fallback list (`engine:model`)",
+                ),
+            ],
+        )?;
+        for (role, what) in ROLES {
+            w.say(&format!("\n── Engine and model for {what} ──"))?;
+            let keys: Vec<(String, String)> = [
+                ("engine", format!("Engine for {what} (claude, antigravity, codex, gemini, opencode, openai, openrouter…)")),
+                ("model", format!("Model (or `engine:model`) for {what}")),
+                ("tier", format!("Model tier for {what}: strong, standard, or fast")),
+                ("effort", format!("Effort for {what}: low, medium, high or max")),
+                ("max_usd", String::new()),
+                ("timeout", String::new()),
+                ("fallback", format!("Fallback `engine:model` list for {what}")),
+            ]
+            .into_iter()
+            .map(|(k, label)| (format!("roles.{role}.{k}"), label))
+            .collect();
+            for (k, label) in &keys {
+                w.ask(
+                    Scope::Repo,
+                    k,
+                    Some(label.as_str()).filter(|l| !l.is_empty()),
+                )?;
+            }
+        }
     }
 
     if ask.user {
@@ -861,14 +896,30 @@ impl<R: BufRead, W: Write> Wizard<'_, R, W> {
                     Some(b.map(|b| vec![b.to_string()]))
                 }
                 Kind::Choice => {
-                    let d = k.values.iter().position(|v| *v == plain(&cur)).unwrap_or(0);
-                    let i = self.choose_with(
-                        &format!("{label} ({key})"),
-                        &k.values,
-                        d,
-                        Some(help.as_str()),
-                    )?;
-                    Some(i.map(|i| vec![k.values[i].clone()]))
+                    if cur.is_null() {
+                        let mut opts = vec!["none".to_string()];
+                        opts.extend(k.values.iter().cloned());
+                        let i = self.choose_with(
+                            &format!("{label} ({key})"),
+                            &opts,
+                            0,
+                            Some(help.as_str()),
+                        )?;
+                        match i {
+                            Some(0) => None,
+                            Some(n) => Some(Some(vec![k.values[n - 1].clone()])),
+                            None => Some(None),
+                        }
+                    } else {
+                        let d = k.values.iter().position(|v| *v == plain(&cur)).unwrap_or(0);
+                        let i = self.choose_with(
+                            &format!("{label} ({key})"),
+                            &k.values,
+                            d,
+                            Some(help.as_str()),
+                        )?;
+                        Some(i.map(|i| vec![k.values[i].clone()]))
+                    }
                 }
                 Kind::List => self.list(&label, key, &cur)?,
                 _ => {
@@ -1244,7 +1295,7 @@ mod tests {
     }
 
     /// Enter to every question: the walk, with every default kept.
-    const ENTER: [&str; 200] = [""; 200];
+    const ENTER: [&str; 260] = [""; 260];
 
     #[test]
     fn enter_everywhere_keeps_everything_but_offers_the_nix_shell() {
@@ -1404,7 +1455,9 @@ mod tests {
         answers.extend([""; 8]); // the Library
         answers.extend([""; 8]); // the sandbox
         answers.extend([""; 9]); // formal specs and locked contracts
-        answers.extend([""; 4]); // claude, gh, qmd, cargo
+        answers.extend([""; 2]); // engines.vendor, engines.fallback
+        answers.extend([""; 35]); // the five roles.* tables
+        answers.extend([""; 8]); // claude, antigravity, codex, gemini, opencode, gh, qmd, cargo
         answers.push(""); // projects.root
         answers.extend([
             "n", // desktop

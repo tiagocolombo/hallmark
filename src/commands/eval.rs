@@ -180,6 +180,11 @@ pub enum EvalReply {
 
 pub fn eval(cwd: &Path, a: EvalArgs) -> Result<Response> {
     if a.role == EvalRole::Pm {
+        if a.engine.is_some() || a.model.is_some() {
+            return Err(HallError::usage(
+                "--engine and --model go with the reviewer eval (without --role pm)",
+            ));
+        }
         return crate::planner_eval::eval(cwd, a);
     }
     if a.jobs.is_some() {
@@ -276,7 +281,15 @@ pub fn eval(cwd: &Path, a: EvalArgs) -> Result<Response> {
         };
         let mut case = case;
         if !a.dry_run {
-            replay(&repo, runner_.as_ref(), item, &events, &mut case);
+            replay(
+                &repo,
+                runner_.as_ref(),
+                item,
+                &events,
+                &mut case,
+                a.engine.as_deref(),
+                a.model.as_deref(),
+            );
         }
         out.totals.cases += 1;
         out.totals.then_caught += u32::from(case.then.caught);
@@ -391,7 +404,15 @@ pub fn score<'a>(
 
 /// Runs today's reviewer on the case's commit as a round-1 review and
 /// scores it.
-fn replay(repo: &Repo, runner_: &dyn Runner, item: &Item, events: &[Event], case: &mut EvalCase) {
+fn replay(
+    repo: &Repo,
+    runner_: &dyn Runner,
+    item: &Item,
+    events: &[Event],
+    case: &mut EvalCase,
+    engine_override: Option<&str>,
+    model_override: Option<&str>,
+) {
     // The item as the first review saw it: nothing reviewed yet, no
     // findings, and only the events up to that review.
     let mut then = item.clone();
@@ -439,6 +460,17 @@ fn replay(repo: &Repo, runner_: &dyn Runner, item: &Item, events: &[Event], case
         }
     };
     req.role = ROLE.into();
+    if let Some(eng) = engine_override {
+        let e = eng.trim().to_ascii_lowercase();
+        req.engine = (e != "claude").then_some(e);
+    }
+    if let Some(m) = model_override {
+        let (pe, pm) = crate::engine::parse_model_spec(m, &repo.config);
+        if let Some(e) = pe {
+            req.engine = (e != "claude").then_some(e);
+        }
+        req.model = Some(pm);
+    }
     let outcome = match runner::run_metered(repo, runner_, None, &req) {
         Ok(Metered::Done(o)) => o,
         Ok(Metered::Blocked(stop)) => {

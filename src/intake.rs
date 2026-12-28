@@ -285,6 +285,15 @@ pub struct Opts {
     pub no_merge: bool,
 }
 
+/// True when the repo's configured intake engine can run (or `HALL_RUNNER=fake:`).
+pub fn runner_available_for(repo: &Repo) -> bool {
+    if std::env::var("HALL_RUNNER").is_ok_and(|v| v.starts_with("fake:")) {
+        return true;
+    }
+    let resolved = crate::engine::resolve_role(&repo.config, Role::Intake);
+    crate::engine::is_available(&resolved.engine, &repo.config)
+}
+
 /// True when a model run can start at all: the fake runner, or a `claude`
 /// binary that exists. Without one, `hall new` doesn't wait for a run that
 /// can only fail.
@@ -343,7 +352,11 @@ fn run(
     if let Some(r) = on.book_to.and_then(crate::budget::role_of) {
         req.room = r.room().into();
     }
-    req.model = Some(model.to_string());
+    let (eng_ov, bare_model) = crate::engine::parse_model_spec(model, &repo.config);
+    if let Some(e) = eng_ov {
+        req.engine = (e != "claude").then_some(e);
+    }
+    req.model = Some(bare_model);
     req.json_schema = Some(crate::plugin::file(schema).into());
     req.allowed_tools = ["Read", "Grep", "Glob", "StructuredOutput"]
         .map(String::from)
@@ -396,8 +409,9 @@ fn run(
 /// Never fails: anything that goes wrong means one new item, and the reason
 /// says why.
 pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
-    if !runner_available() {
-        return Outcome::new(Plan::single(false, NO_CLAUDE)).stop(NO_CLAUDE);
+    if !runner_available_for(repo) {
+        let why = no_runner_reason(repo);
+        return Outcome::new(Plan::single(false, why.clone())).stop(&why);
     }
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
     let base = crate::assayer::checkout_base(repo);
@@ -420,19 +434,29 @@ pub fn plan(repo: &Repo, request: &str, opts: Opts) -> Outcome {
 
 const NO_CLAUDE: &str = "the Front Desk did not run: claude was not found";
 
+fn no_runner_reason(repo: &Repo) -> String {
+    let eng = crate::engine::resolve_role(&repo.config, Role::Intake).engine;
+    if eng == "claude" {
+        NO_CLAUDE.to_string()
+    } else {
+        format!("the Front Desk did not run: engine `{eng}` is unavailable")
+    }
+}
+
 /// [`plan`] against any project and board. `repo` gives the settings and
 /// takes the usage.
 pub fn plan_against(repo: &Repo, request: &str, opts: Opts, on: &Against) -> Outcome {
-    let mut out = Outcome::new(Plan::single(false, NO_CLAUDE));
-    if !runner_available() {
-        return out.stop(NO_CLAUDE);
+    let why = no_runner_reason(repo);
+    let mut out = Outcome::new(Plan::single(false, why.clone()));
+    if !runner_available_for(repo) {
+        return out.stop(&why);
     }
     let has_open = !on.board.is_empty();
     let board: &[Card] = if opts.no_merge { &[] } else { &on.board };
     // The fast path: nothing else is open, so there is nothing to plan
     // against.
     let model = if has_open {
-        repo.config.budget.model(Role::Intake)
+        intake_model(repo)
     } else {
         fast_model(repo)
     };
@@ -739,15 +763,24 @@ fn list(
             _ => vec!["hall doctor"],
         }),
     };
-    if !runner_available() {
-        return Err(failed(ErrorCode::CommandFailed, "claude was not found"));
+    if !runner_available_for(repo) {
+        let eng = crate::engine::resolve_role(&repo.config, Role::Intake).engine;
+        let (code, msg) = if eng == "claude" {
+            (ErrorCode::CommandFailed, "claude was not found".to_string())
+        } else {
+            (
+                ErrorCode::EngineUnavailable,
+                format!("engine `{eng}` is not installed or configured"),
+            )
+        };
+        return Err(failed(code, &msg));
     }
     let board_text = crate::board::render(&on.board);
     // The fast path is for one request with nothing open, as in `plan`.
     let model = if on.board.is_empty() && requests.len() == 1 && !brief {
         fast_model(repo)
     } else {
-        repo.config.budget.model(Role::Intake)
+        intake_model(repo)
     };
     let max_lines = on.max_lines;
     // Why a run gave no answer, bare: what it means depends on the run.
@@ -1082,9 +1115,34 @@ pub fn list_prompt(
     s
 }
 
-/// The model for the fast path. A `[budget.intake] model` the repo set wins.
+/// The standard model for `Role::Intake`, honoring `[roles.intake]` and
+/// `[engines] vendor`.
+fn intake_model(repo: &Repo) -> String {
+    crate::engine::resolve_role(&repo.config, Role::Intake).model
+}
+
+/// The model for the fast path. Explicit `[roles.intake] model` or
+/// `[budget.intake] model` wins; non-Claude engines use their `fast` tier
+/// (or their resolved model) rather than Claude's `haiku`.
 fn fast_model(repo: &Repo) -> String {
+    let resolved = crate::engine::resolve_role(&repo.config, Role::Intake);
     let b = &repo.config.budget;
+    if let Some(r) = repo.config.roles.intake.as_ref()
+        && r.model.is_some()
+    {
+        return resolved.model;
+    }
+    if resolved.engine != "claude" {
+        // Direct API providers (`anthropic`, `google`, `openai`, …) must keep
+        // their API model IDs rather than taking CLI aliases from `vendor_tier`.
+        if crate::engine::lookup_provider(&resolved.engine, &repo.config).is_some() {
+            return resolved.model;
+        }
+        return crate::engine::vendor_tier(&resolved.engine, crate::config::ModelTier::Fast)
+            .filter(|(e, _, _)| *e == resolved.engine)
+            .map(|(_, m, _)| m.to_string())
+            .unwrap_or(resolved.model);
+    }
     b.intake
         .as_ref()
         .and_then(|t| t.model.clone())
@@ -2171,6 +2229,27 @@ mod tests {
             let tools = agent.lines().find(|l| l.starts_with("tools:")).unwrap();
             assert!(tools.contains("StructuredOutput"), "{a}: {tools}");
         }
+    }
+
+    #[test]
+    fn fast_model_preserves_direct_api_provider_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_repo = |toml: &str| Repo {
+            name: "app".into(),
+            cwd: dir.path().to_path_buf(),
+            toplevel: dir.path().to_path_buf(),
+            main_root: dir.path().to_path_buf(),
+            common_dir: dir.path().join(".git"),
+            hall: crate::journal::Hall::new(&dir.path().join(".git")),
+            config: crate::config::Config::parse(toml).unwrap(),
+            config_path: None,
+        };
+        let ant = make_repo("[roles.intake]\nengine = \"anthropic\"\n");
+        assert_eq!(fast_model(&ant), "claude-sonnet-4-5");
+        let goo = make_repo("[roles.intake]\nengine = \"google\"\n");
+        assert_eq!(fast_model(&goo), "gemini-2.5-pro");
+        let cdx = make_repo("[roles.intake]\nengine = \"codex\"\n");
+        assert_eq!(fast_model(&cdx), "gpt-5-mini");
     }
 }
 

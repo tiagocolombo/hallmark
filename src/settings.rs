@@ -121,6 +121,11 @@ fn walk(node: &Value, defs: &Value, prefix: &str, help: Option<&str>, out: &mut 
         }
         return;
     }
+    // Dynamic TOML maps (such as `[prices]`, `[engines.providers]`,
+    // `[engines.custom]`) have no fixed leaf keys.
+    if type_of(r) == Some("object") && r.get("additionalProperties").is_some() {
+        return;
+    }
     let help = help
         .or_else(|| r.get("description").and_then(Value::as_str))
         .map(|h| h.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -280,7 +285,8 @@ fn check_units(key: &str, v: &toml_edit::Value) -> Result<(), String> {
     let duration = matches!(
         key,
         "stuck_after" | "gates_timeout" | "notify.remind" | "library.retire_after"
-    ) || (key.starts_with("budget.") && last == "timeout");
+    ) || ((key.starts_with("budget.") || key.starts_with("roles."))
+        && last == "timeout");
     let cap = key.starts_with("budget.") && matches!(last, "daily" | "per_item");
     if duration && parse_duration(s).is_none() {
         return Err(format!(

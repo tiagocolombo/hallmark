@@ -42,6 +42,14 @@ expression: v
           "required": false,
           "syntax": "--defaults",
           "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "Install Hallmark git hooks (`pre-commit`, `post-commit`, `pre-push`) in this repo",
+          "name": "git_hooks",
+          "required": false,
+          "syntax": "--git-hooks",
+          "takes_value": false
         }
       ],
       "name": "init",
@@ -50,7 +58,24 @@ expression: v
     },
     {
       "about": "Check the install and name the fix for each problem",
-      "args": [],
+      "args": [
+        {
+          "default": "false",
+          "help": "Run the 4-station, 9-row factory readiness audit",
+          "name": "factory",
+          "required": false,
+          "syntax": "--factory",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "With --factory: verify configured gates pass in a fresh detached worktree",
+          "name": "fresh_copy",
+          "required": false,
+          "syntax": "--fresh-copy",
+          "takes_value": false
+        }
+      ],
       "name": "doctor",
       "schema": "hall schema doctor",
       "usage": "hall doctor [OPTIONS]"
@@ -826,7 +851,10 @@ expression: v
             "pre-tool-use",
             "post-tool-use",
             "stop",
-            "notification"
+            "notification",
+            "git-pre-commit",
+            "git-post-commit",
+            "git-pre-push"
           ]
         }
       ],
@@ -844,7 +872,12 @@ expression: v
           "syntax": "<target>",
           "takes_value": true,
           "values": [
-            "claude"
+            "claude",
+            "antigravity",
+            "codex",
+            "opencode",
+            "mcp",
+            "git-hooks"
           ]
         },
         {
@@ -915,6 +948,80 @@ expression: v
       "name": "setup",
       "schema": "hall schema setup",
       "usage": "hall setup [OPTIONS] [TARGET]"
+    },
+    {
+      "about": "List available AI engines, subscriptions, API providers, and manage API keys",
+      "args": [],
+      "name": "engines",
+      "schema": "hall schema engines",
+      "usage": "hall engines [OPTIONS] [COMMAND]"
+    },
+    {
+      "about": "List available engines, providers, and role routing (default)",
+      "args": [],
+      "name": "engines list",
+      "schema": "hall schema engines",
+      "usage": "hall engines list [OPTIONS]"
+    },
+    {
+      "about": "Store, list, or remove API keys for direct API providers",
+      "args": [],
+      "name": "engines key",
+      "schema": "hall schema engines",
+      "usage": "hall engines key [OPTIONS] <COMMAND>"
+    },
+    {
+      "about": "Inspect the resolved engine, model, limits, skills, and prompt for a role without running a model",
+      "args": [
+        {
+          "help": "Role to inspect: reviewer, fixer, intake, librarian, or builder",
+          "name": "role",
+          "required": false,
+          "syntax": "<role>",
+          "takes_value": true
+        },
+        {
+          "help": "Override the engine to preview",
+          "name": "engine",
+          "required": false,
+          "syntax": "--engine <engine>",
+          "takes_value": true
+        },
+        {
+          "help": "Override the model (or `engine:model`) to preview",
+          "name": "model",
+          "required": false,
+          "syntax": "--model <model>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Include the rendered system instructions for non-Claude engines",
+          "name": "prompt",
+          "required": false,
+          "syntax": "--prompt",
+          "takes_value": false
+        }
+      ],
+      "name": "explain",
+      "schema": "hall schema explain",
+      "usage": "hall explain [OPTIONS] [ROLE]"
+    },
+    {
+      "about": "Run Hallmark's Model Context Protocol (MCP) server over stdio for any coding agent",
+      "args": [
+        {
+          "default": "false",
+          "help": "Print the available MCP tools and exit instead of serving over stdio",
+          "name": "list",
+          "required": false,
+          "syntax": "--list",
+          "takes_value": false
+        }
+      ],
+      "name": "mcp",
+      "schema": "hall schema mcp",
+      "usage": "hall mcp [OPTIONS]"
     },
     {
       "about": "Read and change settings: this repo's .hallmark.toml, or your user config (tools, notifications) with --user. `hall config list` shows every key with its value and where it comes from",
@@ -1577,6 +1684,20 @@ expression: v
           "name": "jobs",
           "required": false,
           "syntax": "--jobs <jobs>",
+          "takes_value": true
+        },
+        {
+          "help": "Override the engine for this eval run (e.g. claude, antigravity, codex, openai)",
+          "name": "engine",
+          "required": false,
+          "syntax": "--engine <engine>",
+          "takes_value": true
+        },
+        {
+          "help": "Override the model (or `engine:model`) for this eval run",
+          "name": "model",
+          "required": false,
+          "syntax": "--model <model>",
           "takes_value": true
         },
         {
@@ -2402,6 +2523,10 @@ expression: v
     },
     {
       "code": "RUN_FAILED",
+      "exit": 1
+    },
+    {
+      "code": "ENGINE_UNAVAILABLE",
       "exit": 1
     },
     {

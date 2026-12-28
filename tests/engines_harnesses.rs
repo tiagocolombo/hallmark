@@ -1,0 +1,855 @@
+//! Integration tests for multi-provider engines, direct API keys,
+//! `hall explain`, `hall mcp`, harness setup, git hooks, and `hall doctor --factory`.
+
+use std::fs;
+use std::io::Write;
+use std::process::Stdio;
+
+use crate::common::{Env, git};
+
+#[test]
+fn engines_list_and_key_management_work_and_mask_secrets() {
+    let env = Env::initialized();
+
+    let r = env.hall(&env.repo, &["engines"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let engines = r.json["engines"].as_array().unwrap();
+    for expected in [
+        "claude",
+        "antigravity",
+        "codex",
+        "gemini",
+        "opencode",
+        "openai",
+        "openrouter",
+        "ollama",
+    ] {
+        assert!(
+            engines.iter().any(|e| e["name"] == expected),
+            "missing engine {expected}: {}",
+            r.stdout
+        );
+    }
+
+    let set = env.hall(
+        &env.repo,
+        &[
+            "engines",
+            "key",
+            "set",
+            "openrouter",
+            "--value",
+            "sk-or-v1-secret-1234567890",
+        ],
+    );
+    assert_eq!(set.code, 0, "{}", set.stdout);
+    assert!(
+        !set.stdout.contains("sk-or-v1-secret-1234567890"),
+        "raw key leaked"
+    );
+    assert!(set.stdout.contains("sk-o…7890"), "{}", set.stdout);
+
+    let list = env.hall(&env.repo, &["engines", "key", "list"]);
+    assert_eq!(list.code, 0, "{}", list.stdout);
+    assert!(!list.stdout.contains("sk-or-v1-secret-1234567890"));
+    assert!(
+        list.json["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["provider"] == "openrouter" && k["source"] == "store")
+    );
+
+    let unset = env.hall(&env.repo, &["engines", "key", "unset", "openrouter"]);
+    assert_eq!(unset.code, 0, "{}", unset.stdout);
+    let after = env.hall(&env.repo, &["engines", "key", "list"]);
+    assert!(after.json["keys"].as_array().is_none_or(|a| {
+        !a.iter()
+            .any(|k| k["provider"] == "openrouter" && k["source"] == "store")
+    }));
+}
+
+#[test]
+fn explain_previews_resolved_role_routing_and_prompt() {
+    let env = Env::initialized();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        r#"
+base = "main"
+gates = ["git --version"]
+
+[engines]
+vendor = "google"
+fallback = ["openai:gpt-5"]
+
+[roles.review]
+engine = "codex"
+model = "gpt-5"
+effort = "high"
+timeout = "15m"
+"#,
+    )
+    .unwrap();
+
+    let r = env.hall(&env.repo, &["explain", "reviewer", "--prompt"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["engine"], "codex");
+    assert_eq!(r.json["model"], "gpt-5");
+    assert_eq!(r.json["effort"], "high");
+    assert_eq!(r.json["timeout_secs"], 900);
+    assert_eq!(r.json["access"], "read");
+    assert!(
+        r.json["system_prompt"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // Override engine/model on the CLI without editing config.
+    let ov = env.hall(
+        &env.repo,
+        &[
+            "explain",
+            "librarian",
+            "--model",
+            "openrouter:deepseek/deepseek-r1",
+        ],
+    );
+    assert_eq!(ov.code, 0, "{}", ov.stdout);
+    assert_eq!(ov.json["engine"], "openrouter");
+    assert_eq!(ov.json["model"], "deepseek/deepseek-r1");
+}
+
+#[test]
+fn setup_harnesses_and_mcp_server_work() {
+    let env = Env::initialized();
+
+    let agy = env.hall(&env.repo, &["setup", "antigravity"]);
+    assert_eq!(agy.code, 0, "{}", agy.stdout);
+    let agy_hooks = env.repo.join(".agents/hooks.json");
+    assert!(agy_hooks.is_file());
+    assert!(
+        fs::read_to_string(&agy_hooks)
+            .unwrap()
+            .contains("hook pre-tool-use")
+    );
+
+    let mcp_setup = env.hall(&env.repo, &["setup", "mcp"]);
+    assert_eq!(mcp_setup.code, 0, "{}", mcp_setup.stdout);
+    let mcp_json = env.repo.join(".mcp.json");
+    assert!(mcp_json.is_file());
+    assert!(fs::read_to_string(&mcp_json).unwrap().contains("\"mcp\""));
+
+    let list = env.hall(&env.repo, &["mcp", "--list"]);
+    assert_eq!(list.code, 0, "{}", list.stdout);
+    assert!(
+        list.json["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "hall_status")
+    );
+
+    // Drive `hall mcp` over real stdio JSON-RPC.
+    let mut child = env
+        .std_cmd(&env.repo)
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"hall_status","arguments":{{}}}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "hallmark");
+    assert_eq!(lines[1]["result"]["isError"], false);
+}
+
+#[test]
+fn git_hooks_install_respect_managers_and_gate_commits_and_pushes() {
+    let env = Env::initialized();
+
+    // Hook manager detection: husky keeps core.hooksPath untouched.
+    let husky = env.repo.join(".husky");
+    fs::create_dir(&husky).unwrap();
+    let r = env.hall(&env.repo, &["setup", "git-hooks"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(r.stdout.contains("husky"), "{}", r.stdout);
+    fs::remove_dir(&husky).unwrap();
+
+    // Plain repo installs stubs and sets core.hooksPath.
+    let r = env.hall(&env.repo, &["setup", "git-hooks"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["target"], "git-hooks");
+
+    // Pre-commit blocks non-free code edits outside an item's worktree.
+    fs::write(env.repo.join("app.rs"), "fn main() {}\n").unwrap();
+    git(&env.repo, &["add", "app.rs"]);
+    let gate = env.hall(&env.repo, &["hook", "git-pre-commit"]);
+    assert_eq!(gate.code, 5, "expected GATE_DENIED: {}", gate.stdout);
+    assert_eq!(gate.json["error"]["code"], "GATE_DENIED");
+    git(&env.repo, &["reset", "-q", "HEAD", "app.rs"]);
+    fs::remove_file(env.repo.join("app.rs")).unwrap();
+
+    // Create an item; git-post-commit records commits and git-pre-push blocks unhallmarked pushes.
+    let new = env.hall(&env.repo, &["new", "--no-split", "--title", "Add feature"]);
+    assert_eq!(new.code, 0, "{}", new.stdout);
+    let id = new.json["id"].as_str().unwrap().to_string();
+    let wt = std::path::PathBuf::from(new.json["worktree"].as_str().unwrap());
+    let branch = new.json["branch"].as_str().unwrap().to_string();
+
+    fs::write(wt.join("feat.rs"), "pub fn f() {}\n").unwrap();
+    git(&wt, &["add", "feat.rs"]);
+    // Commit with --no-verify so the hook is tested directly via `hall hook` below.
+    git(&wt, &["commit", "-q", "--no-verify", "-m", "add feat"]);
+    let sha = String::from_utf8_lossy(
+        &std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&wt)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_string();
+
+    let post = env.hall(&wt, &["hook", "git-post-commit"]);
+    assert_eq!(post.code, 0, "{}", post.stdout);
+    let log = env.hall(&wt, &["log", &id, "--kind", "commit"]);
+    assert_eq!(log.code, 0, "{}", log.stdout);
+    assert!(log.stdout.contains(&sha), "{}", log.stdout);
+
+    // Pre-push refuses unhallmarked commit on item branch.
+    let mut pre_push = env
+        .std_cmd(&wt)
+        .args(["hook", "git-pre-push"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        pre_push.stdin.take().unwrap(),
+        "refs/heads/{branch} {sha} refs/heads/{branch} 0000000000000000000000000000000000000000"
+    )
+    .unwrap();
+    let out = pre_push.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn antigravity_pre_tool_use_hook_denies_with_agy_format() {
+    let env = Env::initialized();
+    let mut child = env
+        .std_cmd(&env.repo)
+        .args(["hook", "pre-tool-use"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let payload = serde_json::json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": "agy-conv-1",
+        "cwd": env.repo.to_string_lossy(),
+        "toolCall": {
+            "name": "write_file",
+            "args": { "Path": env.repo.join("src/main.rs").to_string_lossy() }
+        }
+    });
+    write!(child.stdin.take().unwrap(), "{payload}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["decision"], "deny", "{v}");
+    assert!(v["reason"].as_str().is_some_and(|r| r.contains("NO_ITEM")));
+}
+
+#[test]
+fn doctor_factory_audits_nine_rows_and_detects_plaintext_secrets() {
+    let env = Env::initialized();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        "base = \"main\"\ngates = [\"git --version\"]\n",
+    )
+    .unwrap();
+    git(&env.repo, &["add", ".hallmark.toml"]);
+    git(&env.repo, &["commit", "-q", "-m", "add gate"]);
+
+    let r = env.hall(&env.repo, &["doctor", "--factory", "--fresh-copy"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let factory = &r.json["factory"];
+    assert_eq!(factory["total"], 9, "{}", r.stdout);
+    assert_eq!(factory["ready"], true, "{}", r.stdout);
+    let rows = factory["rows"].as_array().unwrap();
+    let fresh = rows.iter().find(|x| x["row"] == "fresh-copy").unwrap();
+    assert_eq!(fresh["status"], "pass", "{fresh}");
+
+    // Turning capture.mode off makes `safety` fail with the capture.mode hint (not sandbox.mode).
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        "base = \"main\"\ngates = [\"git --version\"]\n[capture]\nmode = \"off\"\n",
+    )
+    .unwrap();
+    let off = env.hall(&env.repo, &["doctor", "--factory"]);
+    let safety = off.json["factory"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["row"] == "safety")
+        .unwrap();
+    assert_eq!(safety["status"], "fail", "{safety}");
+    assert_eq!(
+        safety["fix"], "hall config set capture.mode gate",
+        "{safety}"
+    );
+
+    // Plant a plain-text API key in .mcp.json and verify `tools` row fails.
+    fs::write(
+        env.repo.join(".mcp.json"),
+        r#"{"mcpServers":{"x":{"env":{"KEY":"sk-ant-leaked-secret-value"}}}}"#,
+    )
+    .unwrap();
+    let bad = env.hall(&env.repo, &["doctor", "--factory"]);
+    let tools = bad.json["factory"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["row"] == "tools")
+        .unwrap();
+    assert_eq!(tools["status"], "fail", "{tools}");
+    assert_eq!(bad.json["factory"]["ready"], false);
+}
+
+#[test]
+fn cross_provider_fallback_retries_on_another_engine_when_rate_limited() {
+    let env = Env::initialized();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        r#"
+base = "main"
+gates = ["git --version"]
+
+[engines]
+fallback = ["antigravity:gemini-4-carbon-high"]
+"#,
+    )
+    .unwrap();
+    git(&env.repo, &["add", ".hallmark.toml"]);
+    git(&env.repo, &["commit", "-q", "-m", "add fallback"]);
+
+    let new = env.hall(
+        &env.repo,
+        &["new", "--no-split", "--title", "Fallback test"],
+    );
+    assert_eq!(new.code, 0, "{}", new.stdout);
+    let id = new.json["id"].as_str().unwrap().to_string();
+    let wt = std::path::PathBuf::from(new.json["worktree"].as_str().unwrap());
+
+    fs::write(wt.join("ok.txt"), "hello\n").unwrap();
+    git(&wt, &["add", "ok.txt"]);
+    git(&wt, &["commit", "-q", "-m", "add ok.txt"]);
+    let ready = env.hall(&wt, &["ready", &id]);
+    assert_eq!(ready.code, 0, "{}", ready.stdout);
+
+    // First reviewer run hits Claude rate limit (with partial usage); cross-provider
+    // fallback retries on antigravity:gemini-4-carbon-high and approves.
+    let script = env.script(serde_json::json!([
+        {"role": "reviewer", "fail": "rate_limit", "cost_usd": 0.02},
+        {
+            "role": "reviewer",
+            "model": "gemini-4-carbon-high",
+            "cost_usd": 0.05,
+            "structured": {
+                "summary": "Approved by fallback engine.",
+                "findings": []
+            }
+        }
+    ]));
+    // Pass 1 runs checks (checks -> review); Pass 2 runs the review with fallback (review -> hallmarked).
+    for _ in 0..2 {
+        let run = env.hall_fake(
+            &env.repo,
+            &script,
+            &["daemon", "run", "--once", "--only", "assayer"],
+        );
+        assert_eq!(run.code, 0, "{}", run.stdout);
+    }
+
+    let status = env.hall(&env.repo, &["status", &id]);
+    assert_eq!(status.code, 0, "{}", status.stdout);
+    assert_eq!(status.json["state"], "hallmarked", "{}", status.stdout);
+
+    // Inspect recorded runner calls: first on claude (engine omitted), second on antigravity.
+    let calls = fs::read_to_string(script.with_extension("calls.jsonl")).unwrap();
+    let reqs: Vec<serde_json::Value> = calls
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 2, "{calls}");
+    assert!(reqs[0].get("engine").is_none());
+    assert_eq!(reqs[1]["engine"], "antigravity");
+    assert_eq!(reqs[1]["model"], "gemini-4-carbon-high");
+
+    // Both the failed first attempt and the fallback attempt must record usage.
+    let usage_events = crate::c_support::events(&env, &id, "usage");
+    assert_eq!(
+        usage_events.len(),
+        2,
+        "expected usage for both attempts: {usage_events:?}"
+    );
+}
+
+#[test]
+fn same_engine_fallback_does_not_retry_rate_limit() {
+    let env = Env::initialized();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        r#"
+base = "main"
+gates = ["git --version"]
+
+[engines]
+fallback = ["claude:sonnet"]
+"#,
+    )
+    .unwrap();
+    git(&env.repo, &["add", ".hallmark.toml"]);
+    git(&env.repo, &["commit", "-q", "-m", "same engine fallback"]);
+
+    let new = env.hall(&env.repo, &["new", "--no-split", "--title", "Same engine"]);
+    let id = new.json["id"].as_str().unwrap().to_string();
+    let wt = std::path::PathBuf::from(new.json["worktree"].as_str().unwrap());
+    fs::write(wt.join("ok.txt"), "hello\n").unwrap();
+    git(&wt, &["add", "ok.txt"]);
+    git(&wt, &["commit", "-q", "-m", "add ok.txt"]);
+    assert_eq!(env.hall(&wt, &["ready", &id]).code, 0);
+
+    let script = env.script(serde_json::json!([
+        {"role": "reviewer", "fail": "rate_limit"},
+        {
+            "role": "reviewer",
+            "structured": {"summary": "Should not be reached", "findings": []}
+        }
+    ]));
+    for _ in 0..2 {
+        let _ = env.hall_fake(
+            &env.repo,
+            &script,
+            &["daemon", "run", "--once", "--only", "assayer"],
+        );
+    }
+    let calls = fs::read_to_string(script.with_extension("calls.jsonl")).unwrap();
+    let reqs: Vec<serde_json::Value> = calls
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        reqs.len(),
+        1,
+        "must not retry same engine on rate limit: {calls}"
+    );
+}
+
+#[test]
+fn non_claude_role_routing_covers_intake_review_verifier_and_lease_ttl() {
+    let env = Env::initialized();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        r#"
+base = "main"
+gates = ["git --version"]
+verify = "antigravity:gemini-4-carbon-low"
+
+[roles.intake]
+engine = "codex"
+model = "gpt-5"
+
+[roles.review]
+engine = "codex"
+model = "gpt-5"
+effort = "high"
+timeout = "45m"
+"#,
+    )
+    .unwrap();
+    git(&env.repo, &["add", ".hallmark.toml"]);
+    git(
+        &env.repo,
+        &["commit", "-q", "-m", "configure non-claude roles"],
+    );
+
+    // Lease TTL reflects [roles.review] timeout (45m = 2700s + verify 600s + 600s buffer).
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    assert_eq!(
+        hallmark::assayer::lease_ttl_for(&repo.config).as_secs(),
+        2700 + 600 + 600
+    );
+
+    // Intake runs on codex:gpt-5 even though HALL_CLAUDE points to a missing binary.
+    let intake_script = env.script(serde_json::json!([
+        {
+            "role": "intake",
+            "model": "gpt-5",
+            "structured": {
+                "title": "Add rate limiting",
+                "criteria": ["Limit requests per client"],
+                "priority": "now"
+            }
+        },
+        {
+            "role": "intake",
+            "model": "gpt-5",
+            "structured": {
+                "decision": "new",
+                "reason": "Self-contained feature"
+            }
+        }
+    ]));
+    let new = env.hall_fake(&env.repo, &intake_script, &["new", "Add rate limiting"]);
+    assert_eq!(new.code, 0, "{}", new.stdout);
+    let id = new.json["id"].as_str().unwrap().to_string();
+    let wt = std::path::PathBuf::from(new.json["worktree"].as_str().unwrap());
+
+    let intake_calls = env.fake_calls();
+    assert_eq!(intake_calls.len(), 2, "{intake_calls:?}");
+    for c in &intake_calls {
+        assert_eq!(c["engine"], "codex", "{c}");
+        assert_eq!(c["model"], "gpt-5", "{c}");
+    }
+
+    // Review runs on codex:gpt-5 with effort=high (diff > MEDIUM_LINES so risk scaling
+    // uses the configured default effort), then verifier runs on antigravity:gemini-4-carbon-low.
+    let body: String = (0..110)
+        .map(|i| format!("pub fn limit_{i}() {{}}\n"))
+        .collect();
+    fs::write(wt.join("limit.rs"), body).unwrap();
+    git(&wt, &["add", "limit.rs"]);
+    git(&wt, &["commit", "-q", "-m", "add limit"]);
+    assert_eq!(env.hall(&wt, &["ready", &id]).code, 0);
+
+    let review_script = env.script(serde_json::json!([
+        {
+            "role": "reviewer",
+            "model": "gpt-5",
+            "structured": {
+                "summary": "Found one blocker.",
+                "findings": [{
+                    "lens": "correctness",
+                    "severity": "blocker",
+                    "file": "limit.rs",
+                    "line": 1,
+                    "title": "Missing cap",
+                    "scenario": "unbounded",
+                    "fix": "enforce cap"
+                }]
+            }
+        },
+        {
+            "role": "verifier",
+            "model": "gemini-4-carbon-low",
+            "structured": {
+                "rulings": [{"index": 1, "real": true, "reason": "Confirmed"}]
+            }
+        }
+    ]));
+    // Clear previous calls log before running assayer.
+    let _ = fs::remove_file(review_script.with_extension("calls.jsonl"));
+    for _ in 0..2 {
+        let run = env.hall_fake(
+            &env.repo,
+            &review_script,
+            &["daemon", "run", "--once", "--only", "assayer"],
+        );
+        assert_eq!(run.code, 0, "{}", run.stdout);
+    }
+
+    let review_calls = env.fake_calls();
+    assert_eq!(review_calls.len(), 2, "{review_calls:?}");
+    assert_eq!(review_calls[0]["role"], "reviewer");
+    assert_eq!(review_calls[0]["engine"], "codex");
+    assert_eq!(review_calls[0]["model"], "gpt-5");
+    assert_eq!(review_calls[0]["effort"], "high");
+    assert_eq!(review_calls[0]["timeout_secs"], 2700);
+    assert_eq!(review_calls[1]["role"], "verifier");
+    assert_eq!(review_calls[1]["engine"], "antigravity");
+    assert_eq!(review_calls[1]["model"], "gemini-4-carbon-low");
+}
+
+#[test]
+fn eval_engine_model_overrides_forward_to_runner_and_pm_role_rejects_them() {
+    let env = Env::initialized();
+
+    // --role pm rejects --engine and --model with USAGE (exit 2).
+    let bad = env.hall(&env.repo, &["eval", "--role", "pm", "--engine", "codex"]);
+    assert_eq!(bad.code, 2, "{}", bad.stdout);
+    assert_eq!(bad.json["error"]["code"], "USAGE");
+    let bad_m = env.hall(&env.repo, &["eval", "--role", "pm", "--model", "gpt-5"]);
+    assert_eq!(bad_m.code, 2, "{}", bad_m.stdout);
+    assert_eq!(bad_m.json["error"]["code"], "USAGE");
+
+    // Set up a reverted hallmarked item and replay with --engine codex --model gpt-5.
+    let (id, _, sha) = crate::c_support::hallmarked_item(&env, "Retry webhooks");
+    let url = "https://github.com/acme/app/pull/99";
+    crate::c_support::append(
+        &env,
+        &id,
+        "shipper",
+        hallmark::event::Body::Shipped {
+            sha: sha.clone(),
+            pr_url: Some(url.into()),
+        },
+    );
+    crate::c_support::append(
+        &env,
+        &id,
+        "delivery",
+        hallmark::event::Body::Delivered {
+            pr_url: url.into(),
+            outcome: "merged".into(),
+        },
+    );
+    let landed = crate::common::commit_file(&env.repo, "retry.rs", "fn retry() {}\n");
+    let revert = crate::common::commit_file(&env.repo, "retry.rs", "");
+    crate::c_support::append(
+        &env,
+        &id,
+        "reverts",
+        hallmark::event::Body::Reverted {
+            pr_url: url.into(),
+            base: "main".into(),
+            sha: landed,
+            revert_sha: revert,
+            subject: "Revert".into(),
+        },
+    );
+    assert_eq!(env.hall(&env.repo, &["reindex"]).code, 0);
+
+    let script = env.script(serde_json::json!([{
+        "role": "eval",
+        "model": "gpt-5",
+        "structured": {"summary": "OK", "findings": [], "prior": [], "learnings": []}
+    }]));
+    let r = env.hall_fake(
+        &env.repo,
+        &script,
+        &["eval", "--engine", "codex", "--model", "gpt-5", &id],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0]["engine"], "codex");
+    assert_eq!(calls[0]["model"], "gpt-5");
+}
+
+#[test]
+fn git_hooks_dedup_commits_block_head_refspec_allow_hallmarked_and_fail_open_on_corrupt_index() {
+    let env = Env::initialized();
+    let new = env.hall(
+        &env.repo,
+        &["new", "--no-split", "--title", "Hook edge cases"],
+    );
+    assert_eq!(new.code, 0, "{}", new.stdout);
+    let id = new.json["id"].as_str().unwrap().to_string();
+    let wt = std::path::PathBuf::from(new.json["worktree"].as_str().unwrap());
+    let branch = new.json["branch"].as_str().unwrap().to_string();
+
+    fs::write(wt.join("f.rs"), "pub fn x() {}\n").unwrap();
+    git(&wt, &["add", "f.rs"]);
+    git(&wt, &["commit", "-q", "--no-verify", "-m", "commit f"]);
+    let sha = String::from_utf8_lossy(
+        &std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&wt)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_string();
+
+    // Post-commit deduplicates repeated invocations for the same SHA.
+    assert_eq!(env.hall(&wt, &["hook", "git-post-commit"]).code, 0);
+    assert_eq!(env.hall(&wt, &["hook", "git-post-commit"]).code, 0);
+    assert_eq!(crate::c_support::events(&env, &id, "commit").len(), 1);
+
+    // Pre-push blocks `HEAD:refs/heads/<branch>` even when run from main checkout.
+    let run_pre_push = |dir: &std::path::Path, stdin_line: &str| {
+        let mut child = env
+            .std_cmd(dir)
+            .args(["hook", "git-pre-push"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{stdin_line}").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let bypass = run_pre_push(
+        &env.repo,
+        &format!("HEAD {sha} refs/heads/{branch} 0000000000000000000000000000000000000000"),
+    );
+    assert_eq!(
+        bypass.status.code(),
+        Some(5),
+        "HEAD:refs/heads/<branch> must be denied: {}",
+        String::from_utf8_lossy(&bypass.stdout)
+    );
+
+    // Pre-push also blocks `HEAD:refs/heads/sneaky` when run from inside the item's worktree.
+    let sneaky = run_pre_push(
+        &wt,
+        &format!("HEAD {sha} refs/heads/sneaky 0000000000000000000000000000000000000000"),
+    );
+    assert_eq!(
+        sneaky.status.code(),
+        Some(5),
+        "HEAD from item worktree must be denied: {}",
+        String::from_utf8_lossy(&sneaky.stdout)
+    );
+
+    // Once hallmarked, pre-push allows the verified commit (exit 0).
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    hallmark::stamp::strike(
+        &repo,
+        id.parse().unwrap(),
+        &sha,
+        1,
+        Some("claude-opus-5-5".into()),
+        "assayer",
+        crate::c_support::counts(0, 0, 0, 0),
+    )
+    .unwrap();
+    let allowed = run_pre_push(
+        &wt,
+        &format!(
+            "refs/heads/{branch} {sha} refs/heads/{branch} 0000000000000000000000000000000000000000"
+        ),
+    );
+    assert_eq!(
+        allowed.status.code(),
+        Some(0),
+        "hallmarked commit should pass pre-push: {}",
+        String::from_utf8_lossy(&allowed.stdout)
+    );
+
+    // Corrupt index.sqlite causes git hooks to fail open (exit 0) and log to hook-errors.log.
+    let idx = repo.hall.root.join("index.sqlite");
+    fs::write(&idx, b"not a sqlite database").unwrap();
+    let open = env.hall(&env.repo, &["hook", "git-pre-commit"]);
+    assert_eq!(open.code, 0, "git hook must fail open: {}", open.stdout);
+    let err_log = fs::read_to_string(repo.hall.root.join("hook-errors.log")).unwrap_or_default();
+    assert!(
+        err_log.contains("git-pre-commit"),
+        "expected hook error logged: {err_log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn chained_pre_push_hook_receives_full_stdin() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::initialized();
+    let captured = env.root.join("chained-stdin.txt");
+    let orig_hook = env.repo.join(".git/hooks/pre-push");
+    fs::create_dir_all(orig_hook.parent().unwrap()).unwrap();
+    fs::write(
+        &orig_hook,
+        format!("#!/bin/sh\ncat > '{}'\n", captured.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&orig_hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let r = env.hall(&env.repo, &["setup", "git-hooks"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    let wrapper = env.repo.join(".git/hallmark/hooks/pre-push");
+    assert!(wrapper.is_file());
+    let sample = "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000\n";
+    let mut child = std::process::Command::new(&wrapper)
+        .current_dir(&env.repo)
+        .env("HALL_HOME", &env.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(sample.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "wrapper failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read_to_string(&captured).unwrap(), sample);
+}
+
+#[test]
+fn init_with_git_hooks_and_dual_instruction_files_and_antigravity_merge() {
+    let env = Env::new();
+    fs::write(env.repo.join("CLAUDE.md"), "# Claude instructions\n").unwrap();
+    fs::write(env.repo.join("AGENTS.md"), "# Agent instructions\n").unwrap();
+
+    let r = env.hall(&env.repo, &["init", "--defaults", "--git-hooks"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["git_hooks"]["mode"], "hallmark", "{}", r.stdout);
+    assert!(
+        fs::read_to_string(env.repo.join("CLAUDE.md"))
+            .unwrap()
+            .contains("hallmark:start")
+    );
+    assert!(
+        fs::read_to_string(env.repo.join("AGENTS.md"))
+            .unwrap()
+            .contains("hallmark:start")
+    );
+
+    // setup antigravity preserves existing hooks in .agents/hooks.json and is idempotent.
+    let agy_hooks = env.repo.join(".agents/hooks.json");
+    fs::create_dir_all(agy_hooks.parent().unwrap()).unwrap();
+    fs::write(
+        &agy_hooks,
+        r#"{"hooks":{"PreToolUse":[{"command":"custom-guard"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(env.hall(&env.repo, &["setup", "antigravity"]).code, 0);
+    assert_eq!(env.hall(&env.repo, &["setup", "antigravity"]).code, 0);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&agy_hooks).unwrap()).unwrap();
+    let pre = parsed["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 2, "{parsed}");
+    assert_eq!(pre[0]["command"], "custom-guard");
+    assert!(
+        pre[1]["command"]
+            .as_str()
+            .is_some_and(|s| s.contains("hook pre-tool-use"))
+    );
+}

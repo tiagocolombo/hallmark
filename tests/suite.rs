@@ -22,6 +22,7 @@ mod daemon;
 #[cfg(unix)]
 mod delivery;
 mod docs;
+mod engines_harnesses;
 mod eval;
 mod extensions;
 mod fixer;

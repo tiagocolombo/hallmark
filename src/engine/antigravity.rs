@@ -1,0 +1,517 @@
+//! Antigravity CLI (`agy -p`) engine adapter (ADR 0078, docs/spikes.md S2).
+//!
+//! Translates `agy -p --output-format stream-json` NDJSON events into
+//! Hallmark's normalized trace stream and [`RunOutcome`].
+
+use std::io::Write;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::config::Tool;
+use crate::engine::{
+    build_print_result, compose_prompt, schema, trace_init, trace_result, trace_text, trace_tool,
+    trace_tool_result,
+};
+use crate::runner::{Failure, RunOutcome, RunRequest, rate_limit};
+
+const ARG_PROMPT_MAX: usize = 16_000;
+
+/// Builds the `agy` command-line arguments for `req`.
+pub fn args(req: &RunRequest, prompt: &str) -> Vec<String> {
+    let mut a = vec!["-p".into()];
+    if let Some(m) = &req.model
+        && !m.trim().is_empty()
+    {
+        a.extend(["--model".into(), m.clone()]);
+    }
+    if let Some(r) = &req.resume {
+        a.extend(["--conversation".into(), r.clone()]);
+    }
+    a.extend(["--output-format".into(), "stream-json".into()]);
+    if let Some(s) = &req.json_schema {
+        a.extend(["--json-schema".into(), s.clone()]);
+    }
+    if !req.sandbox_off {
+        a.push("--sandbox".into());
+    }
+    if prompt.len() <= ARG_PROMPT_MAX {
+        a.push("--".into());
+        a.push(prompt.to_string());
+    }
+    a
+}
+
+pub fn run(req: &RunRequest) -> RunOutcome {
+    let bin = Tool::Antigravity.command();
+    let prompt = compose_prompt(req, false);
+    let via_stdin = prompt.len() > ARG_PROMPT_MAX;
+    let argv = args(req, &prompt);
+    let start = Instant::now();
+    let ms = |s: Instant| s.elapsed().as_millis() as u64;
+
+    let mut cmd = crate::process::command(&bin);
+    cmd.args(&argv)
+        .current_dir(&req.cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if via_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    for k in &req.env_remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in &req.env {
+        cmd.env(k, v);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return failed_with_stream(
+                req,
+                Failure::Error {
+                    message: format!("could not run {bin}: {e}"),
+                },
+                String::new(),
+                String::new(),
+                ms(start),
+            );
+        }
+    };
+
+    if via_stdin && let Some(mut stdin) = child.stdin.take() {
+        let body = prompt.clone();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(body.as_bytes());
+        });
+    }
+
+    let waited = if req.timeout_secs == 0 {
+        child.wait_with_output().map(Some)
+    } else {
+        wait_output(child, Duration::from_secs(req.timeout_secs))
+    };
+
+    let elapsed = ms(start);
+    let output = match waited {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            return failed_with_stream(
+                req,
+                Failure::Timeout,
+                String::new(),
+                String::new(),
+                elapsed,
+            );
+        }
+        Err(e) => {
+            return failed_with_stream(
+                req,
+                Failure::Error {
+                    message: format!("could not wait for {bin}: {e}"),
+                },
+                String::new(),
+                String::new(),
+                elapsed,
+            );
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let outcome = parse_stream(req, &stdout, &stderr, output.status.code(), elapsed);
+    write_stream_file(req, &outcome);
+    outcome
+}
+
+/// Parses `agy -p --output-format stream-json` (or single JSON) stdout into
+/// a normalized [`RunOutcome`] with Hallmark trace lines.
+pub fn parse_stream(
+    req: &RunRequest,
+    stdout: &str,
+    stderr: &str,
+    exit_code: Option<i32>,
+    duration_ms: u64,
+) -> RunOutcome {
+    let mut model = req.model.clone().unwrap_or_else(|| "gemini".into());
+    let mut session_id: Option<String> = None;
+    let mut response_text = String::new();
+    let mut structured: Option<Value> = None;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut cache_read_tokens = 0u64;
+    let mut num_turns: Option<u32> = None;
+    let mut status_ok = exit_code == Some(0);
+    let mut error_msg: Option<String> = None;
+    let mut trace_lines = Vec::new();
+    let mut saw_init = false;
+    let mut saw_json = false;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        saw_json = true;
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if session_id.is_none() {
+            session_id = v
+                .get("conversation_id")
+                .or_else(|| v.get("session_id"))
+                .and_then(Value::as_str)
+                .map(String::from);
+        }
+        match kind {
+            "init" => {
+                if let Some(m) = v.get("model").and_then(Value::as_str) {
+                    model = m.to_string();
+                }
+                trace_lines.push(trace_init(&model, &req.cwd, session_id.as_deref()));
+                saw_init = true;
+            }
+            "step_update" => {
+                if !saw_init {
+                    trace_lines.push(trace_init(&model, &req.cwd, session_id.as_deref()));
+                    saw_init = true;
+                }
+                if let Some(delta) = v
+                    .pointer("/agent_response/text_delta")
+                    .or_else(|| v.pointer("/agent_response/text"))
+                    .and_then(Value::as_str)
+                    && !delta.trim().is_empty()
+                {
+                    trace_lines.push(trace_text(delta, session_id.as_deref()));
+                }
+                if let Some(tool) = v.get("tool") {
+                    let name = tool
+                        .pointer("/tool_info/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    let params = tool.get("parameters").cloned().unwrap_or_else(|| json!({}));
+                    trace_lines.push(trace_tool(name, params, session_id.as_deref()));
+                    if let Some(err) = tool.pointer("/tool_info/error").and_then(Value::as_str) {
+                        trace_lines.push(trace_tool_result(err, true, session_id.as_deref()));
+                    } else if let Some(out) = tool.get("output").and_then(Value::as_str) {
+                        trace_lines.push(trace_tool_result(out, false, session_id.as_deref()));
+                    }
+                }
+            }
+            "result" | "" => {
+                if let Some(m) = v.get("model").and_then(Value::as_str) {
+                    model = m.to_string();
+                }
+                if let Some(st) = v.get("status").and_then(Value::as_str) {
+                    status_ok = st.eq_ignore_ascii_case("SUCCESS") || st.eq_ignore_ascii_case("OK");
+                    if !status_ok {
+                        error_msg = v
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .or_else(|| v.get("message").and_then(Value::as_str))
+                            .map(String::from)
+                            .or_else(|| Some(format!("status {st}")));
+                    }
+                }
+                if let Some(r) = v.get("response").and_then(Value::as_str) {
+                    response_text = r.to_string();
+                }
+                if let Some(so) = v.get("structured_output")
+                    && !so.is_null()
+                {
+                    structured = Some(so.clone());
+                }
+                if let Some(n) = v.get("num_turns").and_then(Value::as_u64) {
+                    num_turns = Some(n as u32);
+                }
+                if let Some(u) = v.get("usage") {
+                    input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let out_t = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let think_t = u
+                        .get("thinking_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    output_tokens = out_t + think_t;
+                    cache_read_tokens = u
+                        .get("cache_read_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_init {
+        trace_lines.push(trace_init(&model, &req.cwd, session_id.as_deref()));
+    }
+    if !response_text.trim().is_empty() && trace_lines.len() == 1 {
+        trace_lines.push(trace_text(&response_text, session_id.as_deref()));
+    }
+
+    // Check rate limits / quota errors before classifying other failures.
+    let combined_err = format!(
+        "{response_text} {} {stderr}",
+        error_msg.as_deref().unwrap_or("")
+    );
+    if (!status_ok || !saw_json)
+        && let Some(until) = rate_limit(&combined_err)
+    {
+        let pr = build_print_result(
+            &model,
+            session_id,
+            Some(combined_err.trim().to_string()),
+            None,
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            0,
+            None,
+            num_turns,
+            duration_ms,
+            true,
+            "error_rate_limit",
+            &req.prices,
+        );
+        trace_lines.push(trace_result(&pr));
+        return RunOutcome {
+            result: Some(pr),
+            raw: format!("{}\n", trace_lines.join("\n")),
+            stderr: stderr.to_string(),
+            exit_code,
+            duration_ms,
+            failure: Some(Failure::RateLimited { until }),
+        };
+    }
+
+    // Validate or extract structured output when a JSON schema was requested.
+    let mut failure = None;
+    if !saw_json {
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        failure = Some(Failure::Error {
+            message: format!(
+                "unreadable agy -p output: {}",
+                crate::output::clip(detail, 200)
+            ),
+        });
+    } else if !status_ok {
+        let msg = error_msg.unwrap_or_else(|| "agy -p failed".into());
+        if msg.to_ascii_lowercase().contains("model") && input_tokens == 0 && output_tokens == 0 {
+            failure = Some(Failure::ModelUnavailable {
+                model: model.clone(),
+            });
+        } else {
+            failure = Some(Failure::Error {
+                message: format!("agy -p failed: {}", crate::output::clip(&msg, 200)),
+            });
+        }
+    } else if let Some(schema_str) = &req.json_schema {
+        if structured.is_none() {
+            structured = schema::extract_json(&response_text);
+        }
+        if let Some(ref val) = structured {
+            if let Ok(schema_val) = serde_json::from_str::<Value>(schema_str)
+                && schema::validate(&schema_val, val).is_err()
+            {
+                structured = None;
+                failure = Some(Failure::NoStructuredOutput);
+            }
+        } else {
+            failure = Some(Failure::NoStructuredOutput);
+        }
+    }
+
+    let is_err = failure.is_some();
+    let pr = build_print_result(
+        &model,
+        session_id,
+        (!response_text.is_empty()).then_some(response_text),
+        structured,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        0,
+        None,
+        num_turns,
+        duration_ms,
+        is_err,
+        if is_err { "error" } else { "success" },
+        &req.prices,
+    );
+    trace_lines.push(trace_result(&pr));
+    RunOutcome {
+        result: Some(pr),
+        raw: format!("{}\n", trace_lines.join("\n")),
+        stderr: stderr.to_string(),
+        exit_code,
+        duration_ms,
+        failure,
+    }
+}
+
+pub(crate) fn wait_output(
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::io::Read;
+    use wait_timeout::ChildExt;
+
+    let out_h = child.stdout.take().map(|mut o| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = o.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_h = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = e.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let status = match child.wait_timeout(timeout)? {
+        Some(s) => s,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+    };
+    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    Ok(Some(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
+pub(crate) fn write_stream_file(req: &RunRequest, outcome: &RunOutcome) {
+    if let Some(path) = &req.stream {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, outcome.stream_text());
+    }
+}
+
+pub(crate) fn failed_with_stream(
+    req: &RunRequest,
+    failure: Failure,
+    raw: String,
+    stderr: String,
+    duration_ms: u64,
+) -> RunOutcome {
+    let outcome = RunOutcome {
+        result: None,
+        raw,
+        stderr,
+        exit_code: None,
+        duration_ms,
+        failure: Some(failure),
+    };
+    write_stream_file(req, &outcome);
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_agy_stream_json_and_prices_thinking_tokens() {
+        let req = RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            model: Some("gemini-4-carbon-medium".into()),
+            json_schema: Some(
+                r#"{"type":"object","required":["verdict"],"properties":{"verdict":{"type":"string"}}}"#
+                    .into(),
+            ),
+            cwd: PathBuf::from("/tmp/repo"),
+            ..Default::default()
+        };
+        let stream = concat!(
+            r#"{"type":"init","conversation_id":"conv-1","model":"gemini-4-carbon-medium"}"#,
+            "\n",
+            r#"{"type":"step_update","tool":{"tool_info":{"name":"read_file"},"parameters":{"path":"src/lib.rs"},"output":"ok"}}"#,
+            "\n",
+            r#"{"type":"result","conversation_id":"conv-1","status":"SUCCESS","response":"{\"verdict\":\"approve\"}","structured_output":{"verdict":"approve"},"num_turns":2,"usage":{"input_tokens":1000,"output_tokens":200,"thinking_tokens":300,"cache_read_tokens":500}}"#,
+            "\n"
+        );
+        let o = parse_stream(&req, stream, "", Some(0), 2500);
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+        assert_eq!(o.session_id(), Some("conv-1"));
+        assert_eq!(o.structured().unwrap()["verdict"], "approve");
+        let u = o.result.as_ref().unwrap().usage("assay", "reviewer");
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].input_tokens, 1000);
+        assert_eq!(u[0].output_tokens, 500); // 200 + 300 thinking
+        assert!(u[0].cost_usd > 0.0);
+        // Normalized trace reads cleanly via crate::trace::steps.
+        let steps: Vec<_> = o.raw.lines().flat_map(crate::trace::steps).collect();
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.kind == crate::trace::StepKind::Start)
+        );
+        assert!(steps.iter().any(|s| s.kind == crate::trace::StepKind::Tool));
+        assert!(steps.iter().any(|s| s.kind == crate::trace::StepKind::Done));
+    }
+
+    #[test]
+    fn builds_agy_args_with_sandbox_and_schema() {
+        let req = RunRequest {
+            model: Some("gemini-4-carbon-high".into()),
+            json_schema: Some("{}".into()),
+            resume: Some("c-9".into()),
+            ..Default::default()
+        };
+        let a = args(&req, "review this");
+        assert!(a.contains(&"-p".to_string()));
+        assert!(a.contains(&"--sandbox".to_string()));
+        assert!(a.contains(&"--conversation".to_string()));
+        assert!(a.contains(&"--json-schema".to_string()));
+    }
+
+    #[test]
+    fn classifies_agy_rate_limit_and_schema_mismatch() {
+        let req = RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            model: Some("gemini-4-carbon-medium".into()),
+            json_schema: Some(r#"{"type":"object","required":["verdict"]}"#.into()),
+            cwd: PathBuf::from("/tmp/repo"),
+            ..Default::default()
+        };
+        let rl = parse_stream(
+            &req,
+            r#"{"type":"result","status":"ERROR","error":"rate limit reached"}"#,
+            "",
+            Some(1),
+            100,
+        );
+        assert!(matches!(rl.failure, Some(Failure::RateLimited { .. })));
+
+        let bad = parse_stream(
+            &req,
+            r#"{"type":"result","status":"SUCCESS","response":"{\"wrong\":1}"}"#,
+            "",
+            Some(0),
+            100,
+        );
+        assert_eq!(bad.failure, Some(Failure::NoStructuredOutput));
+    }
+}

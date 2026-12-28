@@ -840,3 +840,48 @@ learnings = ["digest"]
 Anyone who knows a topic's name can read it on the public ntfy.sh, so keep the
 topic random, or host ntfy yourself. Notifications carry the item, the question
 and its options, never code.
+
+## Engines, roles, and prices
+
+Hallmark routes each headless role through an engine adapter
+([ADR 0078](decisions/0078-engines.md)). Every existing `[budget]` setting
+remains an alias for the `claude` engine.
+
+```toml
+[engines]
+vendor   = "claude"                      # optional vendor profile: claude, google, openai
+fallback = ["antigravity:gemini-4-carbon-high"]  # cross-provider fallbacks on limit/unavailable
+
+[engines.providers.openrouter]           # custom direct API provider (read-only roles)
+kind          = "openai_compatible"      # openai_compatible, anthropic, or gemini
+base_url      = "https://openrouter.ai/api/v1"
+api_key_env   = "OPENROUTER_API_KEY"     # or `hall engines key set openrouter --stdin`
+default_model = "anthropic/claude-sonnet-4.5"
+
+[engines.custom.grok]                    # custom subscription CLI adapter
+command     = "grok"
+args        = ["--model", "{model}", "{prompt}"]
+prompt_mode = "arg"                      # arg or stdin
+output_mode = "json"                     # json or text
+sandbox     = false                      # true only if the CLI provides its own sandbox
+
+[roles.review]                           # per-role overrides: review, fix, intake, librarian, build
+engine   = "antigravity"                 # claude, antigravity, codex, gemini, opencode, api, or provider/custom name
+model    = "gemini-4-carbon-high"        # or `engine:model`
+tier     = "strong"                      # strong, standard, or fast (mapped by [engines] vendor)
+effort   = "high"
+max_usd  = 4.0
+timeout  = "20m"
+fallback = ["codex:gpt-5"]
+
+[prices.my-local-model]                  # list-price overrides in USD per million tokens
+input      = 0.50
+output     = 1.50
+cache_read = 0.05
+```
+
+In your user config (`<user data dir>/hallmark/config.toml`), `[tools]` also
+accepts paths for `antigravity`, `codex`, `gemini`, and `opencode` (overridden
+by `HALL_ANTIGRAVITY`, `HALL_CODEX`, `HALL_GEMINI`, and `HALL_OPENCODE`).
+Run `hall engines` to inspect available engines and `hall explain <role>` to
+preview a role's resolved configuration without spending tokens.

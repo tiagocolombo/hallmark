@@ -40,7 +40,7 @@ pub enum Cmd {
     /// Set up this repository: .hallmark.toml, journal, CLAUDE.md section.
     Init(InitArgs),
     /// Check the install and name the fix for each problem.
-    Doctor,
+    Doctor(DoctorArgs),
     /// Create an item and its worktree.
     New(NewArgs),
     /// Plan a list of requests together, or show a plan. Creates no items
@@ -93,6 +93,12 @@ pub enum Cmd {
     Hook(HookArgs),
     /// One-time machine setup.
     Setup(SetupArgs),
+    /// List available AI engines, subscriptions, API providers, and manage API keys.
+    Engines(EnginesArgs),
+    /// Inspect the resolved engine, model, limits, skills, and prompt for a role without running a model.
+    Explain(ExplainArgs),
+    /// Run Hallmark's Model Context Protocol (MCP) server over stdio for any coding agent.
+    Mcp(McpArgs),
     /// Read and change settings: this repo's .hallmark.toml, or your user
     /// config (tools, notifications) with --user. `hall config list` shows
     /// every key with its value and where it comes from.
@@ -179,6 +185,76 @@ pub struct InitArgs {
     /// `.hallmark.toml` yet is asked about every setting first, or to skip.
     #[arg(long)]
     pub defaults: bool,
+    /// Install Hallmark git hooks (`pre-commit`, `post-commit`, `pre-push`) in this repo.
+    #[arg(long)]
+    pub git_hooks: bool,
+}
+
+#[derive(Debug, Default, Args)]
+pub struct DoctorArgs {
+    /// Run the 4-station, 9-row factory readiness audit.
+    #[arg(long)]
+    pub factory: bool,
+    /// With --factory: verify configured gates pass in a fresh detached worktree.
+    #[arg(long)]
+    pub fresh_copy: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct EnginesArgs {
+    #[command(subcommand)]
+    pub action: Option<EnginesAction>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EnginesAction {
+    /// List available engines, providers, and role routing (default).
+    List,
+    /// Store, list, or remove API keys for direct API providers.
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KeyAction {
+    /// List configured API keys (masked).
+    List,
+    /// Save an API key for a direct API provider in the local key store.
+    Set {
+        provider: String,
+        /// The API key value.
+        #[arg(long, conflicts_with = "stdin")]
+        value: Option<String>,
+        /// Read the API key from stdin.
+        #[arg(long, conflicts_with = "value")]
+        stdin: bool,
+    },
+    /// Remove a stored API key.
+    Unset { provider: String },
+}
+
+#[derive(Debug, Args)]
+pub struct ExplainArgs {
+    /// Role to inspect: reviewer, fixer, intake, librarian, or builder.
+    pub role: Option<String>,
+    /// Override the engine to preview.
+    #[arg(long)]
+    pub engine: Option<String>,
+    /// Override the model (or `engine:model`) to preview.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Include the rendered system instructions for non-Claude engines.
+    #[arg(long)]
+    pub prompt: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// Print the available MCP tools and exit instead of serving over stdio.
+    #[arg(long)]
+    pub list: bool,
 }
 
 #[derive(Debug, Args)]
@@ -816,6 +892,12 @@ pub struct EvalArgs {
     /// With `--role pm`: how many cases run at once (default 4).
     #[arg(long)]
     pub jobs: Option<usize>,
+    /// Override the engine for this eval run (e.g. claude, antigravity, codex, openai).
+    #[arg(long)]
+    pub engine: Option<String>,
+    /// Override the model (or `engine:model`) for this eval run.
+    #[arg(long)]
+    pub model: Option<String>,
     /// List the cases and the scores of the time without running a model.
     #[arg(long)]
     pub dry_run: bool,
@@ -1188,6 +1270,17 @@ pub enum ExtensionsAction {
 pub enum SetupTarget {
     /// Install the Hallmark plugin for Claude Code (user level).
     Claude,
+    /// Install Hallmark hooks for Antigravity CLI (.agents/hooks.json).
+    Antigravity,
+    /// Configure Hallmark MCP for OpenAI Codex CLI (.mcp.json).
+    Codex,
+    /// Configure Hallmark MCP for OpenCode CLI (.mcp.json).
+    #[value(name = "opencode")]
+    OpenCode,
+    /// Register `hall mcp` in .mcp.json for any MCP-capable harness.
+    Mcp,
+    /// Install Hallmark git hooks (pre-commit, post-commit, pre-push) in this repo.
+    GitHooks,
 }
 
 /// Parses arguments, runs the command and returns the exit code.
@@ -1226,7 +1319,11 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    let is_hook = matches!(cli.cmd, Some(Cmd::Hook(_) | Cmd::Statusline));
+    let is_hook = match &cli.cmd {
+        Some(Cmd::Hook(a)) => !a.event.is_git_hook(),
+        Some(Cmd::Statusline) => true,
+        _ => false,
+    };
     let cmd = match (cli.list, cli.cmd) {
         (false, cmd) => cmd,
         (true, None) => Some(Cmd::Ps(PsArgs::default())),
@@ -1249,6 +1346,12 @@ pub fn run() -> i32 {
             e.code.exit_code()
         }
     }
+}
+
+/// Runs `hall <args>` for `hall mcp` tool calls (ADR 0079).
+pub fn run_for_mcp(args: &[String], cwd: &std::path::Path) -> Result<Response> {
+    let cli = parse_args(args)?;
+    dispatch(cli.cmd, cwd, Mode::Json)
 }
 
 /// Runs `hall <args>` in this process for the terminal app, which shows the
@@ -1320,7 +1423,9 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
     };
     let allowed = match &cli.cmd {
         Some(
-            Cmd::Doctor
+            Cmd::Doctor(_)
+            | Cmd::Engines(_)
+            | Cmd::Explain(_)
             | Cmd::Status(_)
             | Cmd::Log(_)
             | Cmd::Inbox(_)
@@ -1374,7 +1479,10 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         None if mode == Mode::Text => crate::tui::run(cwd),
         None => status::status(cwd, None, false, false, true),
         Some(Cmd::Init(a)) => init::init(cwd, a, mode),
-        Some(Cmd::Doctor) => doctor::doctor(cwd),
+        Some(Cmd::Doctor(a)) => doctor::doctor(cwd, a),
+        Some(Cmd::Engines(a)) => engines::engines(cwd, a),
+        Some(Cmd::Explain(a)) => engines::explain(cwd, a),
+        Some(Cmd::Mcp(a)) => crate::mcp::serve(cwd, a.list),
         Some(Cmd::New(a)) => new::new(cwd, a, mode),
         Some(Cmd::Plan(a)) => plan::plan(cwd, a),
         Some(Cmd::Start(a)) => start::start(cwd, a),

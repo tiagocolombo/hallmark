@@ -55,15 +55,28 @@ pub struct Step {
 
 impl Render for SetupOut {
     fn render(&self) -> String {
-        let mut s = format!(
-            "{} the Hallmark plugin for Claude Code (hooks call {}).\n\n",
-            if self.dry_run {
-                "Would install"
-            } else {
-                "Installed"
-            },
-            self.hall
-        );
+        let mut s = if self.target == "claude" {
+            format!(
+                "{} the Hallmark plugin for Claude Code (hooks call {}).\n\n",
+                if self.dry_run {
+                    "Would install"
+                } else {
+                    "Installed"
+                },
+                self.hall
+            )
+        } else {
+            format!(
+                "{} Hallmark integration for {} (using {}).\n\n",
+                if self.dry_run {
+                    "Would set up"
+                } else {
+                    "Set up"
+                },
+                self.target,
+                self.hall
+            )
+        };
         for st in &self.steps {
             s.push_str(&format!("  [{}] {}\n", st.status, st.command));
             if let Some(d) = &st.detail {
@@ -108,10 +121,8 @@ pub(super) fn step(command: String, status: &str, detail: Option<String>) -> Ste
 
 pub fn setup(cwd: &Path, a: SetupArgs, mode: Mode) -> Result<Response> {
     match a.target {
-        Some(SetupTarget::Claude) if a.interactive => {
-            Err(HallError::usage("--interactive goes with `hall setup`")
-                .next(["hall setup --interactive"]))
-        }
+        Some(_) if a.interactive => Err(HallError::usage("--interactive goes with `hall setup`")
+            .next(["hall setup --interactive"])),
         Some(SetupTarget::Claude) => {
             if a.force && !a.statusline {
                 return Err(HallError::usage("--force goes with --statusline")
@@ -119,8 +130,281 @@ pub fn setup(cwd: &Path, a: SetupArgs, mode: Mode) -> Result<Response> {
             }
             claude(&a)
         }
+        Some(SetupTarget::Antigravity) => antigravity(cwd, &a),
+        Some(SetupTarget::Codex) => mcp_harness(cwd, &a, "codex", crate::config::Tool::Codex),
+        Some(SetupTarget::OpenCode) => {
+            mcp_harness(cwd, &a, "opencode", crate::config::Tool::OpenCode)
+        }
+        Some(SetupTarget::Mcp) => mcp_setup(cwd, &a),
+        Some(SetupTarget::GitHooks) => git_hooks_setup(cwd, &a),
         None => all(cwd, &a, mode),
     }
+}
+
+fn antigravity(cwd: &Path, a: &SetupArgs) -> Result<Response> {
+    let exe = paths::normalize(&std::env::current_exe()?);
+    let exe_str = paths::display(&exe);
+    let agy_bin = crate::config::Tool::Antigravity.command();
+    let mut steps = Vec::new();
+    match crate::engine::probe_cli(&agy_bin) {
+        Some(v) => steps.push(step(format!("{agy_bin} --version"), "done", Some(v))),
+        None => steps.push(step(
+            format!("{agy_bin} --version"),
+            "skipped",
+            Some("not found on PATH; set `[tools] antigravity` or install `agy`".into()),
+        )),
+    }
+
+    // Merge Hallmark entries into `.agents/hooks.json` in the repo root (or user
+    // config dir outside a repo), preserving any existing non-Hallmark hooks.
+    let base_dir = crate::repo::Repo::discover(cwd)
+        .map(|r| r.main_root.join(".agents"))
+        .unwrap_or_else(|_| user_dir().join("antigravity"));
+    let hooks_path = base_dir.join("hooks.json");
+    let cmd_prefix = if exe_str.contains(' ') {
+        format!("\"{exe_str}\"")
+    } else {
+        exe_str.clone()
+    };
+    let hooks_body = merge_antigravity_hooks(&hooks_path, &cmd_prefix)?;
+    let shown = format!("write {}", paths::display(&hooks_path));
+    if a.dry_run {
+        steps.push(step(shown, "planned", None));
+    } else {
+        std::fs::create_dir_all(&base_dir)?;
+        std::fs::write(&hooks_path, serde_json::to_string_pretty(&hooks_body)?)?;
+        steps.push(step(shown, "done", None));
+    }
+
+    let out = SetupOut {
+        target: "antigravity".into(),
+        marketplace_dir: paths::display(&base_dir),
+        hall: exe_str,
+        dry_run: a.dry_run,
+        plugin_files: vec!["hooks.json".into()],
+        statusline: None,
+        settings: Vec::new(),
+        steps,
+    };
+    Ok(Response::new(
+        out,
+        vec![
+            "hall engines".into(),
+            "hall setup mcp".into(),
+            "hall doctor".into(),
+        ],
+    ))
+}
+
+fn is_hall_hook_command(cmd: &str, sub: &str) -> bool {
+    let suffix = format!(" hook {sub}");
+    let Some(bin) = cmd.trim().strip_suffix(&suffix) else {
+        return false;
+    };
+    let bin = bin.trim().trim_matches('"');
+    let name = bin.rsplit(['/', '\\']).next().unwrap_or(bin);
+    name == "hall" || name.eq_ignore_ascii_case("hall.exe")
+}
+
+/// Merges Hallmark's Antigravity hook entries into `path`, preserving existing
+/// top-level keys, other hook events, and non-Hallmark hook entries. Repeating
+/// it updates any existing Hallmark entry in place without creating duplicates.
+fn merge_antigravity_hooks(path: &Path, cmd_prefix: &str) -> Result<Value> {
+    let mut doc: Value = match std::fs::read_to_string(path) {
+        Ok(text) if !text.trim().is_empty() => {
+            let v: Value = serde_json::from_str(&text).map_err(|e| {
+                HallError::internal(format!(
+                    "{} is not valid JSON ({e}); it was left unchanged",
+                    paths::display(path)
+                ))
+            })?;
+            if !v.is_object() {
+                return Err(HallError::internal(format!(
+                    "{} is not a JSON object; it was left unchanged",
+                    paths::display(path)
+                )));
+            }
+            v
+        }
+        Ok(_) => serde_json::json!({}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.into()),
+    };
+
+    if !doc.get("hooks").is_some_and(Value::is_object) {
+        doc["hooks"] = serde_json::json!({});
+    }
+    let hooks = doc["hooks"].as_object_mut().expect("object");
+    const EVENTS: [(&str, &str); 4] = [
+        ("SessionStart", "session-start"),
+        ("PreToolUse", "pre-tool-use"),
+        ("PostToolUse", "post-tool-use"),
+        ("Stop", "stop"),
+    ];
+    for (event, sub) in EVENTS {
+        let desired_cmd = format!("{cmd_prefix} hook {sub}");
+        let entry = hooks
+            .entry(event.to_string())
+            .or_insert_with(|| serde_json::json!([]));
+        if !entry.is_array() {
+            *entry = serde_json::json!([]);
+        }
+        let arr = entry.as_array_mut().expect("array");
+        let mut updated = false;
+        arr.retain_mut(|item| {
+            let is_hall = item
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_hall_hook_command(c, sub));
+            if !is_hall {
+                return true;
+            }
+            if !updated {
+                item["command"] = Value::String(desired_cmd.clone());
+                updated = true;
+                true
+            } else {
+                false
+            }
+        });
+        if !updated {
+            arr.push(serde_json::json!({"command": desired_cmd}));
+        }
+    }
+    Ok(doc)
+}
+
+fn mcp_harness(
+    cwd: &Path,
+    a: &SetupArgs,
+    name: &str,
+    tool: crate::config::Tool,
+) -> Result<Response> {
+    let exe = paths::normalize(&std::env::current_exe()?);
+    let exe_str = paths::display(&exe);
+    let bin = tool.command();
+    let mut steps = Vec::new();
+    match crate::engine::probe_cli(&bin) {
+        Some(v) => steps.push(step(format!("{bin} --version"), "done", Some(v))),
+        None => steps.push(step(
+            format!("{bin} --version"),
+            "skipped",
+            Some(format!("not found on PATH; set `[tools] {name}`")),
+        )),
+    }
+    let mcp_path = crate::repo::Repo::discover(cwd)
+        .map(|r| r.main_root.join(".mcp.json"))
+        .unwrap_or_else(|_| user_dir().join("mcp.json"));
+    write_mcp_file(&mcp_path, &exe_str, a.dry_run, &mut steps)?;
+
+    let out = SetupOut {
+        target: name.into(),
+        marketplace_dir: paths::display(mcp_path.parent().unwrap_or(&mcp_path)),
+        hall: exe_str,
+        dry_run: a.dry_run,
+        plugin_files: vec![
+            mcp_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| ".mcp.json".into()),
+        ],
+        statusline: None,
+        settings: Vec::new(),
+        steps,
+    };
+    Ok(Response::new(
+        out,
+        vec![
+            "hall setup git-hooks".into(),
+            "hall engines".into(),
+            "hall doctor".into(),
+        ],
+    ))
+}
+
+fn mcp_setup(cwd: &Path, a: &SetupArgs) -> Result<Response> {
+    let exe = paths::normalize(&std::env::current_exe()?);
+    let exe_str = paths::display(&exe);
+    let mcp_path = crate::repo::Repo::discover(cwd)
+        .map(|r| r.main_root.join(".mcp.json"))
+        .unwrap_or_else(|_| user_dir().join("mcp.json"));
+    let mut steps = Vec::new();
+    write_mcp_file(&mcp_path, &exe_str, a.dry_run, &mut steps)?;
+    let out = SetupOut {
+        target: "mcp".into(),
+        marketplace_dir: paths::display(mcp_path.parent().unwrap_or(&mcp_path)),
+        hall: exe_str,
+        dry_run: a.dry_run,
+        plugin_files: vec![".mcp.json".into()],
+        statusline: None,
+        settings: Vec::new(),
+        steps,
+    };
+    Ok(Response::new(
+        out,
+        vec!["hall mcp --list".into(), "hall doctor".into()],
+    ))
+}
+
+fn write_mcp_file(path: &Path, exe: &str, dry_run: bool, steps: &mut Vec<Step>) -> Result<()> {
+    let mut doc: Value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(|v: &Value| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !doc.get("mcpServers").is_some_and(Value::is_object) {
+        doc["mcpServers"] = serde_json::json!({});
+    }
+    doc["mcpServers"]["hallmark"] = serde_json::json!({
+        "command": exe,
+        "args": ["mcp"]
+    });
+    let shown = format!("register hallmark MCP server in {}", paths::display(path));
+    if dry_run {
+        steps.push(step(shown, "planned", None));
+    } else {
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&doc)?)?;
+        steps.push(step(shown, "done", None));
+    }
+    Ok(())
+}
+
+fn git_hooks_setup(cwd: &Path, a: &SetupArgs) -> Result<Response> {
+    let repo = crate::repo::Repo::discover(cwd)?;
+    repo.require_init()?;
+    let exe = paths::normalize(&std::env::current_exe()?);
+    let st = crate::git_hooks::install(&repo, &exe, a.dry_run)?;
+    let step_status = if a.dry_run {
+        "planned"
+    } else if st.mode == "hallmark" {
+        "done"
+    } else {
+        "skipped"
+    };
+    let steps = vec![step(
+        "install git hooks (pre-commit, post-commit, pre-push)".into(),
+        step_status,
+        Some(st.detail.clone()),
+    )];
+    let out = SetupOut {
+        target: "git-hooks".into(),
+        marketplace_dir: st
+            .hooks_dir
+            .unwrap_or_else(|| paths::display(&repo.hall.root.join("hooks"))),
+        hall: paths::display(&exe),
+        dry_run: a.dry_run,
+        plugin_files: st.installed,
+        statusline: None,
+        settings: Vec::new(),
+        steps,
+    };
+    Ok(Response::new(
+        out,
+        vec!["hall doctor --factory".into(), "hall status".into()],
+    ))
 }
 
 fn claude(a: &SetupArgs) -> Result<Response> {
@@ -748,6 +1032,7 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
                 base: None,
                 no_claude_md: false,
                 defaults: true,
+                git_hooks: false,
             },
             mode,
         ) {
@@ -904,7 +1189,7 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
 
     // 6. Check everything.
     if !a.dry_run {
-        match super::doctor::doctor(cwd) {
+        match super::doctor::doctor(cwd, crate::cli::DoctorArgs::default()) {
             Ok(r) => {
                 let failing: Vec<String> = r.value["checks"]
                     .as_array()
@@ -1092,5 +1377,44 @@ mod tests {
             statusline_command(Path::new("/usr/bin/hall")),
             "/usr/bin/hall statusline"
         );
+    }
+
+    #[test]
+    fn merge_antigravity_hooks_preserves_custom_entries_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "hooks": {
+                    "PreToolUse": [
+                        {"command": "/usr/local/bin/my-audit-hook"},
+                        {"command": "/old/bin/hall hook pre-tool-use"}
+                    ],
+                    "CustomEvent": [
+                        {"command": "echo hi"}
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let merged = merge_antigravity_hooks(&path, "/new/bin/hall").unwrap();
+        assert_eq!(merged["version"], 1);
+        assert_eq!(merged["hooks"]["CustomEvent"][0]["command"], "echo hi");
+        let pre = merged["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 2, "{pre:?}");
+        assert_eq!(pre[0]["command"], "/usr/local/bin/my-audit-hook");
+        assert_eq!(pre[1]["command"], "/new/bin/hall hook pre-tool-use");
+        assert_eq!(
+            merged["hooks"]["SessionStart"][0]["command"],
+            "/new/bin/hall hook session-start"
+        );
+
+        // Second run is idempotent and does not duplicate Hallmark entries.
+        std::fs::write(&path, serde_json::to_string_pretty(&merged).unwrap()).unwrap();
+        let again = merge_antigravity_hooks(&path, "/new/bin/hall").unwrap();
+        assert_eq!(again, merged);
     }
 }

@@ -150,6 +150,11 @@ expression: "env.hall(&env.root, &[\"schema\", \"error\"]).json"
             "type": "string"
           },
           {
+            "const": "ENGINE_UNAVAILABLE",
+            "description": "The role's engine is not installed, configured, or signed in.",
+            "type": "string"
+          },
+          {
             "const": "GH_UNAVAILABLE",
             "description": "`gh` is not installed or not logged in.",
             "type": "string"
