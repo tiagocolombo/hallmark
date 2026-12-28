@@ -1,4 +1,4 @@
-# 0099. The Architect picks a new project's stack, as a step of the Builder's
+# 0100. The Architect picks a new project's stack, as a step of the Builder's
 
 Status: Accepted, 2026-12-28. Builds part of 0080. Amends 0084 and 0096.
 

@@ -1,4 +1,4 @@
-//! The Architect (ADR 0099): picks a new project's stack from its brief.
+//! The Architect (ADR 0100): picks a new project's stack from its brief.
 //!
 //! A step of the Builder's worker, before its first run on the foundation of
 //! a brief's plan and on no other item. The run is read-only: Hallmark writes

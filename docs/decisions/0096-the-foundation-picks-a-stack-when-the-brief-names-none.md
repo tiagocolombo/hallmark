@@ -1,6 +1,6 @@
 # 0096. The foundation picks the stack itself when the brief names none
 
-Status: Accepted, 2026-12-27. Amends 0080's stack rule. Amended by 0099: the
+Status: Accepted, 2026-12-27. Amends 0080's stack rule. Amended by 0100: the
 Architect picks the stack, not the builder.
 
 ## Context

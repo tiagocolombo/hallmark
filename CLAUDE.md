@@ -109,7 +109,7 @@ src/
   daemon/        the loop, state file, pauses, the login service
   watchman.rs, assayer/, fixer.rs, shipper.rs, resume.rs, notify/,
   library/       the workers
-  architect.rs   a new project's stack, before the Builder starts (ADR 0099)
+  architect.rs   a new project's stack, before the Builder starts (ADR 0100)
   replan.rs      planning held stories again once their questions are answered
   slices.rs      cutting a planned item too large for one review (ADR 0068)
   intake.rs      the Front Desk's plan: parallel parts (ADR 0024)

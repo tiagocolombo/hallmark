@@ -460,7 +460,7 @@ pub struct Budget {
     pub review_model: String,
     pub fix_model: String,
     /// The Product Manager and the Lead that plan a request (ADR 0068), and
-    /// the Architect that picks a new project's stack (ADR 0099).
+    /// the Architect that picks a new project's stack (ADR 0100).
     pub intake_model: String,
     /// Their model on the fast path: nothing else is open, so there is no
     /// board to plan against. A `[budget.intake] model` still wins over it.

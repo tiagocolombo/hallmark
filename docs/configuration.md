@@ -419,7 +419,7 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   It runs under `[budget.intake]` ($0.50 per run by default), and not again
   once the note is committed. A foundation that already has code gets no run,
   and neither does any other item or a repository you added
-  ([ADR 0099](decisions/0099-the-architect-picks-the-stack.md)).
+  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
 - **You can take over:** open a Claude Code session in the item's worktree
   while the Builder works on it, and its run stops within seconds. Its commits
   stay on the branch, and what it hadn't committed stays in the worktree. It

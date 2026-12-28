@@ -1,4 +1,4 @@
-//! The Architect (ADR 0099): picks a new project's stack before the Builder
+//! The Architect (ADR 0100): picks a new project's stack before the Builder
 //! starts on the foundation, with the fake runner.
 
 use std::path::PathBuf;

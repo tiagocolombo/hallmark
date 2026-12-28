@@ -666,7 +666,7 @@ new` writes). `agents/builder.md`:
   (`lease::take_over`), and the runner, which looks at that file every two
   seconds, stops the run. No `run_failed` is recorded.
 
-**The Architect** (ADR 0099, `src/architect.rs`). `agents/architect.md`,
+**The Architect** (ADR 0100, `src/architect.rs`). `agents/architect.md`,
 `schemas/architect.json`:
 
 - runs on a tick of the Builder's worker, before the Builder's first run, and

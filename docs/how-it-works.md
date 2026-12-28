@@ -24,7 +24,7 @@ and `hall web` read (ADR 0080).
   and the brief stay, and the same command plans it again. Before the Builder
   starts on the foundation, the Architect picks the stack, and its design note
   is committed as `docs/stack.md`
-  ([ADR 0099](decisions/0099-the-architect-picks-the-stack.md)).
+  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
 - `hall project add <path>` registers a repository you have; `hall init` in
   a repository registers it too.
 - Each project records where finished work goes (`target`: `local`, merged
