@@ -247,6 +247,9 @@ pub(super) fn run(
     // Whether the primary was tried and couldn't run, with no limit to show.
     let mut primary_failed = false;
     let mut outcome: Option<RunOutcome> = None;
+    // The primary's own crash, returned if no other engine can stand in: a
+    // fallback's limit mustn't pause the loop over it.
+    let mut crashed: Option<RunOutcome> = None;
     for target in &chain {
         if limits.contains_key(&target.engine) {
             continue;
@@ -258,7 +261,8 @@ pub(super) fn run(
             break;
         }
         let mut next = req.clone();
-        if target != primary && target != previous {
+        // A stand-in this role already runs on isn't a change.
+        if target != primary && target != previous && last.as_ref() != Some(target) {
             let change = if previous.engine == target.engine {
                 "Model changed"
             } else {
@@ -313,7 +317,10 @@ pub(super) fn run(
                     && (req.read_only || (before.is_some() && worktree_state(req) == before)) =>
             {
                 last_error = Some(message.clone());
-                primary_failed |= target == primary;
+                if target == primary {
+                    primary_failed = true;
+                    crashed = Some(result.clone());
+                }
             }
             None => {
                 let (old, recovered) = update(&repo.hall, |s| {
@@ -364,7 +371,8 @@ pub(super) fn run(
             .iter()
             .filter_map(|t| limits.get(&t.engine))
             .min()
-            .copied();
+            .copied()
+            .filter(|_| crashed.is_none());
         // One engine that crashed is an error, not an exhausted chain.
         let lone_error = chain.len() == 1 && matches!(result.failure, Some(Failure::Error { .. }));
         let mut message =
@@ -386,6 +394,9 @@ pub(super) fn run(
             && update(&repo.hall, |s| s.exhausted.insert(req.role.clone())).unwrap_or(true)
         {
             announce(repo, message);
+        }
+        if let Some(crash) = crashed {
+            result = crash;
         }
     }
     Ok(result)
@@ -474,45 +485,102 @@ mod tests {
     }
 
     #[test]
-    fn the_floor_names_the_fallback_that_stands_in_for_a_broken_primary() {
-        let (_tmp, mut repo) = init_repo();
-        repo.config.engines.fallback = vec!["codex:gpt-5".into()];
-        let req = request(&repo, &["codex:gpt-5"], true);
-        let reviewer = |repo: &Repo| {
-            role_states(repo)
-                .into_iter()
-                .find(|s| s.role == crate::config::Role::Reviewer)
-                .unwrap()
-        };
-        run(&repo, Some(ItemId(1)), &req, |cand| {
-            Ok(match cand.engine {
-                None => not_launched(cand),
-                Some(_) => ok(),
+    fn a_crashed_primary_is_not_paused_by_a_limited_fallback() {
+        for cooling_before in [true, false] {
+            let (_tmp, repo) = init_repo();
+            let req = request(&repo, &["codex:gpt-5"], true);
+            if cooling_before {
+                let until = crate::worker::now() + SignedDuration::from_hours(96);
+                update(&repo.hall, |s| {
+                    s.limits.insert("codex".into(), until);
+                });
+            }
+            let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+                Ok(match cand.engine {
+                    None => not_launched(cand),
+                    Some(_) => failed(Failure::RateLimited { until: None }),
+                })
             })
-        })
-        .unwrap();
-        let state = reviewer(&repo);
-        assert_eq!((state.status, state.engine.as_str()), ("fallback", "codex"));
-        assert!(state.primary.is_some());
-        run(&repo, Some(ItemId(1)), &req, |_| Ok(ok())).unwrap();
-        assert_eq!(reviewer(&repo).status, "primary");
+            .unwrap();
+            assert!(
+                matches!(&out.failure, Some(Failure::Error { message })
+                    if message.starts_with("could not run ")),
+                "cooling before: {cooling_before}: {:?}",
+                out.failure
+            );
+        }
+    }
+
+    #[test]
+    fn a_stand_in_already_in_use_is_not_announced_again() {
+        let (_tmp, repo) = init_repo();
+        let req = request(&repo, &["codex:gpt-5"], true);
+        for _ in 0..2 {
+            run(&repo, Some(ItemId(1)), &req, |cand| {
+                Ok(match cand.engine {
+                    None => not_launched(cand),
+                    Some(_) => ok(),
+                })
+            })
+            .unwrap();
+        }
+        let log = std::fs::read_to_string(repo.hall.live_log()).unwrap();
+        assert_eq!(log.matches("Engine changed").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn the_floor_names_the_fallback_that_stands_in_for_a_broken_primary() {
+        for unavailable in [false, true] {
+            let (_tmp, mut repo) = init_repo();
+            repo.config.engines.fallback = vec!["codex:gpt-5".into()];
+            let req = request(&repo, &["codex:gpt-5"], true);
+            let reviewer = |repo: &Repo| {
+                role_states(repo)
+                    .into_iter()
+                    .find(|s| s.role == crate::config::Role::Reviewer)
+                    .unwrap()
+            };
+            run(&repo, Some(ItemId(1)), &req, |cand| {
+                Ok(match cand.engine {
+                    None if unavailable => failed(Failure::ModelUnavailable {
+                        model: String::new(),
+                    }),
+                    None => not_launched(cand),
+                    Some(_) => ok(),
+                })
+            })
+            .unwrap();
+            let state = reviewer(&repo);
+            assert_eq!((state.status, state.engine.as_str()), ("fallback", "codex"));
+            assert!(state.primary.is_some());
+            run(&repo, Some(ItemId(1)), &req, |_| Ok(ok())).unwrap();
+            assert_eq!(reviewer(&repo).status, "primary");
+        }
     }
 
     #[test]
     fn a_writer_that_changed_a_changed_file_stays_on_its_engine() {
-        let (_tmp, repo) = init_repo();
-        let file = repo.main_root.join("earlier");
-        std::fs::write(&file, "partial work").unwrap();
-        let req = request(&repo, &["codex:gpt-5"], false);
-        let mut calls = 0;
-        let out = run(&repo, Some(ItemId(1)), &req, |cand| {
-            calls += 1;
-            std::fs::write(&file, "half-made edit").unwrap();
-            Ok(not_launched(cand))
-        })
-        .unwrap();
-        assert_eq!(calls, 1);
-        assert!(matches!(out.failure, Some(Failure::Error { .. })));
+        // Untracked, then tracked and already modified before the run.
+        for committed in [false, true] {
+            let (_tmp, repo) = init_repo();
+            let file = repo.main_root.join("earlier");
+            if committed {
+                std::fs::write(&file, "base").unwrap();
+                crate::git::run(&repo.main_root, &["add", "earlier"]).unwrap();
+                crate::git::run(&repo.main_root, &["commit", "-q", "-m", "base"]).unwrap();
+            }
+            std::fs::write(&file, "partial work").unwrap();
+            let req = request(&repo, &["codex:gpt-5"], false);
+            let mut calls = 0;
+            let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+                calls += 1;
+                std::fs::write(&file, "half-made edit").unwrap();
+                Ok(not_launched(cand))
+            })
+            .unwrap();
+            assert_eq!(calls, 1, "committed: {committed}");
+            assert!(matches!(out.failure, Some(Failure::Error { .. })));
+        }
     }
 
     #[test]
