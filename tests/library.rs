@@ -799,6 +799,43 @@ fn a_worktrees_own_config_cant_loosen_an_agent_run() {
 }
 
 #[test]
+fn librarian_distill_grants_read_only_access_to_learnings_dir() {
+    let env = Env::initialized();
+    let id = closed_item(&env, "Distill with learnings dir");
+    let learnings = env.repo.join(".git/hallmark/library/learnings");
+    std::fs::create_dir_all(&learnings).unwrap();
+    let script = env.script(json!([librarian_step(json!([]), json!([]))]));
+    let r = env.hall_fake(&env.repo, &script, &["library", "distill", &id]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 1);
+    let expected = hallmark::paths::display(&hallmark::paths::normalize(&learnings));
+    let argv: Vec<&str> = calls[0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        argv.windows(2)
+            .any(|w| w == ["--add-dir", expected.as_str()]),
+        "{argv:?}"
+    );
+    let s = crate::common::run_settings(&calls[0]);
+    let deny: Vec<&str> = s["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        deny.iter()
+            .any(|r| r.starts_with("Write(") && r.contains(&expected)),
+        "{deny:?}"
+    );
+}
+
+#[test]
 fn a_failed_librarian_run_is_recorded_and_not_distilled() {
     let env = Env::initialized();
     let id = closed_item(&env, "Flaky");

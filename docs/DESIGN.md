@@ -629,9 +629,12 @@ directories. Hall checks the lease, worktree, Git directory, branch, HEAD
 and reported paths before it commits the worktree changes and records a
 proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 
-The widenings: `allow_read` above, and (ADR 0071) a fixer run after failed checks also reads the
-item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`). `Edit` and
-`Write` deny rules keep it read-only, and without a deny list to extend it
+The widenings: `allow_read` above, (ADR 0071) a fixer run after failed checks
+reading the item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`),
+and a librarian run reading `.git/hallmark/library/learnings` (`--add-dir`,
+when present). `Edit` and `Write` deny rules (for Antigravity, `read_file`
+allow rules paired with `write_file`/`edit_file` deny rules in `--settings`)
+keep both directories read-only, and without a deny list to extend a grant
 isn't added.
 
 Every run also drops WebFetch, WebSearch and the credentials in `remove_env`.

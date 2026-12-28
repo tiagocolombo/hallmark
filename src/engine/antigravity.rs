@@ -142,6 +142,31 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     if !req.sandbox_off {
         a.push("--sandbox".into());
     }
+    if !req.add_dirs.is_empty() {
+        let mut allow = Vec::new();
+        let mut deny = Vec::new();
+        for dir in &req.add_dirs {
+            let d = crate::paths::display(dir);
+            a.extend(["--add-dir".into(), d.clone()]);
+            let base = d.trim_end_matches('/');
+            allow.push(format!("read_file({base}/)"));
+            allow.push(format!("read_file({base}/*)"));
+            for tool in ["write_file", "edit_file"] {
+                deny.push(format!("{tool}({base}/)"));
+                deny.push(format!("{tool}({base}/*)"));
+            }
+        }
+        a.extend([
+            "--settings".into(),
+            json!({
+                "permissions": {
+                    "allow": allow,
+                    "deny": deny,
+                }
+            })
+            .to_string(),
+        ]);
+    }
     if prompt.len() <= ARG_PROMPT_MAX {
         a.push(format!("-p={prompt}"));
     }
@@ -264,6 +289,7 @@ pub fn parse_stream(
     let mut num_turns: Option<u32> = None;
     let mut status_ok = exit_code == Some(0);
     let mut error_msg: Option<String> = None;
+    let mut denied_actions: Vec<String> = Vec::new();
     let mut trace_lines = Vec::new();
     let mut saw_init = false;
     let mut saw_json = false;
@@ -385,6 +411,14 @@ pub fn parse_stream(
                 if let Some(n) = payload.get("num_turns").and_then(Value::as_u64) {
                     num_turns = Some(n as u32);
                 }
+                if let Some(denied) = payload.get("denied_actions").and_then(Value::as_array) {
+                    denied_actions.extend(
+                        denied
+                            .iter()
+                            .filter_map(|d| d.get("action").and_then(Value::as_str))
+                            .map(String::from),
+                    );
+                }
                 if let Some(u) = payload.get("usage") {
                     input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
                     let out_t = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -483,6 +517,13 @@ pub fn parse_stream(
                     failure = Some(Failure::NoStructuredOutput);
                 }
             }
+        } else if !denied_actions.is_empty() {
+            failure = Some(Failure::Error {
+                message: format!(
+                    "agy permission denied in headless mode: {}",
+                    denied_actions.join(", ")
+                ),
+            });
         } else {
             failure = Some(Failure::NoStructuredOutput);
         }
@@ -911,6 +952,43 @@ mod tests {
                 .any(|w| w == ["--mode", "accept-edits"]),
             "{write_args:?}"
         );
+        let no_mode_req = RunRequest {
+            read_only: false,
+            permission_mode: None,
+            ..req.clone()
+        };
+        assert!(!args(&no_mode_req, "edit this", None).contains(&"--mode".to_string()));
+        assert!(!short.contains(&"--settings".to_string()));
+
+        let read_dir_req = RunRequest {
+            add_dirs: vec![PathBuf::from("/repo/.git/hallmark/library/learnings")],
+            ..req.clone()
+        };
+        let rd_args = args(&read_dir_req, "distill", None);
+        assert!(
+            rd_args
+                .windows(2)
+                .any(|w| w == ["--add-dir", "/repo/.git/hallmark/library/learnings"]),
+            "{rd_args:?}"
+        );
+        let settings_idx = rd_args.iter().position(|x| x == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&rd_args[settings_idx + 1]).unwrap();
+        let allow: Vec<&str> = settings["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let deny: Vec<&str> = settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(allow.contains(&"read_file(/repo/.git/hallmark/library/learnings/)"));
+        assert!(allow.contains(&"read_file(/repo/.git/hallmark/library/learnings/*)"));
+        assert!(deny.contains(&"write_file(/repo/.git/hallmark/library/learnings/*)"));
+        assert!(deny.contains(&"edit_file(/repo/.git/hallmark/library/learnings/*)"));
 
         let long_prompt = "x".repeat(ARG_PROMPT_MAX + 1);
         let long = args(&req, &long_prompt, Some(Path::new("/tmp/schema.json")));
@@ -1009,5 +1087,18 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUC
             100,
         );
         assert_eq!(bad.failure, Some(Failure::NoStructuredOutput));
+
+        let denied = parse_stream(
+            &req,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"read_file"}]}}"#,
+            "",
+            Some(0),
+            100,
+        );
+        assert!(
+            matches!(denied.failure, Some(Failure::Error { ref message }) if message.contains("read_file")),
+            "{:?}",
+            denied.failure
+        );
     }
 }

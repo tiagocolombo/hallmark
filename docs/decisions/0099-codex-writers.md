@@ -19,3 +19,8 @@ inspection or retry.
 Mediated Git operations use an empty hooks directory. Hall runs its own
 capture gate and commit recorder directly. A failed commit restores the
 previously clean index and preserves edits for another attempt.
+
+For read-only directory grants (`allow_read_dir`, such as the fixer's
+`checks/` log directory and the librarian's `library/learnings/` directory),
+Antigravity receives `--add-dir` paired with `--settings` `read_file` allow
+rules and `write_file`/`edit_file` deny rules so those paths remain read-only.
