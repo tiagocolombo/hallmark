@@ -351,6 +351,26 @@ const REPO_SECTIONS_AFTER: &[(&str, &[(&str, &str)])] = &[
             ("sandbox.remove_env", ""),
         ],
     ),
+    (
+        "Formal specs and locked contracts (TLA+, zero JVM)",
+        &[
+            ("specs.mode", "Formal TLA+ specs (auto · on · off)"),
+            ("specs.dir", ""),
+            (
+                "specs.runner",
+                "TLA+ model checker: builtin (embedded everystate, no JVM), tlx, or tlc",
+            ),
+            ("specs.paths", ""),
+            ("specs.max_memory", ""),
+            ("specs.traces", ""),
+            ("specs.check_coverage", ""),
+            ("contracts.locked", ""),
+            (
+                "contracts.require_approval",
+                "Approval needed when a PR edits a locked contract path",
+            ),
+        ],
+    ),
 ];
 
 /// The inbox kinds routed by `notify.route`.
@@ -1383,6 +1403,7 @@ mod tests {
         answers.push("y"); // Matt Pocock's skills
         answers.extend([""; 8]); // the Library
         answers.extend([""; 8]); // the sandbox
+        answers.extend([""; 9]); // formal specs and locked contracts
         answers.extend([""; 4]); // claude, gh, qmd, cargo
         answers.push(""); // projects.root
         answers.extend([

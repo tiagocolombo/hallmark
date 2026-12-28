@@ -214,6 +214,25 @@ Images become plates on the page; other files and links are listed. Keep
 screenshots out of the commit unless the repo wants them: `hall attach`
 copies the file into the journal.
 
+**Formal specs (`hall spec`, zero JVM).** For concurrent, stateful, queueing,
+locking, billing, permission, or sync features (not ordinary UI or CRUD), model
+the protocol in TLA+ before writing code:
+
+```
+specs/<Name>.tla       # state machine, invariants, fairness/liveness
+specs/<Name>.cfg       # bounded model constants + INVARIANTS / PROPERTIES
+specs/<Name>.neg.cfg   # broken mutation proving the invariants catch the bug
+```
+
+Run `hall spec check` (built-in Rust `everystate` engine—no Java needed) to
+verify safety, liveness, action coverage (`generated > 0`), and anti-vacuity
+mutations. Close the spec-to-code gap by mapping each named `INVARIANT` to a
+property-based test or runtime assertion, and optionally validating real JSONL
+execution traces with `hall spec conform specs/<Name>.tla --trace run.jsonl`.
+Never weaken files under `[contracts] locked` (`specs/**`, `tests/e2e/**`) to
+make a check pass; legitimate contract changes require explicit scope and human
+approval.
+
 **Looks done.** Commit everything, run the gates, then send it with a
 summary that names the tests, and why and how, for the PR:
 

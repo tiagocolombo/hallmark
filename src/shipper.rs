@@ -183,8 +183,8 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
     }
     let item = &repo.hall.load_item(id)?;
     let events = repo.hall.read_item(id)?;
-    let risk = risk_line(
-        &repo.config.merge,
+    let risk = risk_line_for(
+        &repo.config,
         &changed_files(&wt, &base, &head),
         item.needs_person.as_deref(),
     );
@@ -856,6 +856,90 @@ fn changed_files(wt: &Path, base: &str, head: &str) -> Vec<String> {
     .filter(|l| !l.is_empty())
     .map(String::from)
     .collect()
+}
+
+/// The PR description's Risk (ADR 0063, ADR 0097): includes `[merge]` tiers
+/// and `[contracts] locked` paths.
+pub fn risk_line_for(
+    config: &crate::config::Config,
+    files: &[String],
+    needs_person: Option<&str>,
+) -> String {
+    let locked = config.contracts.locked_in(files);
+    if locked.is_empty()
+        || config.contracts.require_approval == crate::config::ContractApproval::Off
+    {
+        return risk_line(&config.merge, files, needs_person);
+    }
+    let locked_list = locked
+        .iter()
+        .map(|p| format!("`{p}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if config.merge.mode == crate::config::MergeMode::Off {
+        let mut s = risk_line(&config.merge, files, needs_person);
+        s.push_str(&format!(
+            " Touches locked contract{} {locked_list} (`[contracts] locked`).",
+            if locked.len() == 1 { "" } else { "s" }
+        ));
+        return s;
+    }
+    let mut parts = Vec::new();
+    let lit_paths = config.merge_lit_paths(files);
+    if !lit_paths.is_empty() {
+        parts.push(format!(
+            "A person merges it: touches {}.",
+            lit_paths
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let (from_merge, _) = config.merge.approvals_needed(files);
+    let (needed, tiered, _) = config.effective_approvals_needed(files);
+    if needed > 0 {
+        let mut why = Vec::new();
+        if !tiered.is_empty() {
+            why.push(format!(
+                "{} (`[merge] {}`)",
+                tiered
+                    .iter()
+                    .map(|p| format!("`{p}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if from_merge == 1 {
+                    "one_approval"
+                } else {
+                    "two_approvals"
+                }
+            ));
+        }
+        if config.contracts.require_approval.min_approvals() > 0 {
+            why.push(format!("{locked_list} (`[contracts] locked`)"));
+        }
+        parts.push(format!(
+            "Needs {} approval{} from people before it merges: touches {}.",
+            needed,
+            if needed == 1 { "" } else { "s" },
+            why.join(" and ")
+        ));
+    }
+    if let Some(r) = needs_person.map(str::trim).filter(|r| !r.is_empty()) {
+        if config.merge.reviewer_holds() {
+            parts.push(format!("The reviewer asked for a person's approval: {r}"));
+        } else {
+            parts.push(format!(
+                "Noted, not held (`[merge] needs_person = \"note\"`); the reviewer asked for a \
+                 person: {r}"
+            ));
+        }
+    }
+    if parts.is_empty() {
+        risk_line(&config.merge, files, needs_person)
+    } else {
+        parts.join(" ")
+    }
 }
 
 /// The PR description's Risk (ADR 0063): who has to approve the merge and

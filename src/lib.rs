@@ -55,6 +55,7 @@ pub mod settings;
 pub mod shipper;
 pub mod skills;
 pub mod slices;
+pub mod spec;
 pub mod stamp;
 pub mod state;
 pub mod sweeper;

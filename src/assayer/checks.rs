@@ -28,7 +28,7 @@ pub fn run(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         return Ok(Progress::Idle);
     };
     let round = item.round;
-    let gates = repo.config.gates.clone();
+    let gates = effective_gates(repo, &sha);
     let mut runs = Vec::new();
     if !gates.is_empty() {
         let mut bench = Bench::open(
@@ -141,7 +141,7 @@ pub fn gates_at(
     name: &str,
     renew: &dyn Fn(),
 ) -> Result<Vec<CheckRun>> {
-    let gates = repo.config.gates.clone();
+    let gates = effective_gates(repo, sha);
     if gates.is_empty() {
         return Ok(vec![]);
     }
@@ -307,6 +307,26 @@ impl<'a> Bench<'a> {
     }
 }
 
+/// The configured gates for `sha`, plus an automatic `hall spec check` gate
+/// whenever `[specs] mode != "off"`, the commit has runnable `.tla` + `.cfg`
+/// specs under `[specs] dir`, and no configured gate already invokes `hall spec`
+/// (ADR 0097).
+pub fn effective_gates(repo: &crate::repo::Repo, sha: &str) -> Vec<Gate> {
+    let mut gates = repo.config.gates.clone();
+    if repo.config.specs.mode == crate::config::SpecMode::Off {
+        return gates;
+    }
+    let already = gates
+        .iter()
+        .any(|g| g.cmd().contains("hall spec") || g.cmd().contains("spec check"));
+    if !already
+        && crate::spec::has_runnable_spec_at_rev(&repo.main_root, sha, &repo.config.specs.dir)
+    {
+        gates.push(Gate::Cmd("hall spec check".into()));
+    }
+    gates
+}
+
 /// Runs one gate through the platform shell with stdout and stderr both
 /// appended to `log`. Returns (exit code, milliseconds).
 pub fn run_gate(cmd: &str, dir: &Path, log: &File, timeout_secs: u64) -> Result<(i32, u64)> {
@@ -317,6 +337,19 @@ pub fn run_gate(cmd: &str, dir: &Path, log: &File, timeout_secs: u64) -> Result<
         .stderr(log.try_clone()?)
         .env("HALL_ACTOR", super::ROLE)
         .env("HALL_NO_HOOKS", "1");
+    // Ensure the running `hall` binary is on PATH so `hall spec check` works
+    // in every environment (CI, cargo test, fresh installs).
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent()
+    {
+        let mut paths = vec![bin_dir.to_path_buf()];
+        if let Some(cur) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&cur));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            c.env("PATH", joined);
+        }
+    }
     for v in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDECODE"] {
         c.env_remove(v);
     }

@@ -36,6 +36,7 @@ pub mod generic;
 pub mod go;
 pub mod jest;
 pub mod pytest;
+pub mod spec;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -179,6 +180,7 @@ static FILTERS: &[&dyn Filter] = &[
     &pytest::Pytest,
     &jest::Jest,
     &go::GoTest,
+    &spec::Spec,
 ];
 
 /// The filter for `cmd`, or the generic one.

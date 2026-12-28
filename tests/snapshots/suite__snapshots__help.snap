@@ -2136,6 +2136,170 @@ expression: v
       "name": "attach",
       "schema": "hall schema attach",
       "usage": "hall attach [OPTIONS] <SOURCE>"
+    },
+    {
+      "about": "Built-in TLA+ model checking and JSONL trace conformance (no JVM)",
+      "args": [],
+      "name": "spec",
+      "schema": "hall schema spec",
+      "usage": "hall spec [OPTIONS] <COMMAND>"
+    },
+    {
+      "about": "List TLA+ specs, configs, negative mutation configs, and trace files",
+      "args": [
+        {
+          "help": "Spec directory (default: `[specs] dir`)",
+          "name": "path",
+          "required": false,
+          "syntax": "<path>",
+          "takes_value": true
+        }
+      ],
+      "name": "spec list",
+      "schema": "hall schema spec",
+      "usage": "hall spec list [OPTIONS] [PATH]"
+    },
+    {
+      "about": "Model-check one `.tla` file or every spec under `[specs] dir`",
+      "args": [
+        {
+          "help": "A `.tla` file or spec directory (default: `[specs] dir`)",
+          "name": "path",
+          "required": false,
+          "syntax": "<path>",
+          "takes_value": true
+        },
+        {
+          "help": "Explicit `.cfg` file (when checking one `.tla` file)",
+          "name": "config",
+          "required": false,
+          "syntax": "--config <config>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Do not fail on unreachable actions (`generated == 0`)",
+          "name": "no_coverage",
+          "required": false,
+          "syntax": "--no-coverage",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "Skip companion `*.neg.cfg` anti-vacuity mutation checks",
+          "name": "no_mutations",
+          "required": false,
+          "syntax": "--no-mutations",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "Skip companion `*.jsonl` trace conformance checks",
+          "name": "no_traces",
+          "required": false,
+          "syntax": "--no-traces",
+          "takes_value": false
+        },
+        {
+          "help": "Memory cap passed as `-Xmx` (default: `[specs] max_memory`)",
+          "name": "max_memory",
+          "required": false,
+          "syntax": "--max-memory <max_memory>",
+          "takes_value": true
+        },
+        {
+          "help": "Worker threads (default: `auto`)",
+          "name": "workers",
+          "required": false,
+          "syntax": "--workers <workers>",
+          "takes_value": true
+        },
+        {
+          "default": "0",
+          "help": "Allowed unlogged intermediate steps for trace conformance (default 0)",
+          "name": "hidden",
+          "required": false,
+          "syntax": "--hidden <hidden>",
+          "takes_value": true
+        }
+      ],
+      "name": "spec check",
+      "schema": "hall schema spec",
+      "usage": "hall spec check [OPTIONS] [PATH]"
+    },
+    {
+      "about": "Validate a JSONL execution trace against a TLA+ specification",
+      "args": [
+        {
+          "help": "Path to the `.tla` specification",
+          "name": "spec_file",
+          "required": true,
+          "syntax": "<spec_file>",
+          "takes_value": true
+        },
+        {
+          "help": "Path to the JSONL execution trace",
+          "name": "trace",
+          "required": true,
+          "syntax": "--trace <trace>",
+          "takes_value": true
+        },
+        {
+          "help": "Explicit `.cfg` file (default: `<spec>.cfg`)",
+          "name": "config",
+          "required": false,
+          "syntax": "--config <config>",
+          "takes_value": true
+        },
+        {
+          "default": "0",
+          "help": "Up to N unlogged spec steps allowed before each observation",
+          "name": "hidden",
+          "required": false,
+          "syntax": "--hidden <hidden>",
+          "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Allow observations without an action to match an unchanged state",
+          "name": "stutter",
+          "required": false,
+          "syntax": "--stutter",
+          "takes_value": false
+        }
+      ],
+      "name": "spec conform",
+      "schema": "hall schema spec",
+      "usage": "hall spec conform [OPTIONS] --trace <TRACE> <SPEC_FILE>"
+    },
+    {
+      "about": "Anti-vacuity proof: passes only when a broken mutation config triggers a safety, liveness, or deadlock violation",
+      "args": [
+        {
+          "help": "Path to the `.tla` specification",
+          "name": "spec_file",
+          "required": true,
+          "syntax": "<spec_file>",
+          "takes_value": true
+        },
+        {
+          "help": "Path to the mutated `.neg.cfg` file",
+          "name": "config",
+          "required": true,
+          "syntax": "--config <config>",
+          "takes_value": true
+        },
+        {
+          "help": "Memory cap passed as `-Xmx` (default: `[specs] max_memory`)",
+          "name": "max_memory",
+          "required": false,
+          "syntax": "--max-memory <max_memory>",
+          "takes_value": true
+        }
+      ],
+      "name": "spec verify-neg",
+      "schema": "hall schema spec",
+      "usage": "hall spec verify-neg [OPTIONS] --config <CONFIG> <SPEC_FILE>"
     }
   ],
   "contract": [

@@ -27,6 +27,7 @@ pub mod queue;
 pub mod record;
 pub mod review;
 pub mod setup;
+pub mod spec;
 pub mod start;
 pub mod stats;
 pub mod status;

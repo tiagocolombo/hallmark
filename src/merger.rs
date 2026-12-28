@@ -787,8 +787,7 @@ impl<'a> Look<'a> {
             Fresh::Yes => None,
         };
         // A person is asked only about a head that can merge.
-        let lit = crate::assayer::base::globset(&self.repo.config.merge.lit);
-        let touched: Vec<String> = files.iter().filter(|f| lit.is_match(f)).cloned().collect();
+        let touched = self.repo.config.merge_lit_paths(&files);
         if !touched.is_empty() && item.merge_approved.as_deref() != Some(head.as_str()) {
             let why = format!(
                 "ready to merge, waiting for you: touches {}",
@@ -796,12 +795,12 @@ impl<'a> Look<'a> {
             );
             return judged(Status::Lit, why.clone(), Verdict::Lit(why));
         }
-        // Risk tiers (ADR 0063): the paths it touches, or the reviewer, can
-        // ask for people's approvals. Your `hall retry` on the hold counts
-        // as one; approving reviews on GitHub by people count too. With
-        // `needs_person = "note"` the reviewer's request is noted, not held
-        // (ADR 0072).
-        let (from_paths, tiered) = self.repo.config.merge.approvals_needed(&files);
+        // Risk tiers (ADR 0063) + locked contracts (ADR 0097): the paths it
+        // touches, or the reviewer, can ask for people's approvals. Your
+        // `hall retry` on the hold counts as one; approving reviews on GitHub
+        // by people count too. With `needs_person = "note"` the reviewer's
+        // request is noted, not held (ADR 0072).
+        let (from_paths, tiered, locked) = self.repo.config.effective_approvals_needed(&files);
         let asked = item
             .needs_person
             .as_deref()
@@ -827,6 +826,11 @@ impl<'a> Look<'a> {
                 );
                 if !tiered.is_empty() {
                     why.push_str(&format!(": touches {}", tiered.join(", ")));
+                }
+                if !locked.is_empty()
+                    && self.repo.config.contracts.require_approval.min_approvals() > 0
+                {
+                    why.push_str(&format!("; locked contract: {}", locked.join(", ")));
                 }
                 if let Some(r) = asked.filter(|_| holds) {
                     why.push_str(&format!("; the reviewer asked for a person: {r}"));

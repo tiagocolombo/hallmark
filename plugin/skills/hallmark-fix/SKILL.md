@@ -93,5 +93,8 @@ still blocks until the reviewer withdraws it.
   (`hall` refuses all but `hall pull-back` in your run);
 - edit `.hallmark.toml`, `.hallmark/`, CLAUDE.md or AGENTS.md to make a
   finding go away;
-- weaken, skip or delete tests, loosen assertions, or accept snapshots you
-  haven't read, to make a gate pass.
+- weaken, skip or delete tests, TLA+ invariants (`specs/**`), locked E2E
+  contracts (`[contracts] locked`), loosen assertions, or accept snapshots you
+  haven't read, to make a gate pass. When `hall spec check` or `hall spec
+  conform` returns a counterexample trace, turn that exact sequence into a
+  deterministic regression test before fixing the bug.

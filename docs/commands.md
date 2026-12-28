@@ -152,3 +152,15 @@ A reason or note you give (`hall retry --reason`, `hall continue --reason` when 
 | `hall help --json` | Lists the commands. |
 | `hall schema <name>` | Prints a JSON Schema: any command's output, `error`, `event`, `config` or `verdict-input`. |
 | `hall hook <event>` | The entry point for Claude Code hooks. |
+
+## Formal specs (TLA+, zero JVM)
+
+Built-in TLA+ model checking and JSONL trace conformance powered by embedded
+`everystate` ([ADR 0097](decisions/0097-built-in-tla-specs-and-locked-contracts.md)).
+
+| Command | Does |
+| --- | --- |
+| `hall spec list [<path>]` | Lists `.tla` specs, `.cfg` files, invariants, properties, `.neg.cfg` mutation proofs and matching `.jsonl` trace files under `[specs] dir`. |
+| `hall spec check [<path>]` | Model-checks one `.tla` file or every spec under `[specs] dir`, each in an isolated subprocess with `-Xmx` (`[specs] max_memory`), plus companion `*.neg.cfg` anti-vacuity checks and `*.jsonl` traces. Fails (exit 6) on invariant, liveness or deadlock violations, or dead actions (`generated == 0`, unless `--no-coverage`). |
+| `hall spec conform <spec> --trace <jsonl>` | Validates a real JSONL execution trace against `<spec>`. `--config`, `--hidden <n>` (allow up to N unlogged intermediate steps), `--stutter`. |
+| `hall spec verify-neg <spec> --config <neg.cfg>` | Anti-vacuity proof: succeeds (exit 0) only when the broken mutation triggers a safety, liveness or deadlock violation. |

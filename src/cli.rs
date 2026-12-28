@@ -160,6 +160,8 @@ pub enum Cmd {
     /// Attach a file or link to an item for its Gazette: a mockup, a
     /// screenshot, a diagram.
     Attach(AttachArgs),
+    /// Built-in TLA+ model checking and JSONL trace conformance (no JVM).
+    Spec(SpecArgs),
 }
 
 #[derive(Debug, Args)]
@@ -949,6 +951,82 @@ pub struct AttachArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct SpecArgs {
+    #[command(subcommand)]
+    pub action: SpecAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SpecAction {
+    /// List TLA+ specs, configs, negative mutation configs, and trace files.
+    List {
+        /// Spec directory (default: `[specs] dir`).
+        path: Option<PathBuf>,
+    },
+    /// Model-check one `.tla` file or every spec under `[specs] dir`.
+    Check {
+        /// A `.tla` file or spec directory (default: `[specs] dir`).
+        path: Option<PathBuf>,
+        /// Explicit `.cfg` file (when checking one `.tla` file).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Do not fail on unreachable actions (`generated == 0`).
+        #[arg(long)]
+        no_coverage: bool,
+        /// Skip companion `*.neg.cfg` anti-vacuity mutation checks.
+        #[arg(long)]
+        no_mutations: bool,
+        /// Skip companion `*.jsonl` trace conformance checks.
+        #[arg(long)]
+        no_traces: bool,
+        /// Memory cap passed as `-Xmx` (default: `[specs] max_memory`).
+        #[arg(long)]
+        max_memory: Option<String>,
+        /// Worker threads (default: `auto`).
+        #[arg(long)]
+        workers: Option<String>,
+        /// Allowed unlogged intermediate steps for trace conformance (default 0).
+        #[arg(long, default_value_t = 0)]
+        hidden: u32,
+    },
+    /// Validate a JSONL execution trace against a TLA+ specification.
+    Conform {
+        /// Path to the `.tla` specification.
+        spec_file: PathBuf,
+        /// Path to the JSONL execution trace.
+        #[arg(long)]
+        trace: PathBuf,
+        /// Explicit `.cfg` file (default: `<spec>.cfg`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Up to N unlogged spec steps allowed before each observation.
+        #[arg(long, default_value_t = 0)]
+        hidden: u32,
+        /// Allow observations without an action to match an unchanged state.
+        #[arg(long)]
+        stutter: bool,
+    },
+    /// Anti-vacuity proof: passes only when a broken mutation config triggers
+    /// a safety, liveness, or deadlock violation.
+    VerifyNeg {
+        /// Path to the `.tla` specification.
+        spec_file: PathBuf,
+        /// Path to the mutated `.neg.cfg` file.
+        #[arg(long)]
+        config: PathBuf,
+        /// Memory cap passed as `-Xmx` (default: `[specs] max_memory`).
+        #[arg(long)]
+        max_memory: Option<String>,
+    },
+    /// Internal isolated runner for the embedded `everystate` engine.
+    #[command(name = "_exec", hide = true)]
+    Exec {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Args)]
 pub struct NotifyArgs {
     #[command(subcommand)]
     pub action: NotifyAction,
@@ -1346,6 +1424,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Threads(a)) => threads::threads(cwd, a),
         Some(Cmd::Gazette(a)) => gazette::gazette(cwd, a),
         Some(Cmd::Attach(a)) => gazette::attach(cwd, a),
+        Some(Cmd::Spec(a)) => spec::run(cwd, a),
     }
 }
 

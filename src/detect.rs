@@ -20,7 +20,24 @@ pub fn gates(root: &Path) -> Vec<String> {
     if g.is_empty() {
         make_like(root, &mut g);
     }
+    if has_tla_specs(root) {
+        g.push("hall spec check".into());
+    }
     g
+}
+
+/// Whether the repository has any `.tla` formal specification under `specs/`.
+pub fn has_tla_specs(root: &Path) -> bool {
+    let dir = root.join("specs");
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|e| {
+        e.path()
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("tla"))
+    })
 }
 
 fn node(root: &Path, g: &mut Vec<String>) {
