@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="generator" content="hall 0.3.68 (d83d69e)">
+<meta name="hall-events" content="75">
+<meta name="hall-item" content="hm/H-0131-let-the-pm-ask-the-person-before-it">
+<title>Hallmark Gazette H-0131</title>
+<style>
+/* The Gazette: a broadsheet front page. Masthead with ears, the lead story
+   and its plates, a sidebar of verdicts, checks and the day in brief, then
+   the inside: what the reviewer caught, corrections, the Library, the
+   ledger. System fonts only: the page is printed offline. */
+:root {
+  --paper: #eeefe9; --paper-2: #e4e5de; --ink: #17181a; --ink-2: #3b3d3c;
+  --muted: #62645f; --rule: #17181a; --hair: #b9bbb3;
+  --brass: #94650f; --major: #a8261d; --minor: #8a6a12; --nit: #6e7270; --fixed: #1d6b3d;
+  --display: "Didot", "Bodoni 72", "Bodoni MT", "Bodoni Moda", Georgia, serif;
+  --body: "Iowan Old Style", "Charter", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #121311; --paper-2: #1b1c19; --ink: #e8e6de; --ink-2: #c9c7bf;
+  --muted: #94958d; --rule: #e8e6de; --hair: #3d3e39;
+  --brass: #d6a443; --major: #f0776c; --minor: #d9b44a; --nit: #a3a6a2; --fixed: #5cc489;
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --paper: #121311; --paper-2: #1b1c19; --ink: #e8e6de; --ink-2: #c9c7bf;
+  --muted: #94958d; --rule: #e8e6de; --hair: #3d3e39;
+  --brass: #d6a443; --major: #f0776c; --minor: #d9b44a; --nit: #a3a6a2; --fixed: #5cc489;
+  color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.5; }
+.sheet { max-width: 1120px; margin: 0 auto; padding: 28px max(16px, env(safe-area-inset-right, 0px)) 56px max(16px, env(safe-area-inset-left, 0px)); }
+a { color: inherit; text-decoration-color: var(--hair); text-underline-offset: 3px; overflow-wrap: anywhere; }
+a:hover { text-decoration-color: var(--ink); }
+a:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.mono { font-family: var(--mono); font-size: 0.82em; }
+.label { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+h1, h2, h3, h4 { text-wrap: balance; margin: 0; font-weight: 400; }
+
+.mast { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+.ear { font-size: 12px; line-height: 1.35; color: var(--ink-2); max-width: 220px; }
+.ear b { display: block; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink); font-weight: 400; }
+.ear.r { justify-self: end; text-align: right; }
+.ear .big { font-family: var(--display); font-size: 22px; color: var(--ink); }
+.title { font-family: var(--display); font-size: clamp(38px, 7vw, 84px); line-height: 0.95; letter-spacing: -0.01em; text-align: center; white-space: nowrap; }
+.title span { font-style: italic; }
+.dateline { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 20px; padding: 6px 0; border-bottom: 3px double var(--rule); font-size: 12.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+
+.front { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 32px; padding-top: 22px; }
+.lead { min-width: 0; }
+.kicker { color: var(--brass); font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; }
+.lead h1 { font-family: var(--display); font-size: clamp(32px, 4.6vw, 54px); line-height: 1.02; margin: 6px 0 12px; }
+.deck { font-size: 20px; line-height: 1.35; font-style: italic; color: var(--ink-2); margin: 0 0 16px; max-width: 60ch; }
+.byline { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-block: 1px solid var(--hair); font-size: 13px; color: var(--muted); }
+.stamp { flex: none; }
+.stamp text { font-family: var(--mono); }
+.cols2 { columns: 2 260px; column-gap: 28px; column-rule: 1px solid var(--hair); margin-top: 16px; }
+.cols2 p { margin: 0 0 0.8em; hyphens: auto; text-align: justify; overflow-wrap: break-word; }
+.cols2 p.drop::first-letter { font-family: var(--display); float: left; font-size: 4.1em; line-height: 0.8; padding: 6px 8px 0 0; }
+.links { margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; display: grid; gap: 4px; }
+.links span { color: var(--muted); }
+
+.plate { margin: 22px 0 0; break-inside: avoid; }
+.plate.wide { margin-top: 30px; }
+.plate .frame { border: 1px solid var(--rule); padding: 10px; background: var(--paper-2); }
+.plate img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.plate figcaption { font-size: 13.5px; line-height: 1.4; color: var(--ink-2); padding-top: 8px; }
+.plate figcaption b { font-variant: small-caps; letter-spacing: 0.04em; font-weight: 600; }
+.dia { overflow-x: auto; }
+.dia svg { display: block; width: 100%; height: auto; margin: 0 auto; font-family: var(--body); }
+.dia .node rect { fill: var(--paper); stroke: var(--ink); stroke-width: 1.2; }
+.dia .node text { font-size: 15px; text-anchor: middle; fill: var(--ink); }
+.dia .node text.s { font-size: 12px; font-style: italic; fill: var(--muted); }
+.dia .edge { fill: none; stroke: var(--ink); stroke-width: 1.2; }
+.dia .edge.back { stroke-dasharray: 4 3; }
+.dia text.e { font-size: 12px; text-anchor: middle; fill: var(--ink-2); }
+.dia .head { fill: var(--ink); }
+
+.side { min-width: 0; border-left: 1px solid var(--rule); padding-left: 24px; display: grid; gap: 22px; align-content: start; }
+.side h2 { font-family: var(--display); font-size: 24px; line-height: 1.1; border-bottom: 1px solid var(--rule); padding-bottom: 4px; margin-bottom: 8px; }
+.rounds { display: grid; gap: 10px; }
+.round { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 2px 10px; align-items: center; }
+.round .n { font-family: var(--display); font-size: 22px; grid-row: span 2; text-align: right; }
+.sq { display: flex; flex-wrap: wrap; gap: 3px; min-height: 12px; }
+.sq i { width: 12px; height: 12px; display: block; }
+.sq .M { background: var(--major); }
+.sq .m { background: var(--minor); }
+.sq .t { border: 1.5px solid var(--nit); }
+.sq .z { width: auto; height: auto; font-style: normal; font-size: 12px; color: var(--fixed); line-height: 12px; }
+.round small { font-size: 12.5px; color: var(--ink-2); line-height: 1.3; }
+.key { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.key span { display: inline-flex; align-items: center; gap: 5px; }
+.weather { border: 1px solid var(--rule); padding: 10px 12px; font-size: 14px; }
+.weather h3 { font-family: var(--display); font-size: 19px; margin-bottom: 4px; }
+.weather ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 13px; }
+.weather li { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dotted var(--hair); }
+.weather li span:first-child { font-family: var(--mono); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.weather li span:last-child { font-variant-numeric: tabular-nums; color: var(--fixed); white-space: nowrap; }
+.weather li span.bad { color: var(--major); }
+.brief { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; font-size: 14px; }
+.brief li { display: grid; grid-template-columns: var(--when, 46px) minmax(0, 1fr); gap: 8px; line-height: 1.35; }
+.brief time { font-family: var(--mono); font-size: 12px; color: var(--muted); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+.section { margin-top: 36px; border-top: 3px double var(--rule); padding-top: 10px; min-width: 0; }
+.section > header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 14px; }
+.section > header h2 { font-family: var(--display); font-size: clamp(26px, 3.4vw, 36px); }
+.caught { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 24px 28px; }
+.desk { min-width: 0; display: grid; gap: 16px; align-content: start; }
+.desk > h3 { font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+.story h4 { font-family: var(--display); font-size: 20px; line-height: 1.15; margin: 0 0 4px; }
+.story p { margin: 0; font-size: 15px; color: var(--ink-2); overflow-wrap: break-word; }
+.tag { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.sev { font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; padding: 1px 6px; border: 1px solid; }
+.sev.M { color: var(--major); } .sev.m { color: var(--minor); } .sev.t { color: var(--nit); }
+.ok { color: var(--fixed); font-weight: 600; }
+.lower { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 32px; }
+.corr { border: 1px solid var(--rule); padding: 14px 16px; margin-top: 4px; }
+.corr p { margin: 0 0 10px; font-size: 15px; }
+.corr ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 15px; }
+.library { display: grid; gap: 12px; }
+.lesson { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; }
+.lesson .id { font-family: var(--mono); font-size: 12px; color: var(--brass); padding-top: 4px; }
+.lesson p { margin: 0; font-size: 15px; overflow-wrap: break-word; }
+.lesson-more { margin: 0; font-size: 14px; color: var(--muted); }
+.lesson small { grid-column: 2; font-size: 12px; color: var(--muted); }
+.ledger-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 400; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--rule); padding: 4px 8px 4px 0; }
+td { padding: 6px 8px 6px 0; border-bottom: 1px dotted var(--hair); }
+td.num, th.num { text-align: right; }
+tfoot td { border-bottom: none; border-top: 1px solid var(--rule); font-weight: 600; }
+.bar { display: block; height: 6px; background: var(--brass); min-width: 2px; }
+.dispatch { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border-block: 1px solid var(--rule); margin-top: 36px; }
+.dispatch div { padding: 10px 14px; font-size: 14px; border-left: 1px solid var(--hair); margin-left: -1px; }
+.dispatch b { display: block; font-family: var(--display); font-weight: 400; font-size: 22px; }
+.colophon { margin-top: 18px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; font-size: 12.5px; color: var(--muted); }
+
+@media (max-width: 860px) {
+  .front { grid-template-columns: minmax(0, 1fr); }
+  .side { border-left: none; padding-left: 0; border-top: 1px solid var(--rule); padding-top: 18px; margin-top: 24px; }
+}
+@media (max-width: 560px) {
+  .mast { grid-template-columns: minmax(0, 1fr); text-align: center; }
+  .ear, .ear.r { justify-self: center; text-align: center; max-width: none; }
+  .title { white-space: normal; }
+  .cols2 p { text-align: left; }
+}
+</style>
+</head>
+<body>
+<div class="sheet">
+<header class="mast">
+<div class="ear"><b>Edition</b><span class="big">H-0131</span><br>hallmark · <span class="mono">main</span></div>
+<div class="title">The Hallmark <span>Gazette</span></div>
+<div class="ear r"><b>Price</b><span class="big">$13.00</span><br>in model time, all hands</div>
+</header>
+<div class="dateline"><span>Sunday, 27 December 2026</span><span>Merged</span><span>6 h 17 m from request to merge</span><span>Five rounds of review</span></div>
+<div class="front">
+<article class="lead">
+<div class="kicker">The planner</div>
+<h1>The planner now asks you before guessing at criteria for unclear requests</h1>
+<p class="deck">Approved in the fifth round after the review found and fixed a long list of answer, retry and merge faults.</p>
+<div class="byline"><svg class="stamp" width="96" height="40" viewBox="0 0 96 40" role="img" aria-label="Hallmarked at commit d62c961"><rect x="1.5" y="1.5" width="93" height="37" rx="10" fill="none" stroke="var(--brass)" stroke-width="2"/><rect x="5.5" y="5.5" width="85" height="29" rx="7" fill="none" stroke="var(--brass)" stroke-width="0.8"/><text x="48" y="18" text-anchor="middle" font-size="9" letter-spacing="2" fill="var(--brass)">HALLMARKED</text><text x="48" y="29" text-anchor="middle" font-size="9.5" fill="var(--brass)">d62c961</text></svg><span>Built by the dev agent. Reviewed by the principal engineer. Fixed by the fixer. Written up by the librarian.</span></div>
+<div class="cols2"><p class="drop">Before this change, when a request for a plan could not be turned into acceptance criteria without a decision from you, the Product Manager guessed. An item could then be built to criteria nobody had agreed to. Now the Product Manager returns a question with options and a recommended default for that story, and holds that story and whatever waits for it. The question lands in your inbox, and <span class="mono">hall plan P-1</span> shows it with the <span class="mono">hall answer</span> command. Clear requests are planned with no question, and a plan asks only a limited number of questions.</p><p>Once every question in a plan is answered, the daemon plans the held stories again, once, with your answers in hand. If that fails twice, the inbox says so. <span class="mono">hall plan apply</span> makes the rest of the plan&#39;s items and never makes one for a held story.</p><p>The review changed a good deal along the way. Answers could be shown as open after they were given, a free-text answer reached the planner without the options it referred to, and a budget cap or a usage limit could count as a failed try. Merges re-planned after an answer could deadlock, and a second planning result could be recorded on top of the first. Each of these was fixed and pinned by a test. Two small documentation points remain open: the index of decision records does not yet show that 0068 amends 0031, and one test comment sits above the wrong test.</p></div>
+</article>
+<aside class="side">
+<section><h2>The verdicts, round by round</h2><div class="rounds"><div class="round"><span class="n">1</span><div class="sq"><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="t"></i><i class="t"></i></div><small>Changes requested. Planning questions, answers and retries had many faults.</small></div><div class="round"><span class="n">2</span><div class="sq"><i class="M"></i><i class="M"></i><i class="M"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i></div><small>Changes requested. Fixes held, but a new merge check refused a valid merge.</small></div><div class="round"><span class="n">3</span><div class="sq"><i class="m"></i><i class="t"></i></div><small>Approved. The merge and web-button faults are fixed; two doc points left open.</small></div><div class="round"><span class="n">4</span><div class="sq"><i class="m"></i><i class="t"></i></div><small>Approved by carry-over after a rebase. No new review ran.</small></div><div class="round"><span class="n">5</span><div class="sq"><i class="m"></i><i class="t"></i></div><small>Approved. Only a test helper changed, so the web test no longer panics on odd bytes.</small></div></div><div class="key"><span><span class="sq"><i class="M"></i></span>major</span><span><span class="sq"><i class="m"></i></span>minor</span><span><span class="sq"><i class="t"></i></span>nit</span><span>open at each verdict</span></div></section>
+<section class="weather"><h3>Checks: clear all along</h3>Every check passed in every round.<ul><li><span>cargo fmt --check</span><span>5 of 5</span></li><li><span>cargo clippy --all-targets -- -D warnin…</span><span>5 of 5</span></li><li><span>cargo test --all-targets</span><span>5 of 5</span></li><li><span>CI on the pull request</span><span>passed</span></li></ul></section>
+<section><h2>The day in brief</h2><ol class="brief"><li><time>04:08</time><span>The request came in.</span></li><li><time>08:43</time><span>Sent to review after 4 h 35 m in the workshop.</span></li><li><time>08:57</time><span>The reviewer sent it back with 19 findings.</span></li><li><time>09:06</time><span>The fixer fixed 19.</span></li><li><time>09:17</time><span>The reviewer sent it back with 8 findings.</span></li><li><time>09:22</time><span>The fixer fixed 8.</span></li><li><time>09:25</time><span>Approved in round 3.</span></li><li><time>09:25</time><span>Pulled back: hm/H-0131-let-the-pm-ask-the-person-before-it conflicts with origin/main in CLAUDE.md, do….</span></li><li><time>09:34</time><span>Approved in round 4.</span></li><li><time>09:34</time><span>Rebased onto main; the approval carried over.</span></li><li><time>09:34</time><span>Pull request #246 opened.</span></li><li><time>09:55</time><span>CI failed on the pull request.</span></li><li><time>09:57</time><span>Reopened through its pull request.</span></li><li><time>10:01</time><span>Sent to review again (round 5).</span></li><li><time>10:04</time><span>Approved in round 5.</span></li><li><time>10:04</time><span>The pull request was updated.</span></li><li><time>10:25</time><span>CI passed on the pull request.</span></li><li><time>10:25</time><span>The pull request merged.</span></li></ol><div class="label" style="margin-top:8px">Times in UTC</div></section>
+</aside>
+</div>
+<figure class="plate wide"><div class="frame dia"><svg viewBox="0 0 1378 98" style="max-width:1378px;min-width:min(1378px,560px)" role="img" aria-label="Diagram: How a held story gets its criteria: the planner asks you first, then plans again."><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0,0 L10,5 L0,10 z"/></marker></defs><g class="node"><rect x="6" y="30" width="136" height="58"/><text x="74" y="55">Plan request</text><text class="s" x="74" y="73">hall plan lists</text></g><g class="node"><rect x="252" y="30" width="136" height="58"/><text x="320" y="55">Product Manager</text><text class="s" x="320" y="73">asks if unclear</text></g><g class="node"><rect x="498" y="30" width="136" height="58"/><text x="566" y="55">Your inbox</text><text class="s" x="566" y="73">question with options</text></g><g class="node"><rect x="744" y="30" width="136" height="58"/><text x="812" y="55">You answer</text><text class="s" x="812" y="73">hall answer</text></g><g class="node"><rect x="990" y="30" width="136" height="58"/><text x="1058" y="55">Daemon re-plans</text><text class="s" x="1058" y="73">held stories, once</text></g><g class="node"><rect x="1236" y="30" width="136" height="58"/><text x="1304" y="55">Items made</text><text class="s" x="1304" y="73">hall plan apply</text></g><path class="edge" d="M142,59 H250" marker-end="url(#ah)"/><text class="e" x="197" y="51">unclear?</text><path class="edge" d="M388,59 H496" marker-end="url(#ah)"/><text class="e" x="443" y="51">question</text><path class="edge" d="M634,59 H742" marker-end="url(#ah)"/><text class="e" x="689" y="51">you reply</text><path class="edge" d="M880,59 H988" marker-end="url(#ah)"/><text class="e" x="935" y="51">all answered</text><path class="edge" d="M1126,59 H1234" marker-end="url(#ah)"/><text class="e" x="1181" y="51">you apply</text></svg></div><figcaption><b>Plate I.</b> How a held story gets its criteria: the planner asks you first, then plans again.</figcaption></figure>
+<section class="section"><header><h2>What the reviewer caught</h2><span class="label">27 settled · 2 still open</span></header><div class="caught"><div class="desk"><h3>Correctness</h3><div class="story"><h4>The inbox promised a default that would never be applied</h4><p>The inbox and web page said a recommended answer was used if nobody answered, but no run applied it. The promise now appears only when the question has a deadline.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F1</span></div></div><div class="story"><h4>Answered questions still looked open, with a failing next step</h4><p>After an answer, the plan still listed the question as open and suggested answering it again. It now reads the recorded answer and suggests only open questions.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F2</span></div></div><div class="story"><h4>A typed answer reached the planner without its options</h4><p>When you answered in your own words, the planner did not see the lettered options that the answer referred to. The options now go with the answer.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F3</span></div></div><div class="story"><h4>A leftover marker file could start planning runs with nothing to plan</h4><p>A stale waiting file made the daemon start a planning run on every poll. It is now cleared without a model run.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F4</span></div></div><div class="story"><h4>A re-planned merge could wait on the item it merges into</h4><p>A story re-planned as a merge could end up waiting for its own target, which would deadlock. In that case it now becomes a separate item.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F5</span></div></div><div class="story"><h4>The daemon and a manual command could plan the same stories at once</h4><p>A lock now claims a plan, so a second planning run cannot start on the same stories, and a late failure is no longer recorded.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F12</span></div></div><div class="story"><h4>Repeating an answer failed after the story was planned again</h4><p>Repeating an answer in your own words returned an error once the story had moved on. It now reports no change, as other answers do.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F13</span></div></div><div class="story"><h4>Suggested answer commands broke on defaults of more than one word</h4><p>The command suggested in the inbox and in notifications was split at the first space. The default is now quoted so the command runs.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F14</span></div></div><div class="story"><h4>A contradiction answer re-planned only one of the two stories</h4><p>When two requests contradicted each other, only the held story was planned again. The planner now holds both, so the answer reaches both.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F15</span></div></div><div class="story"><h4>A re-planned merge was refused when its story had waited for the target</h4><p>A story that had waited for the item it now merges into was refused as circular. The merge is now kept when that wait is only its own target.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 3</span><span class="mono">F20</span></div></div><div class="story"><h4>The web page&#39;s plan-again button always failed</h4><p>The web page offered a button that the server refused. The page now offers it only where the server accepts it.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 3</span><span class="mono">F23</span></div></div><div class="story"><h4>A usage-limit message promised a re-plan that would not come</h4><p>At a usage limit, the reply said the plan would be planned again after the reset, but nothing would run. It now tells you to run the command again after the reset.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 3</span><span class="mono">F24</span></div></div><div class="story"><h4>A wrong answer letter suggested an unquoted command (pre-existing)</h4><p>A wrong option letter suggested a command that failed on multi-word options. That was an older fault, and the suggestion is now quoted.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 3</span><span class="mono">F27</span></div></div></div><div class="desk"><h3>Tests and evidence</h3><div class="story"><h4>A spent budget or usage limit counted as a failed try</h4><p>A cap or a usage limit could be counted as failures and stop planning for good. Those now do not count, and a test pins it.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F7</span></div></div><div class="story"><h4>A late second planning result could be recorded again</h4><p>A second planning result for stories already planned could be recorded on top of the first, creating a duplicate item. It is now discarded.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F8</span></div></div><div class="story"><h4>A question asked again after your answer was silently dropped</h4><p>If the planner asked again after an answer, that question vanished and the plan stayed held for nobody to answer. It is now named in the reply.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F9</span></div></div><div class="story"><h4>Three new reply texts had no test pinning them</h4><p>Parts of the new plan and apply replies could change without any test failing. Their full text is now pinned.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F17</span></div></div><div class="story"><h4>No test covered the circle check for merges already in the plan</h4><p>Nothing failed if the check on earlier merges was removed. A test now puts an earlier merge first and fails when the check is missing.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 3</span><span class="mono">F21</span></div></div><div class="story"><h4>The text for answered plans had no test</h4><p>Changing the reply for a plan with answered questions, or the spent-cap report, would not have failed a test. Both are now pinned.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 3</span><span class="mono">F25</span></div></div></div><div class="desk"><h3>Running it</h3><div class="story"><h4>Two failed tries stopped planning silently</h4><p>After two failed attempts the daemon gave up and the inbox said nothing. A replan failure entry now appears, and it clears once planning succeeds.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F6</span></div></div><div class="story"><h4>A failed re-plan hid the setting to raise and offered a command that would fail again</h4><p>When a spending cap stopped a re-plan, the reply left out the setting to raise. That setting now comes first.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F10</span></div></div><div class="story"><h4>A spent cap was silent, and every poll did wasted work</h4><p>When the daily budget ran out, nothing said why an answered plan was not planned, and each poll read every item first. The pause now shows, and the budget is checked first.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F11</span></div></div><div class="story"><h4>Planning the daemon did was recorded as your action</h4><p>The background daemon&#39;s planning events were recorded as yours. They are now recorded as Hallmark&#39;s.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F16</span></div></div><div class="story"><h4>A leftover marker kept a false inbox entry you could not clear</h4><p>A stale gave-up file kept an entry in the inbox that the retry command could not remove. Running the command now clears it.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 3</span><span class="mono">F26</span></div></div></div><div class="desk"><h3>House rules</h3><div class="story"><h4>Help for the daemon left out the planner worker</h4><p>The help text for the daemon&#39;s worker option did not list the planner. It does now.</p><div class="tag"><span class="sev t">Nit</span><span class="ok">Fixed in round 2</span><span class="mono">F18</span></div></div><div class="story"><h4>A doc comment sat on the wrong type</h4><p>A documentation comment was attached to the wrong struct. It was moved to the right one.</p><div class="tag"><span class="sev t">Nit</span><span class="ok">Fixed in round 2</span><span class="mono">F19</span></div></div><div class="story"><h4>Two docs lists of what reaches your inbox left out the replan failure</h4><p>The design and how-it-works lists did not mention the new replan failure entry. Both now name it, and the command to retry.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 3</span><span class="mono">F22</span></div></div></div></div></section>
+<div class="lower"><section class="section"><header><h2>Corrections</h2><span class="label">Still open</span></header><div class="corr"><p>These were small enough that the item could ship with them open. Each one is a candidate for a follow-up item.</p><ol><li>The decision records index does not show that 0068 amends 0031. <span class="mono">F28</span></li><li>A test comment sits above the wrong test. <span class="mono">F29</span></li></ol></div></section><section class="section"><header><h2>From the Library</h2><span class="label">12 lessons</span></header><div class="library"><div class="lesson"><span class="id">L-0436</span><p>A next-step hint that puts a folder path, project name, free-text answer or default into a command must quote it with shell_quote, so the suggested command runs as one argument.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0457</span><p>A plan&#39;s after-cycle check must follow merges into an existing item and merges already in the plan, and a re-planned merge must drop its old wait on that same target.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0486</span><p>Plan replies must check whether a question is answered from the answer record, and suggest only open questions or the re-plan command.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0487</span><p>A plan question&#39;s recommended answer may be promised as the default only when the question has a deadline, in every surface that words it.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0488</span><p>src/replan.rs re-plans the held stories of a plan once their questions are answered, driven by the planner daemon worker and by hall plan again.</p><small>A map of the code, kept</small></div><div class="lesson"><span class="id">L-0489</span><p>Leftover waiting and gave-up marker files must be cleared with no model run when no story is held, and an empty question list must not count as all answered.</p><small>A rule, kept</small></div><p class="lesson-more">And 6 more: <span class="mono">L-0490, L-0491, L-0492, L-0493, L-0494, L-0495</span></p></div></section></div>
+<section class="section"><header><h2>The ledger</h2><span class="label">What this edition cost</span></header><div class="ledger-wrap"><table><thead><tr><th>Who</th><th>Model</th><th>What they did</th><th class="num">Cost</th><th style="width:28%"></th></tr></thead><tbody><tr><td>Dev agent</td><td>Opus</td><td>Built it: 5 commits</td><td class="num">$0.49</td><td><span class="bar" style="width:5.2%"></span></td></tr><tr><td>Principal engineer</td><td>Opus</td><td>5 reviews</td><td class="num">$9.39</td><td><span class="bar" style="width:100.0%"></span></td></tr><tr><td>Fixer</td><td>Sonnet</td><td>2 rounds of fixes, 27 findings</td><td class="num">$3.10</td><td><span class="bar" style="width:33.0%"></span></td></tr><tr><td>Librarian</td><td>Haiku</td><td>Lessons, and this page</td><td class="num">$0.03</td><td><span class="bar" style="width:0.3%"></span></td></tr></tbody><tfoot><tr><td colspan="3">Total</td><td class="num">$13.00</td><td></td></tr></tfoot></table></div></section>
+<div class="dispatch"><div><span class="label">Pull request</span><b>#246</b>merged</div><div><span class="label">Commits</span><b>5</b>2 by the fixer</div><div><span class="label">Review</span><b>5 rounds</b>0 rejected</div><div><span class="label">Findings</span><b>29</b>27 fixed, 2 open</div></div>
+<footer class="colophon"><span>Written by the librarian from 75 journal events · <span class="mono">hall log H-0131</span></span><span>Printed by hall 0.3.68 (d83d69e)</span></footer>
+</div>
+</body>
+</html>

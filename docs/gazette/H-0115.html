@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="generator" content="hall 0.3.68 (d83d69e)">
+<meta name="hall-events" content="50">
+<meta name="hall-item" content="hm/H-0115-daemon-survive-an-open-file-burst">
+<title>Hallmark Gazette H-0115</title>
+<style>
+/* The Gazette: a broadsheet front page. Masthead with ears, the lead story
+   and its plates, a sidebar of verdicts, checks and the day in brief, then
+   the inside: what the reviewer caught, corrections, the Library, the
+   ledger. System fonts only: the page is printed offline. */
+:root {
+  --paper: #eeefe9; --paper-2: #e4e5de; --ink: #17181a; --ink-2: #3b3d3c;
+  --muted: #62645f; --rule: #17181a; --hair: #b9bbb3;
+  --brass: #94650f; --major: #a8261d; --minor: #8a6a12; --nit: #6e7270; --fixed: #1d6b3d;
+  --display: "Didot", "Bodoni 72", "Bodoni MT", "Bodoni Moda", Georgia, serif;
+  --body: "Iowan Old Style", "Charter", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #121311; --paper-2: #1b1c19; --ink: #e8e6de; --ink-2: #c9c7bf;
+  --muted: #94958d; --rule: #e8e6de; --hair: #3d3e39;
+  --brass: #d6a443; --major: #f0776c; --minor: #d9b44a; --nit: #a3a6a2; --fixed: #5cc489;
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --paper: #121311; --paper-2: #1b1c19; --ink: #e8e6de; --ink-2: #c9c7bf;
+  --muted: #94958d; --rule: #e8e6de; --hair: #3d3e39;
+  --brass: #d6a443; --major: #f0776c; --minor: #d9b44a; --nit: #a3a6a2; --fixed: #5cc489;
+  color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.5; }
+.sheet { max-width: 1120px; margin: 0 auto; padding: 28px max(16px, env(safe-area-inset-right, 0px)) 56px max(16px, env(safe-area-inset-left, 0px)); }
+a { color: inherit; text-decoration-color: var(--hair); text-underline-offset: 3px; overflow-wrap: anywhere; }
+a:hover { text-decoration-color: var(--ink); }
+a:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.mono { font-family: var(--mono); font-size: 0.82em; }
+.label { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+h1, h2, h3, h4 { text-wrap: balance; margin: 0; font-weight: 400; }
+
+.mast { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+.ear { font-size: 12px; line-height: 1.35; color: var(--ink-2); max-width: 220px; }
+.ear b { display: block; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink); font-weight: 400; }
+.ear.r { justify-self: end; text-align: right; }
+.ear .big { font-family: var(--display); font-size: 22px; color: var(--ink); }
+.title { font-family: var(--display); font-size: clamp(38px, 7vw, 84px); line-height: 0.95; letter-spacing: -0.01em; text-align: center; white-space: nowrap; }
+.title span { font-style: italic; }
+.dateline { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 20px; padding: 6px 0; border-bottom: 3px double var(--rule); font-size: 12.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+
+.front { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 32px; padding-top: 22px; }
+.lead { min-width: 0; }
+.kicker { color: var(--brass); font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; }
+.lead h1 { font-family: var(--display); font-size: clamp(32px, 4.6vw, 54px); line-height: 1.02; margin: 6px 0 12px; }
+.deck { font-size: 20px; line-height: 1.35; font-style: italic; color: var(--ink-2); margin: 0 0 16px; max-width: 60ch; }
+.byline { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-block: 1px solid var(--hair); font-size: 13px; color: var(--muted); }
+.stamp { flex: none; }
+.stamp text { font-family: var(--mono); }
+.cols2 { columns: 2 260px; column-gap: 28px; column-rule: 1px solid var(--hair); margin-top: 16px; }
+.cols2 p { margin: 0 0 0.8em; hyphens: auto; text-align: justify; overflow-wrap: break-word; }
+.cols2 p.drop::first-letter { font-family: var(--display); float: left; font-size: 4.1em; line-height: 0.8; padding: 6px 8px 0 0; }
+.links { margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; display: grid; gap: 4px; }
+.links span { color: var(--muted); }
+
+.plate { margin: 22px 0 0; break-inside: avoid; }
+.plate.wide { margin-top: 30px; }
+.plate .frame { border: 1px solid var(--rule); padding: 10px; background: var(--paper-2); }
+.plate img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.plate figcaption { font-size: 13.5px; line-height: 1.4; color: var(--ink-2); padding-top: 8px; }
+.plate figcaption b { font-variant: small-caps; letter-spacing: 0.04em; font-weight: 600; }
+.dia { overflow-x: auto; }
+.dia svg { display: block; width: 100%; height: auto; margin: 0 auto; font-family: var(--body); }
+.dia .node rect { fill: var(--paper); stroke: var(--ink); stroke-width: 1.2; }
+.dia .node text { font-size: 15px; text-anchor: middle; fill: var(--ink); }
+.dia .node text.s { font-size: 12px; font-style: italic; fill: var(--muted); }
+.dia .edge { fill: none; stroke: var(--ink); stroke-width: 1.2; }
+.dia .edge.back { stroke-dasharray: 4 3; }
+.dia text.e { font-size: 12px; text-anchor: middle; fill: var(--ink-2); }
+.dia .head { fill: var(--ink); }
+
+.side { min-width: 0; border-left: 1px solid var(--rule); padding-left: 24px; display: grid; gap: 22px; align-content: start; }
+.side h2 { font-family: var(--display); font-size: 24px; line-height: 1.1; border-bottom: 1px solid var(--rule); padding-bottom: 4px; margin-bottom: 8px; }
+.rounds { display: grid; gap: 10px; }
+.round { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 2px 10px; align-items: center; }
+.round .n { font-family: var(--display); font-size: 22px; grid-row: span 2; text-align: right; }
+.sq { display: flex; flex-wrap: wrap; gap: 3px; min-height: 12px; }
+.sq i { width: 12px; height: 12px; display: block; }
+.sq .M { background: var(--major); }
+.sq .m { background: var(--minor); }
+.sq .t { border: 1.5px solid var(--nit); }
+.sq .z { width: auto; height: auto; font-style: normal; font-size: 12px; color: var(--fixed); line-height: 12px; }
+.round small { font-size: 12.5px; color: var(--ink-2); line-height: 1.3; }
+.key { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.key span { display: inline-flex; align-items: center; gap: 5px; }
+.weather { border: 1px solid var(--rule); padding: 10px 12px; font-size: 14px; }
+.weather h3 { font-family: var(--display); font-size: 19px; margin-bottom: 4px; }
+.weather ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 13px; }
+.weather li { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dotted var(--hair); }
+.weather li span:first-child { font-family: var(--mono); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.weather li span:last-child { font-variant-numeric: tabular-nums; color: var(--fixed); white-space: nowrap; }
+.weather li span.bad { color: var(--major); }
+.brief { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; font-size: 14px; }
+.brief li { display: grid; grid-template-columns: var(--when, 46px) minmax(0, 1fr); gap: 8px; line-height: 1.35; }
+.brief time { font-family: var(--mono); font-size: 12px; color: var(--muted); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+.section { margin-top: 36px; border-top: 3px double var(--rule); padding-top: 10px; min-width: 0; }
+.section > header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 14px; }
+.section > header h2 { font-family: var(--display); font-size: clamp(26px, 3.4vw, 36px); }
+.caught { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 24px 28px; }
+.desk { min-width: 0; display: grid; gap: 16px; align-content: start; }
+.desk > h3 { font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+.story h4 { font-family: var(--display); font-size: 20px; line-height: 1.15; margin: 0 0 4px; }
+.story p { margin: 0; font-size: 15px; color: var(--ink-2); overflow-wrap: break-word; }
+.tag { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.sev { font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; padding: 1px 6px; border: 1px solid; }
+.sev.M { color: var(--major); } .sev.m { color: var(--minor); } .sev.t { color: var(--nit); }
+.ok { color: var(--fixed); font-weight: 600; }
+.lower { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 32px; }
+.corr { border: 1px solid var(--rule); padding: 14px 16px; margin-top: 4px; }
+.corr p { margin: 0 0 10px; font-size: 15px; }
+.corr ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 15px; }
+.library { display: grid; gap: 12px; }
+.lesson { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; }
+.lesson .id { font-family: var(--mono); font-size: 12px; color: var(--brass); padding-top: 4px; }
+.lesson p { margin: 0; font-size: 15px; overflow-wrap: break-word; }
+.lesson-more { margin: 0; font-size: 14px; color: var(--muted); }
+.lesson small { grid-column: 2; font-size: 12px; color: var(--muted); }
+.ledger-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 400; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--rule); padding: 4px 8px 4px 0; }
+td { padding: 6px 8px 6px 0; border-bottom: 1px dotted var(--hair); }
+td.num, th.num { text-align: right; }
+tfoot td { border-bottom: none; border-top: 1px solid var(--rule); font-weight: 600; }
+.bar { display: block; height: 6px; background: var(--brass); min-width: 2px; }
+.dispatch { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border-block: 1px solid var(--rule); margin-top: 36px; }
+.dispatch div { padding: 10px 14px; font-size: 14px; border-left: 1px solid var(--hair); margin-left: -1px; }
+.dispatch b { display: block; font-family: var(--display); font-weight: 400; font-size: 22px; }
+.colophon { margin-top: 18px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; font-size: 12.5px; color: var(--muted); }
+
+@media (max-width: 860px) {
+  .front { grid-template-columns: minmax(0, 1fr); }
+  .side { border-left: none; padding-left: 0; border-top: 1px solid var(--rule); padding-top: 18px; margin-top: 24px; }
+}
+@media (max-width: 560px) {
+  .mast { grid-template-columns: minmax(0, 1fr); text-align: center; }
+  .ear, .ear.r { justify-self: center; text-align: center; max-width: none; }
+  .title { white-space: normal; }
+  .cols2 p { text-align: left; }
+}
+</style>
+</head>
+<body>
+<div class="sheet">
+<header class="mast">
+<div class="ear"><b>Edition</b><span class="big">H-0115</span><br>hallmark · <span class="mono">main</span></div>
+<div class="title">The Hallmark <span>Gazette</span></div>
+<div class="ear r"><b>Price</b><span class="big">$5.25</span><br>in model time, all hands</div>
+</header>
+<div class="dateline"><span>Thursday, 26 November 2026</span><span>Merged</span><span>1 h 22 m from request to merge</span><span>Three rounds of review</span></div>
+<div class="front">
+<article class="lead">
+<div class="kicker">The daemon</div>
+<h1>The background daemon now survives a burst of open files instead of stopping silently</h1>
+<p class="deck">The fix raises the file limit at start and keeps the daemon running through unreadable state, after four review rounds with two rejections.</p>
+<div class="byline"><svg class="stamp" width="96" height="40" viewBox="0 0 96 40" role="img" aria-label="Hallmarked at commit c9fe8aa"><rect x="1.5" y="1.5" width="93" height="37" rx="10" fill="none" stroke="var(--brass)" stroke-width="2"/><rect x="5.5" y="5.5" width="85" height="29" rx="7" fill="none" stroke="var(--brass)" stroke-width="0.8"/><text x="48" y="18" text-anchor="middle" font-size="9" letter-spacing="2" fill="var(--brass)">HALLMARKED</text><text x="48" y="29" text-anchor="middle" font-size="9.5" fill="var(--brass)">c9fe8aa</text></svg><span>Built by the dev agent. Reviewed by the principal engineer. Fixed by the fixer. Written up by the librarian.</span></div>
+<div class="cols2"><p class="drop">The Hallmark daemon was stopping by itself. At start-up, and again after a pause when many jobs came due together, it held roughly 290 files open, over the 256 that the macOS launch agent allows. When the state file could not be read in that moment, the daemon saved a blank state over it and stopped cleanly, or exited with no line in the log that a person would see.</p><p>The change raises the daemon&#39;s open-file limit when it starts on Unix. A state file that exists but cannot be read is now an error rather than being replaced by a blank default. During the loop, an unreadable state file is logged and skipped instead of ending the daemon, and a run that does end on an error writes why to the daemon log before it exits.</p><p>The first round was sent back because the daemon still stopped after about 600 ms of unreadable reads, and no test ran a daemon through that outage. Later rounds fixed that, made a second, refused daemon start stop writing a misleading stop line into the shared log, and kept the outage message from flooding the log. The design notes were also corrected to match what the code does. The fourth round approved the change.</p></div>
+</article>
+<aside class="side">
+<section><h2>The verdicts, round by round</h2><div class="rounds"><div class="round"><span class="n">1</span><div class="sq"><i class="M"></i><i class="M"></i><i class="m"></i><i class="m"></i></div><small>Changes requested: the loop could still stop on unreadable state, and no test covered it.</small></div><div class="round"><span class="n">2</span><div class="sq"><i class="M"></i><i class="m"></i><i class="m"></i></div><small>Changes requested: the main stop was fixed, but the new test and the design notes needed work.</small></div><div class="round"><span class="n">4</span><div class="sq"><i class="z">nothing open</i></div><small>Approved. All three open findings were closed.</small></div></div><div class="key"><span><span class="sq"><i class="M"></i></span>major</span><span><span class="sq"><i class="m"></i></span>minor</span><span><span class="sq"><i class="t"></i></span>nit</span><span>open at each verdict</span></div></section>
+<section class="weather"><h3>Checks: some rain</h3>1 check run failed along the way.<ul><li><span>cargo fmt --check</span><span class="bad">3 of 4</span></li><li><span>cargo clippy --all-targets -- -D warnin…</span><span>4 of 4</span></li><li><span>cargo test --all-targets</span><span>4 of 4</span></li><li><span>CI on the pull request</span><span>passed</span></li></ul></section>
+<section><h2>The day in brief</h2><ol class="brief"><li><time>22:25</time><span>The request came in.</span></li><li><time>22:33</time><span>Sent to review after 8 minutes in the workshop.</span></li><li><time>22:38</time><span>The reviewer sent it back with 4 findings.</span></li><li><time>22:39</time><span>The fixer fixed 4.</span></li><li><time>22:42</time><span>The reviewer sent it back with 1 finding.</span></li><li><time>22:43</time><span>The fixer fixed 3.</span></li><li><time>22:46</time><span>Checks failed in round 3.</span></li><li><time>22:46</time><span>The fixer fixed 0.</span></li><li><time>22:49</time><span>Approved in round 4.</span></li><li><time>22:49</time><span>Pull request #193 opened.</span></li><li><time>23:02</time><span>CI passed on the pull request.</span></li><li><time>23:47</time><span>The pull request merged.</span></li></ol><div class="label" style="margin-top:8px">Times in UTC</div></section>
+</aside>
+</div>
+<section class="section"><header><h2>What the reviewer caught</h2><span class="label">5 settled · 0 still open</span></header><div class="caught"><div class="desk"><h3>Correctness</h3><div class="story"><h4>The daemon could still stop during a file-handle burst</h4><p>A state file that briefly could not be read was counted the same as a missing one, so about 600 ms of read failures stopped the daemon. Now only a file that is really absent counts toward a stop, and an unreadable one is logged and skipped.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 2</span><span class="mono">F1</span></div></div><div class="story"><h4>A refused second daemon start could log a false stop reason</h4><p>A second daemon run that was refused because one was already running could write that the daemon had stopped on an error into the shared log. Only the daemon that actually started now writes that line.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 4</span><span class="mono">F3</span></div></div></div><div class="desk"><h3>Tests and evidence</h3><div class="story"><h4>No test ran the daemon through an unreadable state file</h4><p>The first test only covered the stop command on a static file, so the loop&#39;s recovery could regress unnoticed. Tests now run a real daemon through the outage and check that it keeps running.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 4</span><span class="mono">F2</span></div></div></div><div class="desk"><h3>Running it</h3><div class="story"><h4>An unreadable state file could flood the daemon log</h4><p>Every 200 ms pass wrote a line, which rotated the real stop reason out of the log within about thirty minutes. Now the outage is logged once, and a line says when the file is readable again.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 4</span><span class="mono">F5</span></div></div></div><div class="desk"><h3>House rules</h3><div class="story"><h4>Design notes described a stop rule the code did not follow</h4><p>The decision record and the how-it-works page said an unreadable file keeps the loop running, but missing or unparseable files still stop it after three misses. Both pages now state what the code does.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 2</span><span class="mono">F4</span></div></div></div></div></section>
+<div class="lower"><section class="section"><header><h2>From the Library</h2><span class="label">4 lessons</span></header><div class="library"><div class="lesson"><span class="id">L-0059</span><p>A daemon-loop test must run a real daemon through the failure, because a stop-test on a static state file never reaches the loop&#39;s skip paths.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0419</span><p>In the daemon loop, a state.json read error must never count as a missing state; only a read that succeeds with no file counts toward the stop.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0420</span><p>A repeated state-read failure in the daemon loop must be logged once per outage, with a line when it clears, not on every pass.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0421</span><p>Only the daemon that actually acquired the lock may write a &#39;stopped on an error&#39; line to the shared daemon.log.</p><small>A rule, kept</small></div></div></section></div>
+<section class="section"><header><h2>The ledger</h2><span class="label">What this edition cost</span></header><div class="ledger-wrap"><table><thead><tr><th>Who</th><th>Model</th><th>What they did</th><th class="num">Cost</th><th style="width:28%"></th></tr></thead><tbody><tr><td>Dev agent</td><td>Opus</td><td>Built it: 4 commits</td><td class="num">$3.27</td><td><span class="bar" style="width:100.0%"></span></td></tr><tr><td>Principal engineer</td><td>Opus</td><td>3 reviews</td><td class="num">$1.50</td><td><span class="bar" style="width:45.8%"></span></td></tr><tr><td>Fixer</td><td>Sonnet</td><td>3 rounds of fixes, 5 findings</td><td class="num">$0.47</td><td><span class="bar" style="width:14.4%"></span></td></tr><tr><td>Librarian</td><td>Haiku</td><td>Lessons, and this page</td><td class="num">$0.01</td><td><span class="bar" style="width:0.4%"></span></td></tr></tbody><tfoot><tr><td colspan="3">Total</td><td class="num">$5.25</td><td></td></tr></tfoot></table></div></section>
+<div class="dispatch"><div><span class="label">Pull request</span><b>#193</b>merged</div><div><span class="label">Commits</span><b>4</b>3 by the fixer</div><div><span class="label">Review</span><b>3 rounds</b>2 rejected</div><div><span class="label">Findings</span><b>5</b>5 fixed, 0 open</div></div>
+<footer class="colophon"><span>Written by the librarian from 50 journal events · <span class="mono">hall log H-0115</span></span><span>Printed by hall 0.3.68 (d83d69e)</span></footer>
+</div>
+</body>
+</html>

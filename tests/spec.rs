@@ -976,17 +976,11 @@ fn hall_verify_scaffolds_runs_and_injects_base_verify_skill() {
         "session_id": "s-verify-1",
         "cwd": env.repo.to_string_lossy(),
         "source": "startup"
-    })
-    .to_string();
-    let mut cmd = env.cmd(&env.repo);
-    let out = cmd
-        .args(["hook", "session-start"])
-        .write_stdin(hook_in)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let hook_out: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let ctx = hook_out["hookSpecificOutput"]["additionalContext"]
+    });
+    // `env.hook` clears HALL_NO_HOOKS, which the checks set for every gate.
+    let r = env.hook("session-start", &hook_in);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let ctx = r.json["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
     assert!(ctx.contains("BASE_VERIFY_RECIPE_OK"), "{ctx}");

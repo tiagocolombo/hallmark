@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="generator" content="hall 0.3.68 (d83d69e)">
+<meta name="hall-events" content="132">
+<meta name="hall-item" content="hm/H-0105-hall-eval-replays-today-s-reviewer-on">
+<title>Hallmark Gazette H-0105</title>
+<style>
+/* The Gazette: a broadsheet front page. Masthead with ears, the lead story
+   and its plates, a sidebar of verdicts, checks and the day in brief, then
+   the inside: what the reviewer caught, corrections, the Library, the
+   ledger. System fonts only: the page is printed offline. */
+:root {
+  --paper: #eeefe9; --paper-2: #e4e5de; --ink: #17181a; --ink-2: #3b3d3c;
+  --muted: #62645f; --rule: #17181a; --hair: #b9bbb3;
+  --brass: #94650f; --major: #a8261d; --minor: #8a6a12; --nit: #6e7270; --fixed: #1d6b3d;
+  --display: "Didot", "Bodoni 72", "Bodoni MT", "Bodoni Moda", Georgia, serif;
+  --body: "Iowan Old Style", "Charter", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #121311; --paper-2: #1b1c19; --ink: #e8e6de; --ink-2: #c9c7bf;
+  --muted: #94958d; --rule: #e8e6de; --hair: #3d3e39;
+  --brass: #d6a443; --major: #f0776c; --minor: #d9b44a; --nit: #a3a6a2; --fixed: #5cc489;
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --paper: #121311; --paper-2: #1b1c19; --ink: #e8e6de; --ink-2: #c9c7bf;
+  --muted: #94958d; --rule: #e8e6de; --hair: #3d3e39;
+  --brass: #d6a443; --major: #f0776c; --minor: #d9b44a; --nit: #a3a6a2; --fixed: #5cc489;
+  color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.5; }
+.sheet { max-width: 1120px; margin: 0 auto; padding: 28px max(16px, env(safe-area-inset-right, 0px)) 56px max(16px, env(safe-area-inset-left, 0px)); }
+a { color: inherit; text-decoration-color: var(--hair); text-underline-offset: 3px; overflow-wrap: anywhere; }
+a:hover { text-decoration-color: var(--ink); }
+a:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.mono { font-family: var(--mono); font-size: 0.82em; }
+.label { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+h1, h2, h3, h4 { text-wrap: balance; margin: 0; font-weight: 400; }
+
+.mast { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+.ear { font-size: 12px; line-height: 1.35; color: var(--ink-2); max-width: 220px; }
+.ear b { display: block; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink); font-weight: 400; }
+.ear.r { justify-self: end; text-align: right; }
+.ear .big { font-family: var(--display); font-size: 22px; color: var(--ink); }
+.title { font-family: var(--display); font-size: clamp(38px, 7vw, 84px); line-height: 0.95; letter-spacing: -0.01em; text-align: center; white-space: nowrap; }
+.title span { font-style: italic; }
+.dateline { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 20px; padding: 6px 0; border-bottom: 3px double var(--rule); font-size: 12.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+
+.front { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 32px; padding-top: 22px; }
+.lead { min-width: 0; }
+.kicker { color: var(--brass); font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; }
+.lead h1 { font-family: var(--display); font-size: clamp(32px, 4.6vw, 54px); line-height: 1.02; margin: 6px 0 12px; }
+.deck { font-size: 20px; line-height: 1.35; font-style: italic; color: var(--ink-2); margin: 0 0 16px; max-width: 60ch; }
+.byline { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-block: 1px solid var(--hair); font-size: 13px; color: var(--muted); }
+.stamp { flex: none; }
+.stamp text { font-family: var(--mono); }
+.cols2 { columns: 2 260px; column-gap: 28px; column-rule: 1px solid var(--hair); margin-top: 16px; }
+.cols2 p { margin: 0 0 0.8em; hyphens: auto; text-align: justify; overflow-wrap: break-word; }
+.cols2 p.drop::first-letter { font-family: var(--display); float: left; font-size: 4.1em; line-height: 0.8; padding: 6px 8px 0 0; }
+.links { margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; display: grid; gap: 4px; }
+.links span { color: var(--muted); }
+
+.plate { margin: 22px 0 0; break-inside: avoid; }
+.plate.wide { margin-top: 30px; }
+.plate .frame { border: 1px solid var(--rule); padding: 10px; background: var(--paper-2); }
+.plate img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.plate figcaption { font-size: 13.5px; line-height: 1.4; color: var(--ink-2); padding-top: 8px; }
+.plate figcaption b { font-variant: small-caps; letter-spacing: 0.04em; font-weight: 600; }
+.dia { overflow-x: auto; }
+.dia svg { display: block; width: 100%; height: auto; margin: 0 auto; font-family: var(--body); }
+.dia .node rect { fill: var(--paper); stroke: var(--ink); stroke-width: 1.2; }
+.dia .node text { font-size: 15px; text-anchor: middle; fill: var(--ink); }
+.dia .node text.s { font-size: 12px; font-style: italic; fill: var(--muted); }
+.dia .edge { fill: none; stroke: var(--ink); stroke-width: 1.2; }
+.dia .edge.back { stroke-dasharray: 4 3; }
+.dia text.e { font-size: 12px; text-anchor: middle; fill: var(--ink-2); }
+.dia .head { fill: var(--ink); }
+
+.side { min-width: 0; border-left: 1px solid var(--rule); padding-left: 24px; display: grid; gap: 22px; align-content: start; }
+.side h2 { font-family: var(--display); font-size: 24px; line-height: 1.1; border-bottom: 1px solid var(--rule); padding-bottom: 4px; margin-bottom: 8px; }
+.rounds { display: grid; gap: 10px; }
+.round { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 2px 10px; align-items: center; }
+.round .n { font-family: var(--display); font-size: 22px; grid-row: span 2; text-align: right; }
+.sq { display: flex; flex-wrap: wrap; gap: 3px; min-height: 12px; }
+.sq i { width: 12px; height: 12px; display: block; }
+.sq .M { background: var(--major); }
+.sq .m { background: var(--minor); }
+.sq .t { border: 1.5px solid var(--nit); }
+.sq .z { width: auto; height: auto; font-style: normal; font-size: 12px; color: var(--fixed); line-height: 12px; }
+.round small { font-size: 12.5px; color: var(--ink-2); line-height: 1.3; }
+.key { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.key span { display: inline-flex; align-items: center; gap: 5px; }
+.weather { border: 1px solid var(--rule); padding: 10px 12px; font-size: 14px; }
+.weather h3 { font-family: var(--display); font-size: 19px; margin-bottom: 4px; }
+.weather ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 13px; }
+.weather li { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dotted var(--hair); }
+.weather li span:first-child { font-family: var(--mono); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.weather li span:last-child { font-variant-numeric: tabular-nums; color: var(--fixed); white-space: nowrap; }
+.weather li span.bad { color: var(--major); }
+.brief { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; font-size: 14px; }
+.brief li { display: grid; grid-template-columns: var(--when, 46px) minmax(0, 1fr); gap: 8px; line-height: 1.35; }
+.brief time { font-family: var(--mono); font-size: 12px; color: var(--muted); padding-top: 2px; font-variant-numeric: tabular-nums; }
+
+.section { margin-top: 36px; border-top: 3px double var(--rule); padding-top: 10px; min-width: 0; }
+.section > header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 14px; }
+.section > header h2 { font-family: var(--display); font-size: clamp(26px, 3.4vw, 36px); }
+.caught { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 24px 28px; }
+.desk { min-width: 0; display: grid; gap: 16px; align-content: start; }
+.desk > h3 { font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+.story h4 { font-family: var(--display); font-size: 20px; line-height: 1.15; margin: 0 0 4px; }
+.story p { margin: 0; font-size: 15px; color: var(--ink-2); overflow-wrap: break-word; }
+.tag { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.sev { font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; padding: 1px 6px; border: 1px solid; }
+.sev.M { color: var(--major); } .sev.m { color: var(--minor); } .sev.t { color: var(--nit); }
+.ok { color: var(--fixed); font-weight: 600; }
+.lower { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 32px; }
+.corr { border: 1px solid var(--rule); padding: 14px 16px; margin-top: 4px; }
+.corr p { margin: 0 0 10px; font-size: 15px; }
+.corr ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 15px; }
+.library { display: grid; gap: 12px; }
+.lesson { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; }
+.lesson .id { font-family: var(--mono); font-size: 12px; color: var(--brass); padding-top: 4px; }
+.lesson p { margin: 0; font-size: 15px; overflow-wrap: break-word; }
+.lesson-more { margin: 0; font-size: 14px; color: var(--muted); }
+.lesson small { grid-column: 2; font-size: 12px; color: var(--muted); }
+.ledger-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 400; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--rule); padding: 4px 8px 4px 0; }
+td { padding: 6px 8px 6px 0; border-bottom: 1px dotted var(--hair); }
+td.num, th.num { text-align: right; }
+tfoot td { border-bottom: none; border-top: 1px solid var(--rule); font-weight: 600; }
+.bar { display: block; height: 6px; background: var(--brass); min-width: 2px; }
+.dispatch { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border-block: 1px solid var(--rule); margin-top: 36px; }
+.dispatch div { padding: 10px 14px; font-size: 14px; border-left: 1px solid var(--hair); margin-left: -1px; }
+.dispatch b { display: block; font-family: var(--display); font-weight: 400; font-size: 22px; }
+.colophon { margin-top: 18px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; font-size: 12.5px; color: var(--muted); }
+
+@media (max-width: 860px) {
+  .front { grid-template-columns: minmax(0, 1fr); }
+  .side { border-left: none; padding-left: 0; border-top: 1px solid var(--rule); padding-top: 18px; margin-top: 24px; }
+}
+@media (max-width: 560px) {
+  .mast { grid-template-columns: minmax(0, 1fr); text-align: center; }
+  .ear, .ear.r { justify-self: center; text-align: center; max-width: none; }
+  .title { white-space: normal; }
+  .cols2 p { text-align: left; }
+}
+</style>
+</head>
+<body>
+<div class="sheet">
+<header class="mast">
+<div class="ear"><b>Edition</b><span class="big">H-0105</span><br>hallmark · <span class="mono">main</span></div>
+<div class="title">The Hallmark <span>Gazette</span></div>
+<div class="ear r"><b>Price</b><span class="big">$5.10</span><br>in model time, all hands</div>
+</header>
+<div class="dateline"><span>Tuesday, 27 October 2026</span><span>Merged</span><span>2 h 56 m from request to merge</span><span>Six rounds of review</span></div>
+<div class="front">
+<article class="lead">
+<div class="kicker">The reviewer eval</div>
+<h1>hall eval replays today&#39;s reviewer on reverted changes to score it</h1>
+<p class="deck">The command was reviewed through nine rounds and pulled back to development by the human, not merged.</p>
+<div class="byline"><svg class="stamp" width="96" height="40" viewBox="0 0 96 40" role="img" aria-label="Hallmarked at commit 71fb8eb"><rect x="1.5" y="1.5" width="93" height="37" rx="10" fill="none" stroke="var(--brass)" stroke-width="2"/><rect x="5.5" y="5.5" width="85" height="29" rx="7" fill="none" stroke="var(--brass)" stroke-width="0.8"/><text x="48" y="18" text-anchor="middle" font-size="9" letter-spacing="2" fill="var(--brass)">HALLMARKED</text><text x="48" y="29" text-anchor="middle" font-size="9.5" fill="var(--brass)">71fb8eb</text></svg><span>Built by the dev agent. Reviewed by the principal engineer. Fixed by the fixer. Written up by the librarian.</span></div>
+<div class="cols2"><p class="drop">Hallmark&#39;s reviewer had changed many times on judgement alone, and some changes that reached main were later reverted. This change adds hall eval, so each of those reverted changes can be run through today&#39;s reviewer as if it were a first review. A reviewer change can then be kept only when it catches more of the changes the loop got wrong.</p><p>For a person, hall eval lists the reverted items it would replay, and --dry-run shows that list without calling a model. A real run replays each case as a first review of the commit the original review saw, then scores both the old verdict and the new one against the files the revert touched. The runs count against the review budget and leave nothing on the closed item.</p><p>The review was long. The first round found that a replay could keep the old approval marker and turn into a review of only the later fixes, that the reviewer could be shown the lesson from the very case it was scoring, and that a merge-commit merge could leave an empty diff. Several tests did not pin the limit, the time window or the order, and the budget link was untested. Checks failed in three rounds, and the fixes landed over rounds four to six.</p><p>In round five the human was asked to decide, and a replay whose commit is its own fork point is now skipped with a stated reason. Round nine approved the final rebase. The human then pulled the change back to development, and it did not merge. One small gap remains: the decision index still ends without a trailing newline.</p></div>
+</article>
+<aside class="side">
+<section><h2>The verdicts, round by round</h2><div class="rounds"><div class="round"><span class="n">1</span><div class="sq"><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="M"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i><i class="t"></i></div><small>Changes requested. Replay reused old markers and lacked tests; not safe to ship.</small></div><div class="round"><span class="n">4</span><div class="sq"><i class="M"></i><i class="m"></i><i class="m"></i></div><small>Changes requested. Most findings fixed; a few tests and notes remained.</small></div><div class="round"><span class="n">5</span><div class="sq"><i class="M"></i></div><small>Changes requested and escalated to the human. The merge-commit skip held.</small></div><div class="round"><span class="n">6</span><div class="sq"><i class="z">nothing open</i></div><small>Approved. Snapshot tests now pin every field of the new reply.</small></div><div class="round"><span class="n">8</span><div class="sq"><i class="t"></i></div><small>Approved after a rebase merged main&#39;s security pass into the change.</small></div><div class="round"><span class="n">9</span><div class="sq"><i class="t"></i></div><small>Approved. Only the rebase conflicts were rechecked.</small></div></div><div class="key"><span><span class="sq"><i class="M"></i></span>major</span><span><span class="sq"><i class="m"></i></span>minor</span><span><span class="sq"><i class="t"></i></span>nit</span><span>open at each verdict</span></div></section>
+<section class="weather"><h3>Checks: some rain</h3>3 check runs failed along the way.<ul><li><span>cargo fmt --check</span><span class="bad">6 of 9</span></li><li><span>cargo clippy --all-targets -- -D warnin…</span><span>9 of 9</span></li><li><span>cargo test --all-targets</span><span>9 of 9</span></li><li><span>CI on the pull request</span><span>passed</span></li></ul></section>
+<section><h2>The day in brief</h2><ol class="brief"><li><time>21:01</time><span>The request came in.</span></li><li><time>21:11</time><span>Sent to review after 10 minutes in the workshop.</span></li><li><time>21:21</time><span>The reviewer sent it back with 10 findings.</span></li><li><time>21:25</time><span>The fixer fixed 10.</span></li><li><time>21:40</time><span>Checks failed in round 2.</span></li><li><time>21:41</time><span>The fixer fixed 9.</span></li><li><time>21:46</time><span>Checks failed in round 3.</span></li><li><time>21:59</time><span>The fixer fixed 10.</span></li><li><time></time><span>…</span></li><li><time>22:49</time><span>Pull request #147 opened.</span></li><li><time>23:03</time><span>CI passed on the pull request.</span></li><li><time>23:28</time><span>Reopened through its pull request.</span></li><li><time>23:36</time><span>Rebased onto main, and reviewed again.</span></li><li><time>23:36</time><span>Approved in round 9.</span></li><li><time>23:43</time><span>Rebased onto origin/main; the approval carried over.</span></li><li><time>23:43</time><span>The pull request was updated.</span></li><li><time>23:57</time><span>CI passed on the pull request.</span></li><li><time>23:57</time><span>The pull request merged.</span></li></ol><div class="label" style="margin-top:8px">Times in UTC</div></section>
+</aside>
+</div>
+<figure class="plate wide"><div class="frame dia"><svg viewBox="0 0 886 98" style="max-width:886px;min-width:min(886px,560px)" role="img" aria-label="Diagram: How a reverted change is replayed and scored"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0,0 L10,5 L0,10 z"/></marker></defs><g class="node"><rect x="6" y="30" width="136" height="58"/><text x="74" y="55">Reverted change</text><text class="s" x="74" y="73">merged PR, then rever…</text></g><g class="node"><rect x="252" y="30" width="136" height="58"/><text x="320" y="55">First review</text><text class="s" x="320" y="73">the commit it saw</text></g><g class="node"><rect x="498" y="30" width="136" height="58"/><text x="566" y="55">Replay review</text><text class="s" x="566" y="73">round 1, no history</text></g><g class="node"><rect x="744" y="30" width="136" height="58"/><text x="812" y="55">Score verdicts</text><text class="s" x="812" y="73">against revert files</text></g><path class="edge" d="M142,59 H250" marker-end="url(#ah)"/><text class="e" x="197" y="51">its first review</text><path class="edge" d="M388,59 H496" marker-end="url(#ah)"/><text class="e" x="443" y="51">same commit</text><path class="edge" d="M634,59 H742" marker-end="url(#ah)"/><text class="e" x="689" y="51">blocking findings</text></svg></div><figcaption><b>Plate I.</b> How a reverted change is replayed and scored</figcaption></figure>
+<section class="section"><header><h2>What the reviewer caught</h2><span class="label">10 settled · 1 still open</span></header><div class="caught"><div class="desk"><h3>Correctness</h3><div class="story"><h4>A replay could turn into a review of only the later fixes</h4><p>The replay kept the item&#39;s approval marker, so a case with several rounds was judged only on its fixes. The replay now clears that marker and reviews the change as a first review.</p><div class="tag"><span class="sev M">Blocker</span><span class="ok">Fixed in round 4</span><span class="mono">F1</span></div></div><div class="story"><h4>A merge-commit merge made a replay review nothing</h4><p>When the merged commit is already in the base, the replay had an empty diff and counted as a miss for the wrong reason. Such cases are now skipped and the reply says why.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 5</span><span class="mono">F6</span></div></div><div class="story"><h4>Items with no review vanished after the limit was applied</h4><p>A limit of ten could return nine cases with no explanation, and naming an item without a review said nothing was wrong. Items with no review are now dropped before the limit, and naming one is refused.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 5</span><span class="mono">F7</span></div></div><div class="story"><h4>A fallback described in a comment did not exist in the code</h4><p>The comment promised a fallback to the change&#39;s own files that the code never took. The comment now matches the code, and the reply says when the coarser rule was used.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 4</span><span class="mono">F8</span></div></div></div><div class="desk"><h3>Tests and evidence</h3><div class="story"><h4>Tests did not pin the case limit, the time window or the order</h4><p>Deleting the limit, the window or the newest-first sort left every test green. A test with three reverts of different ages now fails if any of them is removed.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 4</span><span class="mono">F3</span></div></div><div class="story"><h4>Eval runs were not shown to answer to the review budget</h4><p>Removing the rule that maps eval runs to the review budget went unnoticed. A test now pins that eval runs are capped like reviews.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 4</span><span class="mono">F4</span></div></div></div><div class="desk"><h3>Design</h3><div class="story"><h4>The reviewer could be shown the lesson from the case being scored</h4><p>A lesson distilled from the revert itself could reach the replay&#39;s briefing and inflate the score. Learnings sourced from the case item are now dropped before the briefing is built.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 4</span><span class="mono">F2</span></div></div><div class="story"><h4>A dead line was removed from the review request</h4><p>A call whose result was discarded did nothing and was removed. No behaviour changed.</p><div class="tag"><span class="sev t">Nit</span><span class="ok">Fixed in round 4</span><span class="mono">F10</span></div></div></div><div class="desk"><h3>House rules</h3><div class="story"><h4>The new reply shapes had no snapshot test</h4><p>Renaming a field such as the one that counts catches between runs would not have failed anything. Snapshots now pin every field of the dry-run and replay replies.</p><div class="tag"><span class="sev M">Major</span><span class="ok">Fixed in round 6</span><span class="mono">F5</span></div></div><div class="story"><h4>Amended decision records did not name the amending one</h4><p>The index showed the amendment, but the records&#39; own status lines did not. Both now name the amending decision, as earlier amended records do.</p><div class="tag"><span class="sev m">Minor</span><span class="ok">Fixed in round 4</span><span class="mono">F9</span></div></div></div></div></section>
+<div class="lower"><section class="section"><header><h2>Corrections</h2><span class="label">Still open</span></header><div class="corr"><p>These were small enough that the item could ship with them open. Each one is a candidate for a follow-up item.</p><ol><li>The decision index still lacks a trailing newline. <span class="mono">F11</span></li></ol></div></section><section class="section"><header><h2>From the Library</h2><span class="label">8 lessons</span></header><div class="library"><div class="lesson"><span class="id">L-0384</span><p>A replayed review of an earlier round must clear the item&#39;s hallmark_sha, or prepare turns it into a rebase review of later fixes.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0385</span><p>An eval replay&#39;s briefing must drop learnings sourced from the case item itself, both from scope matches and from search hits.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0386</span><p>Eval cases must be filtered for eligibility before --limit, and a case skipped for its fork point must say so.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0387</span><p>A scoring rule that falls back to a coarser test, such as counting any blocking finding when the revert is not local, must say so in the reply.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0388</span><p>A new run name that a budget cap should govern must get its own arm in budget role_of, and a test must assert that arm.</p><small>A rule, kept</small></div><div class="lesson"><span class="id">L-0223</span><p>An ADR that amends or supersedes another must add a pointer to the amended record&#39;s own Status line, including when it is superseded only in part.</p><small>A rule, kept</small></div><p class="lesson-more">And 2 more: <span class="mono">L-0389, L-0390</span></p></div></section></div>
+<section class="section"><header><h2>The ledger</h2><span class="label">What this edition cost</span></header><div class="ledger-wrap"><table><thead><tr><th>Who</th><th>Model</th><th>What they did</th><th class="num">Cost</th><th style="width:28%"></th></tr></thead><tbody><tr><td>Principal engineer</td><td>Opus</td><td>6 reviews</td><td class="num">$2.75</td><td><span class="bar" style="width:100.0%"></span></td></tr><tr><td>Fixer</td><td>Sonnet</td><td>5 rounds of fixes, 10 findings</td><td class="num">$2.32</td><td><span class="bar" style="width:84.3%"></span></td></tr><tr><td>Librarian</td><td>Haiku</td><td>Lessons, and this page</td><td class="num">$0.03</td><td><span class="bar" style="width:1.1%"></span></td></tr></tbody><tfoot><tr><td colspan="3">Total</td><td class="num">$5.10</td><td></td></tr></tfoot></table></div></section>
+<div class="dispatch"><div><span class="label">Pull request</span><b>#147</b>merged</div><div><span class="label">Commits</span><b>7</b>5 by the fixer</div><div><span class="label">Review</span><b>6 rounds</b>0 rejected</div><div><span class="label">Findings</span><b>11</b>10 fixed, 1 open</div></div>
+<footer class="colophon"><span>Written by the librarian from 132 journal events · <span class="mono">hall log H-0105</span></span><span>Printed by hall 0.3.68 (d83d69e)</span></footer>
+</div>
+</body>
+</html>
