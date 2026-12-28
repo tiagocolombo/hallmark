@@ -483,13 +483,21 @@ pub struct GhMerge {
     pub mergeable: String,
     #[serde(default, rename = "headRefOid")]
     pub head_oid: String,
+    #[serde(default, rename = "baseRefName")]
+    pub base: String,
 }
 
-/// `gh pr view <pr> --json state,mergeable,headRefOid`.
+/// `gh pr view <pr> --json state,mergeable,headRefOid,baseRefName`.
 pub fn pr_merge(dir: &Path, pr: &str) -> Result<GhMerge> {
     let out = crate::process::command(gh()?)
         .current_dir(dir)
-        .args(["pr", "view", pr, "--json", "state,mergeable,headRefOid"])
+        .args([
+            "pr",
+            "view",
+            pr,
+            "--json",
+            "state,mergeable,headRefOid,baseRefName",
+        ])
         .output()?;
     if !out.status.success() {
         return Err(HallError::new(

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::c_support::*;
 use crate::common::{Env, commit_file, git, p};
+use hallmark::event::Body;
 use serde_json::{Value, json};
 
 const URL: &str = "https://github.com/acme/app/pull/1";
@@ -1683,4 +1684,147 @@ fn a_ci_fix_run_gets_the_words() {
         "{prompt}"
     );
     assert_eq!(events(&env, &id, "reasons_delivered")[0]["to"], "delivery");
+}
+
+/// Two items, the second stacked on the first, whose PR is shipped and then
+/// squash-merged; `main` changed the same file after. The second is at its
+/// hallmarked commit. Returns the first's commit and the second item.
+fn stack_with_merged_lower(env: &Env, gh: &Path) -> (String, String, PathBuf) {
+    remote_with_main(env);
+    let (lower, lower_wt, below) = hallmarked_item(env, "Retry webhooks");
+    let branch = git(&lower_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&lower_wt, &["push", "-q", "origin", &branch]);
+    let shipped = Body::Shipped {
+        sha: below.clone(),
+        pr_url: Some(URL.into()),
+    };
+    append(env, &lower, "shipper", shipped);
+    pr(gh, "OPEN", "MERGEABLE", &below);
+    let hall = |args: &[&str]| -> Value {
+        let mut cmd = env.cmd(&env.repo);
+        let out = cmd.env("HALL_GH", gh).arg("--json").args(args).output();
+        serde_json::from_slice(&out.unwrap().stdout).unwrap()
+    };
+    let r = hall(&["new", "Use retries", "--backlog", "--after", &lower]);
+    let id = r["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_string();
+    let r = hall(&["start", &id]);
+    assert_eq!(r["base"], branch.as_str(), "{r}");
+    let wt = PathBuf::from(r["worktree"].as_str().unwrap());
+    commit_file(&wt, "use.rs", "fn used() {}\n");
+    assert_eq!(env.hall(&wt, &["ready"]).code, 0);
+    approve(env, &id, &wt, 1, vec![], counts(0, 0, 0, 0));
+
+    main_moves(
+        env,
+        "retry.rs",
+        "fn retry() { /* squashed, then changed */ }\n",
+    );
+    let merged = Body::Delivered {
+        pr_url: URL.into(),
+        outcome: "merged".into(),
+    };
+    append(env, &lower, "delivery", merged);
+    (below, id, wt)
+}
+
+fn base_of(env: &Env, id: &str) -> Value {
+    env.hall(&env.repo, &["status", id]).json["base"].clone()
+}
+
+/// The branch holds the item's own commit on `main`, not the merged ones.
+fn only_its_own_commit_on_main(wt: &Path) {
+    let log = git(wt, &["log", "--format=%s", "origin/main..HEAD"]);
+    assert_eq!(log, "change use.rs");
+    let retry = std::fs::read_to_string(wt.join("retry.rs")).unwrap();
+    assert!(retry.contains("then changed"), "{retry}");
+}
+
+#[test]
+fn a_stacked_item_ships_onto_main_once_the_pr_below_merged() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (below, id, wt) = stack_with_merged_lower(&env, &gh);
+    pr(&gh, "MERGED", "UNKNOWN", &below);
+    let step = pass(&env, &gh, "shipper", json!([]));
+    assert_eq!(state(&env, &id), "closed", "{step}");
+    let moved = events(&env, &id, "retargeted");
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["below"], below.as_str());
+    assert_eq!(base_of(&env, &id), "main");
+    only_its_own_commit_on_main(&wt);
+}
+
+/// It shipped first, and the PR below merged after: the watch sees GitHub
+/// point its PR at `main`, and rebases it like any other from then on.
+#[test]
+fn a_shipped_stacked_item_moves_onto_main_when_its_pr_does() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (_, id, wt) = stack_with_merged_lower(&env, &gh);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let lower = base_of(&env, &id);
+    let shipped = Body::Shipped {
+        sha: head.clone(),
+        pr_url: Some(URL.replace("/1", "/2")),
+    };
+    append(&env, &id, "shipper", shipped);
+
+    // Still pointed at the merged branch, or at some other one: no change.
+    let file = gh.parent().unwrap().join("pr.json");
+    for base in [lower.as_str().unwrap(), "release"] {
+        pr(&gh, "OPEN", "MERGEABLE", &head);
+        let v = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, v.replace("\"main\"", &format!("\"{base}\""))).unwrap();
+        forget(&env);
+        pass(&env, &gh, "delivery-watch", json!([]));
+        assert_eq!(base_of(&env, &id), lower);
+    }
+
+    pr(&gh, "OPEN", "CONFLICTING", &head);
+    forget(&env);
+    let step = pass(&env, &gh, "delivery-watch", json!([]));
+    assert!(
+        step["what"].as_str().unwrap().contains("moved onto main"),
+        "{step}"
+    );
+    assert_eq!(base_of(&env, &id), "main");
+    // Read again at once, now as an item on main: the conflict is seen, and
+    // rebased without a model run.
+    pass(&env, &gh, "delivery-watch", json!([]));
+    assert_eq!(events(&env, &id, "rebase_requested")[0]["onto"], "main");
+    pass(&env, &gh, "delivery", json!([]));
+    assert!(env.fake_calls().is_empty());
+    only_its_own_commit_on_main(&wt);
+    assert_eq!(events(&env, &id, "retargeted").len(), 1);
+}
+
+/// While the PR below is open, pointing this one at `main` by hand would
+/// bring that one's commits along: the item stays stacked.
+#[test]
+fn a_stacked_item_stays_while_the_pr_below_is_open() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    remote_with_main(&env);
+    let (_, lower_wt, _) = hallmarked_item(&env, "Retry webhooks");
+    let branch = git(&lower_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let (id, _, sha) = hallmarked_item(&env, "Use retries");
+    let from = Body::Retargeted {
+        base: branch.clone(),
+        below: None,
+    };
+    append(&env, &id, "test", from);
+    let shipped = Body::Shipped {
+        sha: sha.clone(),
+        pr_url: Some(URL.into()),
+    };
+    append(&env, &id, "shipper", shipped);
+    pr(&gh, "OPEN", "MERGEABLE", &sha);
+    assert_eq!(
+        pass(&env, &gh, "delivery-watch", json!([]))["progress"],
+        "idle"
+    );
+    assert_eq!(base_of(&env, &id), branch);
 }

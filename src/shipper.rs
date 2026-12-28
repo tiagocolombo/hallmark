@@ -112,13 +112,13 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
     // works while the PR is open.
     let mut base = item.base.clone();
     if item.base != repo.config.base
-        && let Some(url) = repo
+        && let Some(lower) = repo
             .index()?
             .items(true)?
             .into_iter()
             .find(|i| i.branch == item.base)
-            .and_then(|i| i.pr_url)
-        && let Ok(state) = crate::gh::pr_state(&repo.main_root, &url)
+        && let Some(url) = &lower.pr_url
+        && let Ok(state) = crate::gh::pr_state(&repo.main_root, url)
         && !state.is_empty()
         && state != "OPEN"
     {
@@ -129,6 +129,7 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
                 repo.config.base
             ));
             base = repo.config.base.clone();
+            crate::delivery::retarget(repo, ACTOR, item, &lower)?;
         } else {
             return held(
                 repo,
@@ -549,14 +550,7 @@ fn freshen(
         // No base to rebase onto here; the ship command finds out.
         return Ok(Fresh::Ship(head.to_string()));
     };
-    // A stack whose lower PR merged ships into the configured base: replay
-    // only this item's commits, the ones since the old base branch.
-    let upstream =
-        if base != item.base && git::rev(wt, &format!("refs/heads/{}", item.base)).is_some() {
-            format!("refs/heads/{}", item.base)
-        } else {
-            target.git_ref.clone()
-        };
+    let upstream = crate::delivery::upstream(repo, id, wt, &target)?;
     let rebased = crate::delivery::rebase(wt, &target.git_ref, &upstream)?;
     let (from, to, old_base) = match rebased {
         crate::delivery::Rebased::UpToDate => return Ok(Fresh::Ship(head.to_string())),

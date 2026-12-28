@@ -553,6 +553,15 @@ pub enum Body {
         /// The PR's head the merge was matched against.
         sha: String,
     },
+    /// The PR the item was stacked on merged, so the item goes on `base`
+    /// from now on.
+    Retargeted {
+        base: String,
+        /// The merged branch's last commit: what is above it is the item's
+        /// own, and all a rebase replays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        below: Option<String>,
+    },
     /// A project on the `local` target: the hallmarked commit was merged
     /// into `base` on this machine (ADR 0083), which ships and delivers the
     /// item in one step. `sha` is the base's commit after the merge.
@@ -706,6 +715,7 @@ impl Body {
             Body::CiFixDeclined { .. } => "ci_fix_declined",
             Body::PrMerged { .. } => "pr_merged",
             Body::MergedLocally { .. } => "merged_locally",
+            Body::Retargeted { .. } => "retargeted",
             Body::Delivered { .. } => "delivered",
             Body::Reverted { .. } => "reverted",
             Body::WorktreeRemoved { .. } => "worktree_removed",
@@ -1042,6 +1052,9 @@ impl Body {
             }
             Body::PrMerged { pr_url, sha } => format!("merged {} · {pr_url}", short(sha)),
             Body::MergedLocally { sha, base } => format!("merged into {base} · {}", short(sha)),
+            Body::Retargeted { base, .. } => {
+                format!("moved onto {base}: the PR it was stacked on merged")
+            }
             Body::Delivered { pr_url, outcome } => format!("PR {outcome} · {pr_url}"),
             Body::Reverted {
                 base,
@@ -1452,6 +1465,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             }
             Body::CiFixDeclined { reason, .. } => item.ci_declined = Some(reason.clone()),
             Body::PrMerged { sha, .. } => item.merged = Some(sha.clone()),
+            Body::Retargeted { base, .. } => item.base = base.clone(),
             Body::MergedLocally { sha, .. } => {
                 item.merged = Some(sha.clone());
                 item.delivered = Some("merged".into());

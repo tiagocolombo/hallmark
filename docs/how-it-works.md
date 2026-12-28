@@ -355,6 +355,8 @@ it waits for, but it has no branch yet, so nothing goes stale while it waits.
 - When one thing it waits for has merged and another's PR is still open, it
   stacks only on a branch that already has the merged work. A stacked PR merged
   into the branch below it counts once that one has merged too.
+- Once the PR a stacked item is on merges, the item goes on the configured
+  base, and a rebase replays only its own commits.
 - An item that waits for one not finished can't start.
 - At most three items are in progress at once (`[plan] wip`), so work gets
   finished before more is opened. `--force` passes the limit once.
