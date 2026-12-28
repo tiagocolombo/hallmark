@@ -612,8 +612,8 @@ pub enum DaemonAction {
         #[arg(long)]
         once: bool,
         /// Only these workers (comma-separated): watchman, resume, planner,
-        /// assayer, fixer, builder, shipper, delivery, delivery-watch, merger, ci,
-        /// sweeper, reverts, librarian, notify.
+        /// autopilot, assayer, fixer, builder, shipper, delivery, delivery-watch,
+        /// merger, ci, sweeper, reverts, librarian, notify.
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         /// Only this repository (default: every registered repo; with

@@ -811,3 +811,204 @@ mod stacked {
         assert_eq!(r["base"], "main", "{r}");
     }
 }
+
+/// One pass of the daemon's autopilot.
+fn autopilot(env: &Env) -> Value {
+    // No steps: any model run would be an error.
+    let script = env.script(json!([]));
+    let args = ["daemon", "run", "--once", "--only", "autopilot"];
+    let r = env.hall_fake(&env.repo, &script, &args);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(env.fake_calls().is_empty());
+    r.json["steps"][0].clone()
+}
+
+fn state(env: &Env, id: &str) -> String {
+    let r = ok(env, &["status", id]);
+    r.json["state"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn autopilot_starts_the_backlog_in_order_within_the_limit() {
+    let env = Env::initialized();
+    wip(&env, 2);
+    let later = add(&env, "Later", &[]);
+    let first = add(&env, "First", &[]);
+    let after = add(&env, "After", &["--after", &first]);
+    let second = add(&env, "Second", &[]);
+    ok(&env, &["plan", "prioritize", &later, "later"]);
+    ok(&env, &["plan", "prioritize", &after, "now"]);
+
+    // An existing repository is on assisted: nothing starts, and nothing
+    // starts on manual either.
+    let level = ok(&env, &["config", "get", "autopilot"]).json["entries"][0].clone();
+    assert_eq!(
+        (&level["value"], &level["source"]),
+        (&json!("assisted"), &json!("default"))
+    );
+    assert_eq!(autopilot(&env)["progress"], "idle");
+    ok(&env, &["config", "set", "autopilot", "manual"]);
+    assert_eq!(autopilot(&env)["progress"], "idle");
+
+    // `after` comes first but waits for `first`, so it is skipped.
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let step = autopilot(&env);
+    assert!(step["what"].as_str().unwrap().contains(&first), "{step}");
+    let started = env.journal(&first).pop().unwrap();
+    assert_eq!(
+        (&started["event"], &started["actor"]),
+        (&json!("started"), &json!("autopilot"))
+    );
+    autopilot(&env);
+    assert_eq!(state(&env, &second), "development");
+
+    // Two are in progress: the next waits until a place frees up.
+    assert_eq!(autopilot(&env)["progress"], "idle");
+    assert_eq!(state(&env, &after), "backlog");
+    ok(&env, &["drop", &first, "--reason", "not needed"]);
+    autopilot(&env);
+    assert_eq!(state(&env, &after), "development");
+    assert_eq!(autopilot(&env)["progress"], "idle");
+
+    // 0: no limit.
+    ok(&env, &["config", "set", "plan.wip", "0"]);
+    autopilot(&env);
+    assert_eq!(state(&env, &later), "development");
+}
+
+#[test]
+fn an_item_that_cannot_start_is_held_and_the_next_one_starts() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let stuck = add(&env, "Stuck", &[]);
+    let next = add(&env, "Next", &[]);
+    let branch = format!("hm/{stuck}-stuck");
+    git(&env.repo, &["branch", &branch]);
+
+    let step = autopilot(&env);
+    assert!(step["what"].as_str().unwrap().contains("held"), "{step}");
+    assert_eq!(state(&env, &stuck), "backlog");
+    let step = autopilot(&env);
+    assert!(step["what"].as_str().unwrap().contains(&next), "{step}");
+    // It says how to clear it, and offers nothing that refuses it.
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(
+        inbox.contains(&format!("git branch -D {branch}")),
+        "{inbox}"
+    );
+    for reply in [inbox, ok(&env, &["status", &stuck]).json.to_string()] {
+        assert!(reply.contains(&format!("hall start {stuck}")), "{reply}");
+        assert!(reply.contains(&format!("hall drop {stuck}")), "{reply}");
+        assert!(!reply.contains("pull-back"), "{reply}");
+    }
+    // Held, it isn't tried again until someone releases it.
+    assert_eq!(autopilot(&env)["progress"], "idle");
+    git(&env.repo, &["branch", "-D", &branch]);
+    ok(&env, &["retry", &stuck, "--reason", "removed the branch"]);
+    autopilot(&env);
+    assert_eq!(state(&env, &stuck), "development");
+}
+
+#[test]
+fn an_item_whose_worktree_fails_is_held_once_another_starts() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let stuck = add(&env, "Stuck", &[]);
+    let next = add(&env, "Next", &[]);
+    leftover(&env, &stuck);
+
+    let step = autopilot(&env);
+    let what = step["what"].as_str().unwrap();
+    assert!(what.contains(&format!("{stuck} held")), "{step}");
+    assert_eq!(state(&env, &next), "development");
+    assert_eq!(state(&env, &stuck), "backlog");
+    // The advice is what clears it, not the command's own checks.
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(inbox.contains("couldn't start"), "{inbox}");
+    assert!(
+        inbox.contains(&format!("then run `hall retry {stuck}`")),
+        "{inbox}"
+    );
+    assert!(!inbox.contains("To clear it"), "{inbox}");
+}
+
+/// A folder left where an item's worktree goes, so its start fails.
+fn leftover(env: &Env, id: &str) {
+    let name = env.repo.file_name().unwrap().to_string_lossy();
+    let folder = env.repo.with_file_name(format!("{name}-{id}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("left"), "x").unwrap();
+}
+
+#[test]
+fn one_look_tries_a_third_item_after_two_fail() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let ids = ["A", "B", "C"].map(|t| add(&env, t, &[]));
+    leftover(&env, &ids[0]);
+    leftover(&env, &ids[1]);
+
+    let step = autopilot(&env);
+    let what = step["what"].as_str().unwrap();
+    for id in &ids[..2] {
+        assert!(what.contains(&format!("{id} held")), "{step}");
+    }
+    assert_eq!(state(&env, &ids[2]), "development");
+}
+
+#[test]
+fn the_next_look_begins_behind_three_that_failed() {
+    let env = Env::initialized();
+    wip(&env, 0);
+    let ids = ["A", "B", "C", "D", "E"].map(|t| add(&env, t, &[]));
+    for id in &ids[..3] {
+        leftover(&env, id);
+    }
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let mut after = None;
+    let mut look = || hallmark::commands::start::on_autopilot(&repo, &mut after);
+
+    // Three at most: the fourth isn't tried, and nothing is held.
+    assert!(look().is_err());
+    assert_eq!(state(&env, &ids[3]), "backlog");
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(!inbox.contains("couldn't start"), "{inbox}");
+
+    assert!(look().unwrap().unwrap().1);
+    assert_eq!(state(&env, &ids[3]), "development");
+    // Back in order: the three get another try, then the fifth its turn.
+    assert!(look().is_err());
+    assert!(look().unwrap().unwrap().1);
+    assert_eq!(state(&env, &ids[4]), "development");
+}
+
+#[test]
+fn a_failure_every_item_would_hit_holds_none_of_them() {
+    let env = Env::initialized();
+    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    let a = add(&env, "A", &[]);
+    let b = add(&env, "B", &[]);
+    let f = env.repo.join(".hallmark.toml");
+    let good = std::fs::read_to_string(&f).unwrap_or_default();
+    let broken: Vec<&str> = good
+        .lines()
+        .map(|l| match l.starts_with("worktree =") {
+            true => "worktree = \"exit 1\"",
+            false => l,
+        })
+        .collect();
+    std::fs::write(&f, broken.join("\n")).unwrap();
+
+    for _ in 0..2 {
+        let step = autopilot(&env);
+        assert!(step["error"].is_string(), "{step}");
+    }
+    let inbox = ok(&env, &["inbox"]).json.to_string();
+    assert!(!inbox.contains("couldn't start"), "{inbox}");
+
+    std::fs::write(&f, good).unwrap();
+    autopilot(&env);
+    autopilot(&env);
+    assert_eq!(state(&env, &a), "development");
+    assert_eq!(state(&env, &b), "development");
+}

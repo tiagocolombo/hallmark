@@ -13,7 +13,7 @@ use crate::cli::StartArgs;
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::Body;
 use crate::git;
-use crate::item::{Item, ItemId, State};
+use crate::item::{HoldKind, Item, ItemId, State};
 use crate::journal::ev;
 use crate::output::{Render, Response};
 use crate::paths;
@@ -113,7 +113,7 @@ pub fn start(cwd: &Path, a: StartArgs) -> Result<Response> {
     let at = Lookup::new(&repo)?
         .start(&item)?
         .map_err(|b| waiting(item.id, &b))?;
-    let (item, started) = begin(&repo, &item, &at, a.force)?;
+    let (item, started) = begin(&repo, &item, &at, a.force, &actor())?;
     if !started {
         return already(&repo, item);
     }
@@ -138,7 +138,7 @@ pub fn next(repo: &Repo) -> Result<Response> {
             Ok(at) => {
                 crate::repo::deny_worker("next --start", item.id)?;
                 // Taken by another session meanwhile: the next one.
-                if let (item, true) = begin(repo, item, &at, false)? {
+                if let (item, true) = begin(repo, item, &at, false, &actor())? {
                     return Ok(reply(repo, item, Some(at)));
                 }
             }
@@ -153,6 +153,90 @@ pub fn next(repo: &Repo) -> Result<Response> {
         waiting,
     };
     Ok(Response::new(StartReply::Nothing(out), next))
+}
+
+/// How many items whose start fails one look tries.
+const TRIES: usize = 3;
+
+/// [`next`] for the daemon (ADR 0084): what it did, and whether an item
+/// started. None when nothing can start. An item whose branch is already
+/// there is held with the reason and how to clear it, so the ones behind it
+/// aren't stuck; held items are skipped. After any other failure the next
+/// item is tried, [`TRIES`] at most: when one starts, the failure was the
+/// failed item's own, and it is held too. When none does, it may hit every
+/// item, such as a broken worktree command: nothing is held, and the first
+/// error is returned. `after` then names the last one tried, and the next look
+/// begins behind it, so items that always fail don't block the rest. Those
+/// aren't held: what failed for all of them may since have been put right.
+pub fn on_autopilot(repo: &Repo, after: &mut Option<ItemId>) -> Result<Option<(String, bool)>> {
+    let who = crate::autopilot::ACTOR;
+    let items = repo.index()?.items(false)?;
+    let mut lookup = Lookup::new(repo)?;
+    let mut failed: Vec<(ItemId, HallError)> = Vec::new();
+    let mut queue = backlog::ordered(&items);
+    let last = after.take();
+    if let Some(i) = queue.iter().position(|item| Some(item.id) == last) {
+        queue.rotate_left(i + 1);
+    }
+    for item in queue {
+        if item.hold.is_some() {
+            continue;
+        }
+        let Ok(at) = lookup.start(item)? else {
+            continue;
+        };
+        match begin(repo, item, &at, false, who) {
+            Ok((_, true)) => {
+                let mut what = format!("{} started {}", item.id, at.reason);
+                for (id, e) in &failed {
+                    what.push_str(&format!("; {}", hold(repo, *id, e)?));
+                }
+                return Ok(Some((what, true)));
+            }
+            // Taken by a session meanwhile: the next one.
+            Ok((_, false)) => {}
+            Err(e) if e.code == ErrorCode::WipFull => break,
+            // The one failure that is surely the item's own: see `checkout`.
+            Err(e) if e.code == ErrorCode::WrongState => {
+                return Ok(Some((hold(repo, item.id, &e)?, false)));
+            }
+            Err(e) => {
+                failed.push((item.id, e));
+                if failed.len() == TRIES {
+                    break;
+                }
+            }
+        }
+    }
+    *after = failed.last().map(|(id, _)| *id);
+    match failed.into_iter().next() {
+        Some((_, e)) => Err(e),
+        None => Ok(None),
+    }
+}
+
+/// Holds a backlog item the daemon couldn't start, and says what it did.
+fn hold(repo: &Repo, id: ItemId, e: &HallError) -> Result<String> {
+    let mut reason = format!("it couldn't start: {}", e.message);
+    // Only a branch left behind comes with steps that clear it.
+    if e.code == ErrorCode::WrongState {
+        reason.push_str(&format!(". To clear it: {}", e.next.join("; ")));
+    } else {
+        reason.push_str(&format!(". Fix what it names, then run `hall retry {id}`"));
+    }
+    let what = format!("{id} held: {reason}");
+    repo.hall.with_repo_lock(|| {
+        // A session may have started it meanwhile.
+        if repo.hall.load_item(id)?.state != State::Backlog {
+            return Ok(());
+        }
+        let kind = HoldKind::Other;
+        let actor = crate::autopilot::ACTOR;
+        let held = ev(actor, Some(id), Body::Held { kind, reason });
+        repo.hall.append_item(id, &held)?;
+        Ok(())
+    })?;
+    Ok(what)
 }
 
 /// Starting twice is fine; an item past development isn't started again.
@@ -235,7 +319,7 @@ fn waiting(id: ItemId, blockers: &[Blocker]) -> HallError {
 
 /// Makes the branch and worktree and records `started`. False when another
 /// session started the item first.
-fn begin(repo: &Repo, item: &Item, at: &Start, force: bool) -> Result<(Item, bool)> {
+fn begin(repo: &Repo, item: &Item, at: &Start, force: bool, who: &str) -> Result<(Item, bool)> {
     let base = match &at.stack {
         Some((_, branch)) => branch.clone(),
         None => repo.config.base.clone(),
@@ -264,7 +348,7 @@ fn begin(repo: &Repo, item: &Item, at: &Start, force: bool) -> Result<(Item, boo
                 }
             })?;
         let e = ev(
-            &actor(),
+            who,
             Some(item.id),
             Body::Started {
                 branch,

@@ -157,16 +157,22 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
         n.status = "held".into();
         n.doing = format!("Held in {} ({}): {}", item.state, h.kind.as_str(), h.reason);
         n.since = h.since;
-        n.actions = vec![
-            act(
-                format!("hall retry {id} --reason \"<why>\""),
-                "release the hold; the loop picks it up again",
-            ),
-            act(
+        n.actions = vec![act(
+            format!("hall retry {id} --reason \"<why>\""),
+            "release the hold; the loop picks it up again",
+        )];
+        // Not started: nothing to pull back.
+        if item.state == State::Backlog {
+            n.actions.extend([
+                act(format!("hall start {id}"), "start it yourself"),
+                act(format!("hall drop {id} --reason \"<why>\""), "abandon it"),
+            ]);
+        } else {
+            n.actions.push(act(
                 format!("hall pull-back {id}"),
                 "take it back to development",
-            ),
-        ];
+            ));
+        }
         if let Some(any) = after_failed_runs(h.kind, events) {
             n.actions.extend(failed_run(repo, item, any));
         }
@@ -295,7 +301,7 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
             ];
         }
         State::Backlog => {
-            // Not "queued": nothing starts it by itself.
+            // Not "queued": only a project on autopilot starts it by itself.
             n.status = "backlog".into();
             n.doing = match item.after.as_slice() {
                 [] => "In the backlog, not started".into(),

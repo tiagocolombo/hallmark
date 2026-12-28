@@ -632,11 +632,20 @@ impl Index {
                             default: None,
                             session: None,
                             since: h.since,
-                            answer_with: vec![
-                                format!("hall retry {} --reason \"<why>\"", item.id),
-                                format!("hall log {}", item.id),
-                                format!("hall pull-back {}", item.id),
-                            ],
+                            answer_with: {
+                                let mut a = vec![
+                                    format!("hall retry {} --reason \"<why>\"", item.id),
+                                    format!("hall log {}", item.id),
+                                ];
+                                // Not started: nothing to pull back.
+                                if item.state == State::Backlog {
+                                    a.push(format!("hall start {}", item.id));
+                                    a.push(format!("hall drop {} --reason \"<why>\"", item.id));
+                                } else {
+                                    a.push(format!("hall pull-back {}", item.id));
+                                }
+                                a
+                            },
                             notice: false,
                         });
                     } else if let Some(since) = item.stuck_since {

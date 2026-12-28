@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::init::{Autopilot, Registry};
 use crate::cli::{ConfigAction, ConfigArgs};
 use crate::config::{self, Tool, UserConfig};
 use crate::error::{ErrorCode, HallError, Result};
@@ -39,7 +40,7 @@ pub struct Entry {
     /// The value Hallmark uses; null when unset with no default.
     pub value: Value,
     /// Where the value comes from: default, repo, user, env (a `HALL_*`
-    /// variable) or path (a tool found on PATH).
+    /// variable), path (a tool found on PATH) or project (the registry).
     pub source: String,
     pub kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +334,13 @@ fn list(cwd: &Path, prefix: Option<&str>, user: bool) -> Result<Response> {
             .collect();
         out.extend(entries(&f, Scope::Repo, &keys));
     }
+    if let Some(r) = f
+        .repo
+        .as_ref()
+        .filter(|_| repo_scope && matches(&autopilot_key()))
+    {
+        out.push(autopilot_entry(r));
+    }
     let keys: Vec<Key> = settings::keys(Scope::User)
         .into_iter()
         .filter(matches)
@@ -355,7 +363,73 @@ fn list(cwd: &Path, prefix: Option<&str>, user: bool) -> Result<Response> {
     Ok(Response::new(f.out("list", false, out), next))
 }
 
+/// The project's autopilot level is a setting too, but it lives in the
+/// project registry (ADR 0080), not in a file someone else's clone reads.
+const AUTOPILOT: &str = "autopilot";
+
+fn autopilot_key() -> Key {
+    Key {
+        key: AUTOPILOT.into(),
+        kind: Kind::Choice,
+        help: Some(
+            "Who starts backlog items: on autopilot the daemon does, within plan.wip; on \
+             assisted and manual you do (ADR 0084)"
+                .into(),
+        ),
+        values: ["manual", "assisted", "autopilot"].map(String::from).into(),
+    }
+}
+
+fn autopilot_entry(repo: &Repo) -> Entry {
+    let k = autopilot_key();
+    let level = crate::autopilot::level(repo);
+    let chosen = Registry::load()
+        .by_path(&repo.main_root)
+        .is_some_and(|r| r.autopilot != r.origin.autopilot());
+    Entry {
+        key: k.key,
+        scope: Scope::Repo,
+        value: serde_json::to_value(level).unwrap_or_default(),
+        source: if chosen { "project" } else { "default" }.into(),
+        kind: k.kind,
+        help: k.help,
+        values: k.values,
+    }
+}
+
+/// `hall config get|set|unset autopilot`; `value` as in [`set`].
+fn autopilot(cwd: &Path, action: &str, value: Option<&[String]>) -> Result<Response> {
+    let repo = Repo::discover(cwd)?;
+    let mut changed = false;
+    if action != "get" {
+        repo.require_init()?;
+        let level = value
+            .map(|v| settings::parse(&autopilot_key(), v))
+            .transpose()
+            .map_err(|e| HallError::usage(e).next(["hall config get autopilot"]))?
+            .and_then(|v| v.as_str().map(str::to_string))
+            .and_then(|s| serde_json::from_value::<Autopilot>(s.into()).ok());
+        changed = Registry::update(&repo.main_root, |r| {
+            r.autopilot = level.unwrap_or(r.origin.autopilot());
+        })?
+        .ok_or_else(|| {
+            HallError::usage("this repository isn't a registered project").next([format!(
+                "hall project add {}",
+                super::new::shell_quote(&paths::display(&repo.main_root))
+            )])
+        })?;
+    }
+    let e = vec![autopilot_entry(&repo)];
+    Ok(Response::new(
+        Files::load(cwd).out(action, changed, e),
+        vec!["hall config set autopilot <level>".to_string()],
+    ))
+}
+
 fn get(cwd: &Path, name: &str, user: bool) -> Result<Response> {
+    if name.trim() == AUTOPILOT && !user {
+        return autopilot(cwd, "get", None);
+    }
     let (scope, key) = route(cwd, name, user)?;
     let f = Files::load(cwd);
     if scope == Scope::Repo && f.repo.is_none() {
@@ -383,6 +457,9 @@ fn set(cwd: &Path, name: &str, value: Option<&[String]>, user: bool) -> Result<R
             format!("`hall config {action}` doesn't run inside a Hallmark agent run"),
         )
         .next(["hall config list"]));
+    }
+    if name.trim() == AUTOPILOT && !user {
+        return autopilot(cwd, action, value);
     }
     let (scope, key) = route(cwd, name, user)?;
     let parsed = value

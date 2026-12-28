@@ -708,6 +708,16 @@ impl Write for Stream {
     }
 }
 
+impl Drop for Stream {
+    /// Unlocks rather than only closing: a child another thread is starting
+    /// holds a copy of the descriptor until it execs, and the lock with it.
+    fn drop(&mut self) {
+        if let Some(l) = &self._lock {
+            let _ = fs4::FileExt::unlock(l);
+        }
+    }
+}
+
 /// Appends the `hall_run_end` line, on a line of its own.
 fn end_stream(mut f: Stream, o: &RunOutcome) {
     let _ = f.write_all(o.end_text().as_bytes());
@@ -2044,7 +2054,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn streaming(dir: &Path, timeout_secs: u64) -> RunRequest {
         RunRequest {
             role: "reviewer".into(),
@@ -2122,6 +2131,18 @@ mod tests {
             ]
         );
         assert_eq!(writer_gone(&stream), Some(true));
+    }
+
+    #[test]
+    fn a_finished_writer_frees_its_lock_though_a_copy_is_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = streaming(dir.path(), 60);
+        let stream = open_stream(&req).unwrap();
+        // What a child being started by another thread holds.
+        let copy = stream._lock.as_ref().unwrap().try_clone().unwrap();
+        drop(stream);
+        assert_eq!(writer_gone(req.stream.as_ref().unwrap()), Some(true));
+        drop(copy);
     }
 
     #[cfg(unix)]

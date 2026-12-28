@@ -64,7 +64,7 @@ stateDiagram-v2
     direction LR
     [*] --> development: hall new / adopt
     [*] --> backlog: hall new --backlog
-    backlog --> development: hall start
+    backlog --> development: hall start, or the daemon on autopilot
     backlog --> dropped: hall drop --reason
     development --> checks: agent - hall propose-ready, nothing to confirm
     development --> awaiting_you: agent - hall propose-ready --ask
@@ -338,9 +338,9 @@ decision. If it is interrupted, run it again: nothing is made twice.
 ## The backlog
 
 Work you want but won't start now goes to the backlog: `hall new "<request>"
---backlog`. The item is planned like any other and keeps its criteria,
-priority, estimate and what it waits for, but it has no branch yet, so
-nothing goes stale while it waits.
+--backlog` (on autopilot the daemon starts it by itself, see below). The item
+is planned like any other and keeps its criteria, priority, estimate and what
+it waits for, but it has no branch yet, so nothing goes stale while it waits.
 
 - `hall start H-0042` starts one, and `hall next --start` the next one that
   can start: `now` before `next` before `later`, then the oldest.
@@ -356,12 +356,22 @@ nothing goes stale while it waits.
 - An item that waits for one not finished can't start.
 - At most three items are in progress at once (`[plan] wip`), so work gets
   finished before more is opened. `--force` passes the limit once.
+- On autopilot, the daemon starts the next item by itself, in the same order
+  and within the same limit. Projects `hall project new` makes are on
+  autopilot; repositories you add are on `assisted`, where nothing starts by
+  itself. `hall config set autopilot autopilot` (or `assisted`, `manual`)
+  changes it, with no restart. An item whose branch is already there is held
+  for you, with how to clear it, and the next one starts. After any other
+  failure the daemon tries the next item, three at most. If one starts, the
+  failed ones are held with the reason. If none does, as with a broken
+  worktree command, nothing is held: the daemon logs it and tries again a
+  minute later, beginning with the items behind the ones that failed, and
+  comes back to those after.
 
 `hall status` and the Kanban view in `hall web` show the backlog. Opening an
 item there shows its story: the request, the acceptance criteria, the
 estimate and what it waits for (each with its state), with buttons to start it
-and set its priority. The daemon
-never starts an item from it.
+and set its priority.
 
 ## Parallel parts
 

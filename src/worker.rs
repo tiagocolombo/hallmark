@@ -58,6 +58,7 @@ pub const ORDER: &[(&str, Tick)] = &[
     ("watchman", crate::watchman::tick),
     ("resume", crate::resume::tick),
     ("planner", crate::replan::tick),
+    ("autopilot", crate::autopilot::tick),
     ("assayer", crate::assayer::tick),
     ("fixer", crate::fixer::tick),
     ("builder", crate::builder::tick),

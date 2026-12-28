@@ -44,6 +44,13 @@ defaults, along with keys only it has, such as `tools.*`. In Claude Code, ask
 Claude to "set up Hallmark" and the
 `hallmark-setup` skill walks you through the same questions.
 
+`autopilot` is the one key kept in neither file: who starts backlog items
+(`manual`, `assisted` or `autopilot`) belongs to the project on your machine,
+so `hall config set autopilot <level>` writes it to the project registry
+([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)). On
+`autopilot` the daemon starts them, within `[plan] wip`; on the other two,
+you do.
+
 ## Defaults
 
 ```toml

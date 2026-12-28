@@ -6,6 +6,7 @@
 //! documented exit codes.
 
 pub mod assayer;
+pub mod autopilot;
 pub mod backlog;
 pub mod board;
 pub mod budget;
