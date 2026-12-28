@@ -764,27 +764,45 @@ mod tests {
         std::fs::write(
             &cli,
             r#"#!/bin/sh
+set -eu
 printf '%s\n' "$@" > args.txt
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --json-schema ]; then cp "$2" captured-schema.json; break; fi
+  shift
+done
 cat > stdin.txt
 printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"{\"ok\":true}","structured_output":{"ok":true},"num_turns":1,"usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":0}}}'
 "#,
         )
         .unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let schema_str =
+            r#"{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}"#;
         let mut req = RunRequest {
             cwd: dir.path().into(),
             model: Some("gemini-4-neon-high".into()),
             prompt: "a".repeat(ARG_PROMPT_MAX + 10),
-            json_schema: Some(
-                r#"{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}"#
-                    .into(),
-            ),
+            json_schema: Some(schema_str.into()),
             ..Default::default()
         };
         let bin = cli.to_str().unwrap();
         let o = run_with_bin(&req, bin);
         assert!(o.failure.is_none(), "{:?}", o.failure);
         assert_eq!(o.structured().unwrap()["ok"], true);
+        let args_raw = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        let argv: Vec<&str> = args_raw.lines().collect();
+        assert!(
+            argv.windows(2)
+                .any(|w| w == ["--input-format", "stream-json"]),
+            "{argv:?}"
+        );
+        assert!(argv.contains(&"--disable-slash-commands"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a.starts_with("-p")), "{argv:?}");
+        let captured: Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("captured-schema.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(captured, serde_json::from_str::<Value>(schema_str).unwrap());
         let stdin: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("stdin.txt")).unwrap())
                 .unwrap();
