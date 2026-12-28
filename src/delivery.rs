@@ -112,6 +112,46 @@ pub fn resolve_ref(wt: &Path, base: &str) -> Option<Target> {
     })
 }
 
+/// The PR `item` was stacked on, `lower`'s, merged: the item goes on the
+/// configured base from now on. False when that was recorded already.
+pub fn retarget(repo: &Repo, actor: &str, item: &Item, lower: &Item) -> Result<bool> {
+    let to = &repo.config.base;
+    // The branch may be swept by now.
+    let below = git::rev(&repo.main_root, &format!("refs/heads/{}", lower.branch))
+        .or_else(|| lower.hallmark_sha.clone());
+    let (_, moved) = repo.hall.transact(item.id, |it, _| {
+        if it.base != lower.branch {
+            return Ok((vec![], false));
+        }
+        let body = Body::Retargeted {
+            base: to.clone(),
+            below: below.clone(),
+        };
+        Ok((vec![Event::new(actor, Some(it.id), body)], true))
+    })?;
+    Ok(moved)
+}
+
+/// Where the commits a rebase onto `target` replays start. For an item that
+/// was stacked on a PR that merged, above that PR's: a squash merge leaves
+/// them in the item's branch as commits the base doesn't have.
+pub fn upstream(repo: &Repo, id: ItemId, wt: &Path, target: &Target) -> Result<String> {
+    let below = repo.hall.read_item(id)?.into_iter().rev().find_map(|e| {
+        let Body::Retargeted { below, .. } = e.body else {
+            return None;
+        };
+        below
+    });
+    let head = git::head(wt)?;
+    // Once rebased, what the branch shares with it is in the base.
+    Ok(below
+        .filter(|b| {
+            git::merge_base(wt, &head, b)
+                .is_some_and(|m| !git::is_ancestor(wt, &m, &target.git_ref))
+        })
+        .unwrap_or_else(|| target.git_ref.clone()))
+}
+
 /// What a rebase did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rebased {
@@ -254,7 +294,8 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         "{id} delivery: rebasing {} onto {}",
         item.branch, target.name
     ));
-    match rebase(&wt, &target.git_ref, &target.git_ref)? {
+    let from = upstream(repo, id, &wt, &target)?;
+    match rebase(&wt, &target.git_ref, &from)? {
         Rebased::UpToDate | Rebased::Clean { .. } => {
             send_to_review(repo, id, &wt, &format!("rebased onto {}", target.name))
         }
@@ -1149,6 +1190,21 @@ fn read_pr(
     };
     if changed {
         watch.save(path);
+    }
+    // The PR it was stacked on merged, and GitHub (or you) pointed this one
+    // at the base. Read again at once, as an item on that base.
+    if pr.state == "OPEN"
+        && pr.base == repo.config.base
+        && item.base != pr.base
+        && let Some(lower) = (repo.index()?.items(true)?.into_iter())
+            .find(|i| i.branch == item.base && i.delivered.as_deref() == Some("merged"))
+        && retarget(repo, ACTOR, item, &lower)?
+    {
+        watch.last.remove(&id.to_string());
+        watch.save(path);
+        let what = format!("{id} moved onto {}: {} merged", pr.base, lower.id);
+        repo.hall.live(&what);
+        return Ok(Progress::worked(what));
     }
     match pr.state.as_str() {
         "MERGED" | "CLOSED" => {
