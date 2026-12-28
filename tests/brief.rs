@@ -51,7 +51,9 @@ fn ok(env: &Env, args: &[&str]) -> Value {
 
 fn next_of(r: &Reply) -> Vec<String> {
     let next = r.json["next"].as_array().unwrap();
-    next.iter().map(|n| n.as_str().unwrap().to_string()).collect()
+    next.iter()
+        .map(|n| n.as_str().unwrap().to_string())
+        .collect()
 }
 
 /// Each decision's stories and what it comes after.
@@ -237,7 +239,11 @@ fn a_failure_keeps_the_project_and_the_same_command_plans_it_again() {
 #[test]
 fn the_other_ways_planning_stops_say_how_to_go_on() {
     let env = Env::new();
-    new(&env, Some(BRIEF), json!([{"role": "pm", "fail": "timeout"}]));
+    new(
+        &env,
+        Some(BRIEF),
+        json!([{"role": "pm", "fail": "timeout"}]),
+    );
     let calls = env.fake_calls().len();
     let lock_path = env.root.join("box/.git/hallmark/plans/brief");
     let lock = std::fs::OpenOptions::new()
@@ -255,7 +261,10 @@ fn the_other_ways_planning_stops_say_how_to_go_on() {
     assert!(last.starts_with("hall project new box --path "), "{last}");
     drop(lock);
 
-    for (fail, wanted) in [("rate_limit", "hall inbox"), ("budget", "hall budget --set")] {
+    for (fail, wanted) in [
+        ("rate_limit", "hall inbox"),
+        ("budget", "hall budget --set"),
+    ] {
         let env = Env::new();
         let r = new(&env, Some(BRIEF), json!([{"role": "pm", "fail": fail}]));
         let why = r.json["planning_failed"].as_str().unwrap();

@@ -152,7 +152,8 @@ pub fn plan(cwd: &Path, a: PlanArgs) -> Result<Response> {
         .next([format!("hall plan {id}")]));
     }
     let requests = requests(&a)?;
-    let made = intake::plan_list(&repo, &requests, intake::Source::Requests).map_err(|s| s.error)?;
+    let made =
+        intake::plan_list(&repo, &requests, intake::Source::Requests).map_err(|s| s.error)?;
     let plan = plans::record(&repo.hall, &actor(), made)?;
     Ok(shown(plan, true))
 }
