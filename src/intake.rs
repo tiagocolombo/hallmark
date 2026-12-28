@@ -1133,7 +1133,13 @@ fn fast_model(repo: &Repo) -> String {
         return resolved.model;
     }
     if resolved.engine != "claude" {
+        // Direct API providers (`anthropic`, `google`, `openai`, …) must keep
+        // their API model IDs rather than taking CLI aliases from `vendor_tier`.
+        if crate::engine::lookup_provider(&resolved.engine, &repo.config).is_some() {
+            return resolved.model;
+        }
         return crate::engine::vendor_tier(&resolved.engine, crate::config::ModelTier::Fast)
+            .filter(|(e, _, _)| *e == resolved.engine)
             .map(|(_, m, _)| m.to_string())
             .unwrap_or(resolved.model);
     }
@@ -2223,6 +2229,27 @@ mod tests {
             let tools = agent.lines().find(|l| l.starts_with("tools:")).unwrap();
             assert!(tools.contains("StructuredOutput"), "{a}: {tools}");
         }
+    }
+
+    #[test]
+    fn fast_model_preserves_direct_api_provider_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_repo = |toml: &str| Repo {
+            name: "app".into(),
+            cwd: dir.path().to_path_buf(),
+            toplevel: dir.path().to_path_buf(),
+            main_root: dir.path().to_path_buf(),
+            common_dir: dir.path().join(".git"),
+            hall: crate::journal::Hall::new(&dir.path().join(".git")),
+            config: crate::config::Config::parse(toml).unwrap(),
+            config_path: None,
+        };
+        let ant = make_repo("[roles.intake]\nengine = \"anthropic\"\n");
+        assert_eq!(fast_model(&ant), "claude-sonnet-4-5");
+        let goo = make_repo("[roles.intake]\nengine = \"google\"\n");
+        assert_eq!(fast_model(&goo), "gemini-2.5-pro");
+        let cdx = make_repo("[roles.intake]\nengine = \"codex\"\n");
+        assert_eq!(fast_model(&cdx), "gpt-5-mini");
     }
 }
 

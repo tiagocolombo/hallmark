@@ -1172,29 +1172,194 @@ fn tool_search_files(
     })
 }
 
-fn is_forbidden_git_arg(arg: &str) -> bool {
-    let a = arg.trim();
-    matches!(
-        a,
-        "-c" | "-C"
-            | "-p"
-            | "--paginate"
-            | "--no-index"
-            | "--ext-diff"
-            | "--textconv"
-            | "--output"
-            | "--contents"
-            | "--exec-path"
-            | "--git-dir"
-            | "--work-tree"
-            | "--config-env"
-    ) || a.starts_with("--output=")
-        || a.starts_with("--contents=")
-        || a.starts_with("--exec-path=")
-        || a.starts_with("--git-dir=")
-        || a.starts_with("--work-tree=")
-        || a.starts_with("--config-env=")
-        || a.starts_with("-C")
+/// Strict per-subcommand flag allowlist for `git_read`.
+///
+/// Using an allowlist instead of a blocklist eliminates Git's `parse-options`
+/// unambiguous-prefix bypasses (e.g. `git blame --con=/etc/hosts`, `git show --out=...`,
+/// `git diff --no-in ...`). Any flag not explicitly permitted here is rejected.
+fn validate_git_read_args(sub: &str, rest: &[String]) -> std::result::Result<(), String> {
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        if a == "--" {
+            // Everything after `--` is strictly a pathspec; Git stops parsing options.
+            return Ok(());
+        }
+        if !a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let allowed = match sub {
+            "diff" => {
+                if matches!(
+                    a,
+                    "--stat"
+                        | "--numstat"
+                        | "--shortstat"
+                        | "--name-only"
+                        | "--name-status"
+                        | "--summary"
+                        | "--no-color"
+                        | "--no-renames"
+                        | "--cached"
+                        | "--staged"
+                        | "--word-diff"
+                        | "--ignore-space-change"
+                        | "-b"
+                        | "--ignore-all-space"
+                        | "-w"
+                        | "--ignore-blank-lines"
+                        | "--pickaxe-all"
+                        | "--no-ext-diff"
+                        | "--no-textconv"
+                ) || a.strip_prefix("-U").is_some_and(is_digits)
+                    || a.strip_prefix("--unified=").is_some_and(is_digits)
+                    || (a.starts_with("-S") && a.len() > 2)
+                    || (a.starts_with("-G") && a.len() > 2)
+                {
+                    true
+                } else if matches!(a, "-U" | "-S" | "-G") {
+                    let Some(next) = rest.get(i + 1) else {
+                        return Err(format!("git flag `{a}` requires a value"));
+                    };
+                    if a == "-U" && !is_digits(next) {
+                        return Err(format!(
+                            "git flag `-U` requires a numeric value, got `{next}`"
+                        ));
+                    }
+                    i += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            "show" => {
+                matches!(
+                    a,
+                    "--stat"
+                        | "--numstat"
+                        | "--shortstat"
+                        | "--name-only"
+                        | "--name-status"
+                        | "--no-patch"
+                        | "-s"
+                        | "--no-color"
+                        | "--oneline"
+                        | "--no-ext-diff"
+                        | "--no-textconv"
+                ) || a.starts_with("--format=")
+                    || a.starts_with("--pretty=")
+                    || a.strip_prefix("-U").is_some_and(is_digits)
+                    || a.strip_prefix("--unified=").is_some_and(is_digits)
+            }
+            "log" => {
+                if matches!(
+                    a,
+                    "--oneline"
+                        | "--stat"
+                        | "--numstat"
+                        | "--name-only"
+                        | "--name-status"
+                        | "--no-color"
+                        | "--graph"
+                        | "--decorate"
+                        | "--no-merges"
+                        | "--merges"
+                        | "--first-parent"
+                        | "-p"
+                        | "--patch"
+                        | "--follow"
+                        | "--reverse"
+                        | "--no-ext-diff"
+                        | "--no-textconv"
+                ) || a.strip_prefix('-').is_some_and(is_digits)
+                    || a.strip_prefix("-n").is_some_and(is_digits)
+                    || a.strip_prefix("--max-count=").is_some_and(is_digits)
+                    || a.starts_with("--format=")
+                    || a.starts_with("--pretty=")
+                    || a.starts_with("--since=")
+                    || a.starts_with("--after=")
+                    || a.starts_with("--until=")
+                    || a.starts_with("--before=")
+                    || a.starts_with("--author=")
+                    || a.starts_with("--grep=")
+                {
+                    true
+                } else if a == "-n" {
+                    let Some(next) = rest.get(i + 1) else {
+                        return Err("git flag `-n` requires a count".into());
+                    };
+                    if !is_digits(next) {
+                        return Err(format!(
+                            "git flag `-n` requires a numeric count, got `{next}`"
+                        ));
+                    }
+                    i += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            "status" => matches!(
+                a,
+                "--short"
+                    | "-s"
+                    | "--porcelain"
+                    | "--porcelain=v1"
+                    | "--porcelain=v2"
+                    | "--branch"
+                    | "-b"
+                    | "--untracked-files"
+                    | "--untracked-files=no"
+                    | "--untracked-files=normal"
+                    | "--untracked-files=all"
+                    | "-u"
+                    | "-uno"
+                    | "-unormal"
+                    | "-uall"
+            ),
+            "blame" => {
+                if matches!(
+                    a,
+                    "-n" | "--show-number"
+                        | "-e"
+                        | "--show-email"
+                        | "-s"
+                        | "-w"
+                        | "--porcelain"
+                        | "--line-porcelain"
+                ) || (a.starts_with("-L") && a.len() > 2)
+                    || a.strip_prefix("--date=").is_some_and(|v| {
+                        !v.is_empty()
+                            && v.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b':'))
+                    })
+                {
+                    true
+                } else if a == "-L" {
+                    let Some(next) = rest.get(i + 1) else {
+                        return Err("git flag `-L` requires a line range".into());
+                    };
+                    if next.starts_with('-') {
+                        return Err(format!("git flag `-L` requires a line range, got `{next}`"));
+                    }
+                    i += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(format!(
+                "git flag `{a}` is not allowed in confined read-only git_read `{sub}`"
+            ));
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn tool_git_read(cwd: &Path, args: &Value) -> std::result::Result<String, String> {
@@ -1214,11 +1379,7 @@ fn tool_git_read(cwd: &Path, args: &Value) -> std::result::Result<String, String
             ALLOWED_GIT_READ.join(", ")
         ));
     }
-    if let Some(bad) = list.iter().skip(1).find(|a| is_forbidden_git_arg(a)) {
-        return Err(format!(
-            "git flag `{bad}` is not allowed in confined read-only git_read"
-        ));
-    }
+    validate_git_read_args(sub, &list[1..])?;
     let mut full_args = vec!["--no-pager".to_string(), sub.clone()];
     if matches!(sub.as_str(), "diff" | "show" | "log") {
         full_args.push("--no-ext-diff".into());
@@ -1515,12 +1676,19 @@ mod tests {
         for bad in [
             json!({"args": ["commit", "-m", "x"]}),
             json!({"args": ["show", "--output=/tmp/evil", "HEAD:a"]}),
+            json!({"args": ["show", "--out=/tmp/evil", "HEAD:a"]}),
             json!({"args": ["blame", "--contents=/etc/passwd", "a"]}),
+            json!({"args": ["blame", "--con=/etc/passwd", "a"]}),
+            json!({"args": ["blame", "--con", "/etc/passwd", "a"]}),
             json!({"args": ["diff", "--no-index", "/etc/passwd", "/dev/null"]}),
+            json!({"args": ["diff", "--no-in", "/etc/passwd", "/dev/null"]}),
             json!({"args": ["diff", "--ext-diff"]}),
+            json!({"args": ["diff", "--ext-d"]}),
             json!({"args": ["show", "--textconv", "HEAD"]}),
+            json!({"args": ["show", "--textc", "HEAD"]}),
             json!({"args": ["log", "--paginate"]}),
             json!({"args": ["log", "-C", "/tmp"]}),
+            json!({"args": ["log", "-n", "--exec-path"]}),
         ] {
             let (_, is_err) = exec_read_tool(dir.path(), &[], "git_read", &bad);
             assert!(is_err, "expected rejection for {bad}");
@@ -1529,8 +1697,34 @@ mod tests {
             .args(["init", "-q"])
             .current_dir(dir.path())
             .output();
-        let (_, is_err) = exec_read_tool(dir.path(), &[], "git_read", &json!({"args": ["status"]}));
-        assert!(!is_err);
+        fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        let _ = crate::process::command("git")
+            .args(["add", "a.txt"])
+            .current_dir(dir.path())
+            .output();
+        let _ = crate::process::command("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .current_dir(dir.path())
+            .output();
+        for ok in [
+            json!({"args": ["status", "--short"]}),
+            json!({"args": ["diff", "--stat"]}),
+            json!({"args": ["log", "-n", "5", "--oneline"]}),
+            json!({"args": ["show", "--stat", "HEAD"]}),
+            json!({"args": ["blame", "-L", "1,1", "--", "a.txt"]}),
+        ] {
+            let (out, is_err) = exec_read_tool(dir.path(), &[], "git_read", &ok);
+            assert!(!is_err, "expected {ok} to succeed, got error: {out}");
+        }
     }
 
     #[cfg(unix)]

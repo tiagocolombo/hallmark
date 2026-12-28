@@ -194,20 +194,22 @@ pub fn resolve_role(config: &Config, role: Role) -> ResolvedRole {
             let prev_engine = engine.clone();
             engine = e.trim().to_ascii_lowercase();
             // If no explicit model was set for this role, resolve a default
-            // matching the chosen engine (vendor tier table first, then API
-            // provider default_model) so Claude's model name never leaks into
-            // another vendor.
+            // matching the chosen engine: direct API providers use their own
+            // `default_model` (never CLI aliases like `opus`), while CLI
+            // engines use their matching vendor tier table entry.
             if r.model.is_none() && engine != prev_engine {
                 let effective_tier = tier.unwrap_or_else(|| default_tier(role));
-                if let Some((_, m, eff)) = vendor_tier(&engine, effective_tier) {
+                if let Some(prov) = lookup_provider(&engine, config)
+                    && let Some(dm) = prov.default_model
+                {
+                    model = dm;
+                } else if let Some((ve, m, eff)) = vendor_tier(&engine, effective_tier)
+                    && ve == engine
+                {
                     model = m.to_string();
                     if r.effort.is_none() && b.effort(role).is_none() {
                         effort = eff.map(String::from);
                     }
-                } else if let Some(prov) = lookup_provider(&engine, config)
-                    && let Some(dm) = prov.default_model
-                {
-                    model = dm;
                 }
             }
         }
@@ -780,5 +782,17 @@ model = "claude:sonnet"
         let rev2 = resolve_role(&c2, Role::Reviewer);
         assert_eq!(rev2.engine, "claude");
         assert_eq!(rev2.model, "opus");
+
+        // Direct API providers (`anthropic`, `google`) must pick their API
+        // `default_model`, never CLI-only aliases (`opus`, `gemini-4-carbon-high`).
+        let c3 = Config::parse("[roles.review]\nengine = \"anthropic\"\n").unwrap();
+        let rev3 = resolve_role(&c3, Role::Reviewer);
+        assert_eq!(rev3.engine, "anthropic");
+        assert_eq!(rev3.model, "claude-sonnet-4-5");
+
+        let c4 = Config::parse("[roles.review]\nengine = \"google\"\n").unwrap();
+        let rev4 = resolve_role(&c4, Role::Reviewer);
+        assert_eq!(rev4.engine, "google");
+        assert_eq!(rev4.model, "gemini-2.5-pro");
     }
 }
