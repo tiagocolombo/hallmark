@@ -1099,7 +1099,7 @@ fn antigravity_builder_proposes_without_access_to_shared_git_metadata() {
 set -eu
 [ "${{1:-}}" = --version ] && exit 0
 case " $* " in *" --sandbox "*) ;; *) exit 1;; esac
-case " $* " in *" --mode accept-edits "*) ;; *) exit 1;; esac
+case " $* " in *" --mode auto "*) ;; *) exit 1;; esac
 case " $* " in *" --json-schema "*) ;; *) exit 1;; esac
 case " $* " in *" --add-dir "*) exit 1;; esac
 while [ "$#" -gt 0 ]; do
@@ -1143,12 +1143,19 @@ printf '%s\n' '{}'
         .collect();
     assert!(allow.contains(&"command(git status)"), "{allow:?}");
     assert!(allow.contains(&"command(git diff *)"), "{allow:?}");
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    assert!(
+        deny.iter()
+            .any(|rule| rule.as_str().unwrap().ends_with("/.ssh/*)")),
+        "{deny:?}"
+    );
     for forbidden in [
         "command(git add",
         "command(git commit",
         "command(hall fixed",
         "command(hall propose-ready",
     ] {
+        assert!(deny.contains(&json!(format!("{forbidden} *)"))), "{deny:?}");
         assert!(
             !allow.iter().any(|rule| rule.starts_with(forbidden)),
             "{forbidden} unexpectedly allowed in {allow:?}"

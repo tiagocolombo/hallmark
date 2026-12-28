@@ -108,7 +108,52 @@ fn stream_input(prompt: &str) -> String {
     )
 }
 
+/// The `command(...)` rules for one tool rule. `agy` searches with shell
+/// commands, so `Grep` and `Glob` become ones that can only read: not `find`
+/// or `rg`, whose `-exec` and `--pre` run other programs.
+fn command_rules(tool: &str) -> Vec<String> {
+    let prefix = |p: &str| [format!("command({p})"), format!("command({p} *)")];
+    match tool {
+        "Grep" => return prefix("grep").into(),
+        "Glob" => return [prefix("ls"), prefix("git ls-files")].concat(),
+        _ => {}
+    }
+    let Some(spec) = tool.strip_prefix("Bash(").and_then(|s| s.strip_suffix(')')) else {
+        return Vec::new();
+    };
+    let cmd = spec.strip_suffix(":*").unwrap_or(spec).trim();
+    if cmd.is_empty() {
+        Vec::new()
+    } else if spec.ends_with(":*") {
+        prefix(cmd).into()
+    } else {
+        vec![format!("command({cmd})")]
+    }
+}
+
+/// The deny rules for a `[sandbox] deny_read` path: itself and what is in it.
+fn deny_read_rules(path: &str) -> [String; 3] {
+    let home = dirs::home_dir();
+    let full = match (home, path.strip_prefix('~')) {
+        (Some(h), Some(rest)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            crate::paths::display(&h.join(rest.trim_start_matches(['/', '\\'])))
+        }
+        _ => path.to_string(),
+    };
+    let base = full.trim_end_matches("/**").trim_end_matches("/*");
+    let base = base.trim_end_matches('/');
+    [
+        format!("read_file({base})"),
+        format!("read_file({base}/)"),
+        format!("read_file({base}/*)"),
+    ]
+}
+
 /// Builds the `agy` command-line arguments for `req`.
+///
+/// A sandboxed writer runs in `--mode auto`, held in by the sandbox and the
+/// deny rules. Every run also gets allow rules for its tools: headless `agy`
+/// denies what would need a person's approval.
 ///
 /// `agy` takes `-p=<prompt>` as a value flag, so short prompts are attached
 /// with `=` after all other flags; prompts over `ARG_PROMPT_MAX` switch to
@@ -123,8 +168,12 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     if let Some(r) = &req.resume {
         a.extend(["--conversation".into(), r.clone()]);
     }
-    if !req.read_only && req.permission_mode.as_deref() == Some("acceptEdits") {
-        a.extend(["--mode".into(), "accept-edits".into()]);
+    let writer = !req.read_only && req.permission_mode.as_deref() == Some("acceptEdits");
+    // Auto mode accepts commands too, so only inside the sandbox.
+    let auto = writer && !req.sandbox_off;
+    if writer {
+        let mode = if auto { "auto" } else { "accept-edits" };
+        a.extend(["--mode".into(), mode.into()]);
     }
     if prompt.len() > ARG_PROMPT_MAX {
         a.extend(["--input-format".into(), "stream-json".into()]);
@@ -155,22 +204,19 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
             deny.push(format!("{tool}({base}/*)"));
         }
     }
-    for tool in &req.allowed_tools {
-        if let Some(spec) = tool.strip_prefix("Bash(").and_then(|s| s.strip_suffix(')')) {
-            if let Some(prefix) = spec.strip_suffix(":*") {
-                let prefix = prefix.trim();
-                if !prefix.is_empty() {
-                    allow.push(format!("command({prefix})"));
-                    allow.push(format!("command({prefix} *)"));
-                }
-            } else {
-                let exact = spec.trim();
-                if !exact.is_empty() {
-                    allow.push(format!("command({exact})"));
-                }
-            }
+    if auto {
+        // An account without auto mode runs in the default one, which would
+        // deny the edits (docs/spikes.md S2).
+        let wt = crate::paths::display(&req.cwd);
+        let base = wt.trim_end_matches('/');
+        if !base.is_empty() {
+            allow.push(format!("write_file({base}/*)"));
+            allow.push(format!("edit_file({base}/*)"));
         }
     }
+    allow.extend(req.allowed_tools.iter().flat_map(|t| command_rules(t)));
+    deny.extend(req.denied_tools.iter().flat_map(|t| command_rules(t)));
+    deny.extend(req.deny_read.iter().flat_map(|p| deny_read_rules(p)));
     if !allow.is_empty() || !deny.is_empty() {
         a.extend([
             "--settings".into(),
@@ -963,11 +1009,20 @@ mod tests {
         };
         let write_args = args(&write_req, "edit this", None);
         assert!(
-            write_args
-                .windows(2)
-                .any(|w| w == ["--mode", "accept-edits"]),
+            write_args.windows(2).any(|w| w == ["--mode", "auto"]),
             "{write_args:?}"
         );
+        assert!(write_args.contains(&"--sandbox".to_string()));
+        let off_req = RunRequest {
+            sandbox_off: true,
+            ..write_req.clone()
+        };
+        let off_args = args(&off_req, "edit this", None);
+        assert!(
+            off_args.windows(2).any(|w| w == ["--mode", "accept-edits"]),
+            "{off_args:?}"
+        );
+        assert!(!off_args.contains(&"--sandbox".to_string()));
         let no_mode_req = RunRequest {
             read_only: false,
             permission_mode: None,
@@ -1040,6 +1095,77 @@ mod tests {
         assert!(long.contains(&"--input-format".to_string()));
         assert!(long.contains(&"stream-json".to_string()));
         assert!(!long.iter().any(|x| x.starts_with("-p")));
+    }
+
+    fn rules(req: &RunRequest, list: &str) -> Vec<String> {
+        let argv = args(req, "go", None);
+        let i = argv.iter().position(|x| x == "--settings").unwrap();
+        let v: Value = serde_json::from_str(&argv[i + 1]).unwrap();
+        serde_json::from_value(v["permissions"][list].clone()).unwrap()
+    }
+
+    #[test]
+    fn search_tools_become_command_rules_when_read_only_or_unsandboxed() {
+        for (read_only, sandbox_off) in [(true, false), (true, true), (false, true)] {
+            let req = RunRequest {
+                read_only,
+                sandbox_off,
+                permission_mode: (!read_only).then(|| "acceptEdits".into()),
+                allowed_tools: vec!["Grep".into(), "Glob".into(), "Bash(git diff:*)".into()],
+                ..Default::default()
+            };
+            assert_eq!(
+                rules(&req, "allow"),
+                [
+                    "command(grep)",
+                    "command(grep *)",
+                    "command(ls)",
+                    "command(ls *)",
+                    "command(git ls-files)",
+                    "command(git ls-files *)",
+                    "command(git diff)",
+                    "command(git diff *)",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_writer_denies_what_auto_mode_could_accept() {
+        let req = RunRequest {
+            cwd: PathBuf::from("/wt"),
+            permission_mode: Some("acceptEdits".into()),
+            add_dirs: vec![PathBuf::from("/logs")],
+            denied_tools: vec!["Bash(git commit:*)".into()],
+            deny_read: vec!["~/.ssh".into(), "/etc/secret/**".into()],
+            ..Default::default()
+        };
+        let deny = rules(&req, "deny");
+        let ssh = crate::paths::display(&dirs::home_dir().unwrap().join(".ssh"));
+        for rule in [
+            "write_file(/logs/*)".to_string(),
+            "edit_file(/logs/*)".into(),
+            "command(git commit)".into(),
+            "command(git commit *)".into(),
+            format!("read_file({ssh})"),
+            format!("read_file({ssh}/*)"),
+            "read_file(/etc/secret)".into(),
+            "read_file(/etc/secret/*)".into(),
+        ] {
+            assert!(deny.contains(&rule), "{rule} not in {deny:?}");
+        }
+        // Where the account has no auto mode, worktree edits still work.
+        let allow = rules(&req, "allow");
+        for rule in ["write_file(/wt/*)", "edit_file(/wt/*)"] {
+            assert!(allow.iter().any(|r| r == rule), "{rule} not in {allow:?}");
+        }
+        // A read-only run can't read credentials either, and gets no writes.
+        let read = RunRequest {
+            read_only: true,
+            ..req
+        };
+        assert!(rules(&read, "deny").contains(&"read_file(/etc/secret)".to_string()));
+        assert!(!rules(&read, "allow").iter().any(|r| r.contains("/wt")));
     }
 
     #[cfg(unix)]

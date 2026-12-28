@@ -26,6 +26,14 @@ fn git_dir(wt: &Path) -> Result<PathBuf> {
     Ok(crate::paths::normalize(&wt.join(raw.trim_end())))
 }
 
+/// What Hall does itself after a mediated run, so the run never may.
+const MEDIATED: [&str; 4] = [
+    "Bash(git add:*)",
+    "Bash(git commit:*)",
+    "Bash(hall fixed:*)",
+    "Bash(hall propose-ready:*)",
+];
+
 fn is_forbidden_tool(tool: &str) -> bool {
     let Some(spec) = tool.strip_prefix("Bash(").and_then(|s| s.strip_suffix(')')) else {
         return false;
@@ -69,6 +77,7 @@ impl Writer {
             .extend([json!("files"), json!("complete")]);
         run.json_schema = Some(schema.to_string());
         run.allowed_tools.retain(|t| !is_forbidden_tool(t));
+        run.denied_tools = MEDIATED.map(String::from).to_vec();
         run.prompt.push_str("\n\nMediated submission protocol (overrides instructions to commit or submit): edit files in the worktree and run tests where the sandbox allows. Do not stage, commit, or run hall fixed or propose-ready. Hall validates the worktree, commits the reported files, and runs the full gates after your report. List every changed file to commit, including deletions and earlier partial work for this task. Return complete=false if blocked.");
         Ok(Some(Self {
             id,
@@ -255,6 +264,15 @@ mod tests {
                     !allow.iter().any(|rule| rule.starts_with(forbidden)),
                     "{role} unexpectedly emitted {forbidden} in {allow:?}"
                 );
+            }
+            let deny = settings["permissions"]["deny"].as_array().unwrap();
+            for rule in [
+                "command(git add *)",
+                "command(git commit *)",
+                "command(hall fixed *)",
+                "command(hall propose-ready *)",
+            ] {
+                assert!(deny.contains(&json!(rule)), "{rule} not in {deny:?}");
             }
             assert!(allow.contains(&"command(git status)"), "{allow:?}");
             assert!(allow.contains(&"command(git diff *)"), "{allow:?}");

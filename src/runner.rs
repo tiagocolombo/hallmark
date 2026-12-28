@@ -86,6 +86,10 @@ pub struct RunRequest {
     pub add_dirs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_tools: Vec<String>,
+    /// `Bash(...)` rules the run may never use: what Hall does itself after
+    /// a sandboxed writer. Only the Antigravity adapter passes them on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     /// `--resume <session>`: continue a session (answers to questions).
@@ -116,6 +120,10 @@ pub struct RunRequest {
     /// Whether `[sandbox] mode = "off"` was explicitly configured.
     #[serde(skip)]
     pub sandbox_off: bool,
+    /// Paths the run may never read, as configured (`~` not expanded), for
+    /// the Antigravity adapter; `claude` gets them in `extra_args`.
+    #[serde(skip)]
+    pub deny_read: Vec<String>,
     /// Custom `[prices]` overrides from `.hallmark.toml`.
     #[serde(skip)]
     pub prices: BTreeMap<String, crate::config::PriceOverride>,
@@ -278,6 +286,7 @@ pub fn request(
         cwd: cwd.to_path_buf(),
         add_dirs: Vec::new(),
         allowed_tools: Vec::new(),
+        denied_tools: Vec::new(),
         permission_mode: None,
         resume: None,
         plugin_dir: Some(crate::plugin::runtime_dir()?),
@@ -287,6 +296,7 @@ pub fn request(
         no_hold: false,
         stream: None,
         sandbox_off,
+        deny_read: confined.deny_read,
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
@@ -298,6 +308,7 @@ pub fn request(
 /// the sandbox settings, and no web tools; and the environment it drops.
 pub struct Confinement {
     pub args: Vec<String>,
+    pub deny_read: Vec<String>,
     pub env_remove: Vec<String>,
 }
 
@@ -325,6 +336,7 @@ pub fn confinement(repo: &Repo) -> Confinement {
     ]);
     Confinement {
         args,
+        deny_read: deny_read(&sandbox),
         env_remove: sandbox.remove_env,
     }
 }
@@ -375,6 +387,16 @@ pub fn allow_read_dir(req: &mut RunRequest, dir: PathBuf) {
     }
 }
 
+/// `[sandbox] deny_read`, and always Hallmark's own API key store.
+fn deny_read(s: &crate::config::Sandbox) -> Vec<String> {
+    let keys_path = crate::paths::display(&crate::engine::keys::store_path());
+    let mut paths = s.deny_read.clone();
+    if !paths.contains(&keys_path) {
+        paths.push(keys_path);
+    }
+    paths
+}
+
 /// The `--settings` for a run. File tools read only inside the run's
 /// directories and never `deny_read`; commands run in the sandbox unless
 /// `mode = "off"` (or `auto` on native Windows, where Claude Code has none).
@@ -383,12 +405,7 @@ pub fn allow_read_dir(req: &mut RunRequest, dir: PathBuf) {
 /// retry outside the sandbox.
 pub fn settings(s: &crate::config::Sandbox, windows: bool) -> serde_json::Value {
     use crate::config::SandboxMode;
-    // Always protect Hallmark's own API key store from sandboxed runs.
-    let keys_path = crate::paths::display(&crate::engine::keys::store_path());
-    let mut deny_read = s.deny_read.clone();
-    if !deny_read.iter().any(|p| p == &keys_path) {
-        deny_read.push(keys_path);
-    }
+    let deny_read = deny_read(s);
     let deny: Vec<String> = deny_read
         .iter()
         .flat_map(|p| {
