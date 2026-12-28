@@ -95,6 +95,11 @@ pub fn current_branch(dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Whether any remote of the repository is on GitHub.
+pub fn has_github_remote(dir: &Path) -> bool {
+    run(dir, &["remote", "-v"]).is_ok_and(|s| s.lines().any(|l| l.contains("github.com")))
+}
+
 /// Merges `b` into `a` without touching a branch or a checkout: the merged
 /// tree, or the files that conflict.
 pub fn merge_tree(

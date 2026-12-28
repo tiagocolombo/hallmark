@@ -223,6 +223,72 @@ fn it_waits_for_a_clean_checkout_of_the_base() {
     assert_eq!(git(&env.repo, &["status", "--porcelain", "-uno"]), "");
 }
 
+fn registry(env: &Env) -> hallmark::commands::init::Registry {
+    let text = std::fs::read_to_string(env.home.join("repos.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// A repository you added ships here once you say so, and as before until
+/// then, with a remote elsewhere or none.
+#[test]
+fn an_added_repository_ships_locally_once_you_choose_it() {
+    for remote in [false, true] {
+        let env = Env::initialized();
+        if remote {
+            bare_remote(&env);
+        }
+        set_config(&env, "ship", &toml("echo shipped by the command"));
+        git(&env.repo, &["commit", "-qam", "chore: ship command"]);
+        let config = |args: &[&str]| {
+            let r = env.hall(&env.repo, &[&["config"], args].concat());
+            assert_eq!(r.code, 0, "{}", r.stdout);
+            r.json["entries"][0].clone()
+        };
+        let e = config(&["set", "target", "local"]);
+        assert_eq!(
+            (&e["value"], &e["source"]),
+            (&json!("local"), &json!("project"))
+        );
+        // Registering it again keeps the choice.
+        let r = env.hall(&env.root, &["project", "add", &p(&env.repo)]);
+        assert_eq!(r.json["project"]["target_chosen"], true, "{}", r.stdout);
+        let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+        let step = ship_pass(&env);
+        assert_eq!(events(&env, &id, "merged_locally").len(), 1, "{step}");
+        assert_eq!(main_at(&env), sha);
+
+        // Taken back, it ships as before.
+        let e = config(&["unset", "target"]);
+        assert_eq!(
+            (&e["value"], &e["source"]),
+            (&json!("local"), &json!("default"))
+        );
+        assert!(!registry(&env).ships_locally(&env.repo));
+    }
+}
+
+/// `local` never keeps the work of a project on GitHub off it.
+#[test]
+fn a_github_project_cant_ship_locally() {
+    let env = Env::initialized();
+    let github = ["remote", "add", "origin", "https://github.com/o/r.git"];
+    let set = ["config", "set", "target", "local"];
+    let r = env.hall(&env.repo, &set);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // Put on GitHub after the choice.
+    git(&env.repo, &github);
+    assert!(!registry(&env).ships_locally(&env.repo));
+    git(&env.repo, &["remote", "remove", "origin"]);
+    assert!(registry(&env).ships_locally(&env.repo));
+
+    git(&env.repo, &github);
+    let r = env.hall(&env.repo, &["config", "set", "target", "github"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let r = env.hall(&env.repo, &set);
+    assert_eq!(r.json["error"]["code"], "USAGE", "{}", r.stdout);
+    assert!(r.stdout.contains("has a GitHub remote"), "{}", r.stdout);
+}
+
 /// `project add` only infers `local`, and a created project given a remote
 /// goes there: both ship with the `ship` command.
 #[test]

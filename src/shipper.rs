@@ -106,7 +106,6 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
     }
     if item.pr_url.is_none()
         && crate::commands::init::Registry::load().ships_locally(&repo.main_root)
-        && !git::ok(&wt, &["remote", "get-url", "origin"])
     {
         return ship_locally(repo, item, &head);
     }

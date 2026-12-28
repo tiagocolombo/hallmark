@@ -320,6 +320,10 @@ pub struct RegisteredRepo {
     /// Where finished work goes (ADR 0083).
     #[serde(default)]
     pub target: Target,
+    /// You set `target` yourself (`hall config set target`). `hall project
+    /// add` only infers one from the remotes, which changes nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_chosen: bool,
     /// Who starts items, says "ready" and merges (ADR 0084).
     #[serde(default)]
     pub autopilot: Autopilot,
@@ -364,6 +368,17 @@ pub enum Autopilot {
     /// The backlog starts within the WIP limit; the agent says "ready"; the
     /// merger merges.
     Autopilot,
+}
+
+impl Target {
+    /// Where the work of the project at `root` goes until someone chooses.
+    pub fn inferred(root: &Path) -> Target {
+        if git::has_github_remote(root) {
+            Target::Github
+        } else {
+            Target::Local
+        }
+    }
 }
 
 impl Origin {
@@ -435,11 +450,19 @@ impl Registry {
     }
 
     /// Whether finished work at `root` is merged on this machine (ADR 0083):
-    /// `hall project new` chose that. `hall project add` only infers `local`
+    /// you chose that and it isn't on GitHub, or `hall project new` made it
+    /// and it has no `origin` yet. `hall project add` only infers `local`
     /// from a missing GitHub remote, so an added repository ships as it did.
     pub fn ships_locally(&self, root: &Path) -> bool {
         self.by_path(root)
-            .is_some_and(|r| r.target == Target::Local && r.origin == Origin::Created)
+            .filter(|r| r.target == Target::Local)
+            .is_some_and(|r| {
+                if r.target_chosen {
+                    !git::has_github_remote(root)
+                } else {
+                    r.origin == Origin::Created && !git::ok(root, &["remote", "get-url", "origin"])
+                }
+            })
     }
 
     /// Changes the project at `root` with `f`; true when that changed it.
@@ -470,6 +493,7 @@ fn register(root: &Path, name: &str) -> Result<()> {
             name: name.into(),
             path: paths::display(root),
             target: Target::default(),
+            target_chosen: false,
             autopilot: Autopilot::default(),
             memory: MemoryPlace::default(),
             origin: Origin::Added,

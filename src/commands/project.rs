@@ -405,6 +405,7 @@ fn new(
         name: name.into(),
         path: paths::display(&repo.main_root),
         target: Target::Local,
+        target_chosen: false,
         autopilot,
         memory,
         origin: Origin::Created,
@@ -432,12 +433,6 @@ fn upsert(entry: RegisteredRepo) -> Result<()> {
         None => reg.repos.push(entry),
     }
     reg.save()
-}
-
-fn has_github_remote(dir: &Path) -> bool {
-    git::run(dir, &["remote", "-v"])
-        .map(|s| s.lines().any(|l| l.contains("github.com")))
-        .unwrap_or(false)
 }
 
 fn add(
@@ -508,14 +503,12 @@ fn add(
         .as_ref()
         .filter(|b| b.name == name)
         .and_then(|b| b.previous_name.clone());
+    let chosen = before.as_ref().filter(|b| b.target_chosen);
     let entry = RegisteredRepo {
         name,
         path: paths::display(&repo.main_root),
-        target: if has_github_remote(&repo.main_root) {
-            Target::Github
-        } else {
-            Target::Local
-        },
+        target: chosen.map_or_else(|| Target::inferred(&repo.main_root), |b| b.target),
+        target_chosen: chosen.is_some(),
         autopilot: autopilot
             .or_else(|| before.as_ref().map(|b| b.autopilot))
             .unwrap_or(Autopilot::Assisted),
