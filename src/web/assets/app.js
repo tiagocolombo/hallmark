@@ -149,10 +149,11 @@ async function run(cmd, opts = {}) {
   }
   S.running++;
   const btn = opts.button;
-  if (btn) { btn.disabled = true; btn.dataset.label = btn.innerHTML; btn.innerHTML = '<span class="spin"></span>' + btn.innerHTML; }
+  const label = btn && btn.innerHTML;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + label; }
   const r = await hall(args);
   S.running--;
-  if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = btn.dataset.label; }
+  if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = label; }
   const e = errorOf(r);
   if (e) toast(`${e.code}: ${e.message}`, true);
   else if (!opts.quiet) toast(said(r.reply));
@@ -360,7 +361,7 @@ function floorBody() {
     </div>
     <div class="filters">${seg('floorFilter', FILTERS)}
       <input type="search" id="q" value="${esc(S.q)}" placeholder="Filter by ID, title or branch" aria-label="Filter items">
-      <span class="grow"></span><span id="shown"></span>
+      <span class="grow"></span><span id="shown">${esc(shownWords())}</span>
     </div>
     <div id="cards">${cardsHtml()}</div>`;
 }
@@ -450,7 +451,7 @@ function kcard(i) {
     `${ago(i.state_since).replace(' ago', '')} in state`,
     cost != null ? usd(cost) : '',
   ].filter(Boolean);
-  return `<a class="kcard${cardTone}" href="#/item/${esc(i.id)}" draggable="false">
+  return `<a class="kcard${cardTone}" data-key="${esc(i.id)}" href="#/item/${esc(i.id)}" draggable="false">
     <div class="kc-body">
       <div class="kc-top"><span class="id">${esc(i.id)}</span><span class="grow"></span>
         ${pr ? `<span class="kc-tag">${esc(pr)}</span>` : ''}${i.round ? `<span class="kc-tag">round ${esc(i.round)}</span>` : ''}
@@ -463,19 +464,14 @@ function kcard(i) {
   </a>`;
 }
 
+function shownWords() {
+  const n = shownItems().length;
+  return S.floorView === 'kanban' ? `${n} open shown` : `${n} shown · ${S.data.items.length} open`;
+}
+
 function cardsHtml() {
   const items = shownItems();
-  if (S.floorView === 'kanban') {
-    const n = `${items.length} open shown`;
-    const shown = document.getElementById('shown');
-    if (shown) shown.textContent = n;
-    else setTimeout(() => { const s = document.getElementById('shown'); if (s) s.textContent = n; });
-    return kanbanHtml(items);
-  }
-  const shown = document.getElementById('shown');
-  const total = `${items.length} shown · ${S.data.items.length} open`;
-  if (shown) shown.textContent = total;
-  else setTimeout(() => { const s = document.getElementById('shown'); if (s) s.textContent = total; });
+  if (S.floorView === 'kanban') return kanbanHtml(items);
   if (!items.length) return `<div class="empty">${S.data.items.length ? 'No item matches.' : 'No open items. Start one with New item, or `hall new` in a session.'}</div>`;
   if (S.groupBy === 'none') return `<div class="cards">${items.map(icard).join('')}</div>`;
   const groups = new Map();
@@ -505,7 +501,7 @@ function icard(i) {
   const cost = S.costs.get(i.id);
   const rejects = i.rejects || 0;
   const cardTone = tone === 'stop' ? ' stop' : tone === 'you' ? ' you' : '';
-  return `<a class="icard${cardTone}" href="#/item/${esc(i.id)}">
+  return `<a class="icard${cardTone}" data-key="${esc(i.id)}" href="#/item/${esc(i.id)}">
     <div class="ic-sec">
       <div class="ic-head"><span class="caret">▶</span><span class="id">${esc(i.id)}</span><span class="ttl">${esc(i.title)}</span>
         <span class="chip sq-chip"><i class="sq" style="--c:${room[2]}"></i>${esc(label(i.state))}</span>
@@ -787,7 +783,7 @@ async function explain(n, e, tab) {
     ${question ? `<div style="display:flex;flex-direction:column;gap:8px">${options.map((o, k) => `
       <button type="button" class="btn opt" data-answer="${esc(o)}" data-qid="${esc(x.qid)}"><span class="mono" style="color:var(--brass)">${String.fromCharCode(97 + k)}</span>${esc(o)}
       ${x.default === o ? '<span class="small muted" style="margin-left:auto">the default</span>' : ''}</button>`).join('')}</div>
-      <form data-form="answer" data-qid="${esc(x.qid)}" style="display:flex;flex-direction:column;gap:8px">
+      <form data-form="answer" data-key="answer-${esc(x.qid)}" data-qid="${esc(x.qid)}" style="display:flex;flex-direction:column;gap:8px">
         <label class="field">${options.length ? 'Or answer in your words' : 'Your answer'}<textarea name="answer" rows="3" required></textarea></label>
         <div class="row"><button class="btn primary">${x.session ? 'Answer and resume the session' : 'Answer'}</button>
         ${x.session ? '<span class="small muted">The daemon resumes the asking session with your answer.</span>' : ''}</div></form>` : ''}
@@ -1074,7 +1070,57 @@ async function submitNew(form) {
   sidebar();
 }
 
-// --------------------------------------------------------------- the shell
+// ------------------------------------------------------- drawing in place
+
+// Makes `el`'s content read as `html` by changing only what differs. What
+// stays the same keeps its scroll position, focus, selection and open menus,
+// which setting innerHTML would throw away. `reset` also puts form fields
+// back to what the page says; without it, what someone typed stays.
+function patch(el, html, reset) {
+  const next = document.createElement('template');
+  next.innerHTML = html;
+  patchChildren(el, next.content, reset);
+}
+
+// What an element is about, so that a list that gained, lost or reordered
+// entries moves them instead of rewriting each one as its neighbour.
+const keyOf = (n) => (n.nodeType === 1 && (n.id || n.dataset.key)) || null;
+
+function patchChildren(el, next, reset) {
+  const wanted = new Set([...next.childNodes].map(keyOf).filter(Boolean));
+  const old = new Map();
+  for (const n of [...el.childNodes]) {
+    const k = keyOf(n);
+    if (!k) continue;
+    if (wanted.has(k) && !old.has(k)) old.set(k, n); else n.remove();
+  }
+  let at = el.firstChild;
+  for (const n of [...next.childNodes]) {
+    const k = keyOf(n);
+    const was = k ? old.get(k) : at && !keyOf(at) ? at : null;
+    if (!was || was.nodeName !== n.nodeName) { el.insertBefore(n, at); continue; }
+    if (was === at) at = at.nextSibling; else el.insertBefore(was, at);
+    old.delete(k);
+    patchNode(was, n, reset);
+  }
+  while (at) { const gone = at; at = at.nextSibling; gone.remove(); }
+}
+
+function patchNode(was, n, reset) {
+  if (was.nodeType !== 1) {
+    if (was.nodeValue !== n.nodeValue) was.nodeValue = n.nodeValue;
+    return;
+  }
+  // Whether a <details> is open is the reader's choice.
+  const theirs = (a) => a === 'open' && was.nodeName === 'DETAILS';
+  for (const { name } of [...was.attributes]) if (!n.hasAttribute(name) && !theirs(name)) was.removeAttribute(name);
+  for (const { name, value } of [...n.attributes]) if (was.getAttribute(name) !== value) was.setAttribute(name, value);
+  patchChildren(was, n, reset);
+  if (!reset) return;
+  if (was.nodeName === 'INPUT') { was.value = n.value; was.checked = n.checked; }
+  if (was.nodeName === 'TEXTAREA') was.value = n.value;
+  if (was.nodeName === 'SELECT') was.selectedIndex = n.selectedIndex;
+}
 
 // ------------------------------------------------------------------ threads
 
@@ -1154,7 +1200,8 @@ const LIVE = new Set(['floor', 'item', 'office', 'queue', 'usage']);
 const route = () => (location.hash.replace(/^#\/?/, '') || 'floor').split('/').map(decodeURIComponent);
 const repoName = () => (S.repos.find((r) => r.path === S.repo) || {}).name || 'hall';
 
-async function draw() {
+// `auto`: the timer's refresh, which leaves what someone typed alone.
+async function draw(auto) {
   if (!S.token || S.locked) return locked();
   if (!S.repo) {
     $('#main').innerHTML = head('Hallmark', 'No repositories yet') + '<p>Run <code>hall init</code> in a git repository, then reload.</p>';
@@ -1173,7 +1220,10 @@ async function draw() {
   S.drawing = false;
   S.lastTick = Date.now();
   if (seq !== S.seq) return;
-  $('#main').innerHTML = html;
+  // The same page again changes in place; another one starts new.
+  if (S.hash === location.hash) patch($('#main'), html, !auto);
+  else $('#main').innerHTML = html;
+  S.hash = location.hash;
   S.lastDraw = Date.now();
   S.drawn = [view, rest[0]];
 }
@@ -1239,19 +1289,19 @@ function rail() {
     const stage = stageOf(i);
     const dot = tone === 'run' ? 'ok' : tone === 'stop' ? 'stop' : tone === 'you' ? 'warn' : tone === 'dev' ? 'ring' : '';
     const rj = i.rejects || 0;
-    return `<a class="rrow${view === 'item' && id === i.id ? ' on' : ''}${i.state === 'escalated' ? ' stop' : ''}" href="#/item/${esc(i.id)}" title="${esc(i.title)}">
+    return `<a class="rrow${view === 'item' && id === i.id ? ' on' : ''}${i.state === 'escalated' ? ' stop' : ''}" data-key="${esc(i.id)}" href="#/item/${esc(i.id)}" title="${esc(i.title)}">
       <div class="rr-1"><span class="dot ${dot}"></span><span class="rr-t">${esc(i.title)}</span>
         ${rj ? `<span class="chip sq-chip ${rj >= 3 ? 'stop' : 'warn'}">⚠ ${rj}×</span>` : ''}
         <span class="chip sq-chip"><i class="sq" style="--c:${room[2]}"></i>${esc(label(i.state))}</span></div>
       <div class="rr-2"><span class="mono small muted">${esc(i.id)}</span><span class="pbar${tone === 'stop' ? ' stop' : tone === 'you' ? ' warn' : ''}"><span style="width:${(100 * stage) / 7}%"></span></span>
         <span class="mono small">${stage}/7</span>${i.round ? `<span class="mono small muted">r${i.round}</span>` : ''}</div></a>`;
   }).join('');
-  $('#rail').innerHTML = `<div class="col-head"><b>Items</b><span class="grow"></span><span>${items.length}</span>
+  patch($('#rail'), `<div class="col-head"><b>Items</b><span class="grow"></span><span>${items.length}</span>
       <button type="button" class="icon" data-collapse="rail" aria-label="Show or hide the items">${S.noRail ? '›' : '‹'}</button></div>
     <a class="rrow all${view === 'floor' ? ' on' : ''}" href="#/floor"><b>All items</b>
       <span class="small muted">${d.loop.size} in the loop · ${d.hud.inbox || 0} waiting · ${inDev} in development</span></a>
     ${rows || '<div class="empty" style="padding:12px">No open items.</div>'}
-    <div class="feed-foot"><a href="#/records">Closed and dropped items</a></div>`;
+    <div class="feed-foot"><a href="#/records">Closed and dropped items</a></div>`);
 }
 
 // One line of the daemon's log: "2026-10-18T18:00:54Z H-0086 checks 2/3: …".
@@ -1275,14 +1325,14 @@ function feedLine(l) {
 function feed() {
   const lines = (S.data.hud.live || []).slice().reverse();
   const shown = lines.slice(0, S.feedShown).map(feedLine);
-  $('#feed').innerHTML = `<div class="col-head"><button type="button" class="icon" data-collapse="feed" aria-label="Show or hide the activity">${S.noFeed ? '‹' : '›'}</button>
+  patch($('#feed'), `<div class="col-head"><button type="button" class="icon" data-collapse="feed" aria-label="Show or hide the activity">${S.noFeed ? '‹' : '›'}</button>
       <b>Activity · ${esc(repoName())}</b><span class="grow"></span><span>newest first</span></div>
-    ${shown.map((f) => `<div class="frow ${f.tone}"><span class="t mono">${esc(clock24(f.t))}</span><i class="sq" style="--c:${f.c}"></i>
+    ${shown.map((f) => `<div class="frow ${f.tone}" data-key="${esc(`${f.t} ${f.id} ${f.text}`)}"><span class="t mono">${esc(clock24(f.t))}</span><i class="sq" style="--c:${f.c}"></i>
       <div class="x">${f.id ? `<b>${esc(f.id)}</b> ` : ''}${esc(f.text)}${f.id ? `<a class="sub" href="#/item/${esc(f.id)}">↗ Open item</a>` : ''}</div></div>`).join('')
       || '<div class="empty" style="padding:12px">The daemon has logged nothing yet.</div>'}
     <div class="feed-foot"><div class="row"><span class="grow">Showing ${shown.length} of ${lines.length}</span>
       ${lines.length > shown.length ? '<button type="button" class="btn sm" data-more>Show 30 more</button>' : ''}</div>
-      <span>From the daemon's log: the latest ${lines.length} lines are read.</span></div>`;
+      <span>From the daemon's log: the latest ${lines.length} lines are read.</span></div>`);
 }
 const clock24 = (iso) => (iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '');
 
@@ -1338,6 +1388,7 @@ async function update(btn) {
 }
 
 function locked() {
+  S.hash = null;
   $('#main').innerHTML = `<div class="card locked"><h1>Open the address hall web printed</h1>
     <p style="margin:0">This page needs the token in that address. Run <code>hall web</code> again if you lost it.</p></div>`;
 }
@@ -1379,7 +1430,7 @@ function setPath(path, value) {
 // The floor's controls redraw from what was read, without reading again.
 function redrawFloor() {
   const fb = $('#floor-body');
-  if (fb) fb.innerHTML = floorBody();
+  if (fb) patch(fb, floorBody());
 }
 
 document.addEventListener('click', async (ev) => {
@@ -1442,7 +1493,9 @@ document.addEventListener('input', (ev) => {
   if (ev.target.id === 'q') {
     S.q = ev.target.value;
     const c = $('#cards');
-    if (c) c.innerHTML = cardsHtml();
+    if (!c) return;
+    patch(c, cardsHtml());
+    $('#shown').textContent = shownWords();
   }
 });
 
@@ -1483,6 +1536,7 @@ window.addEventListener('hashchange', () => {
   const [was, wasId] = S.drawn || [];
   // A new page says it's loading; a tab of the same item keeps the item.
   if (view !== was || (view === 'item' && id !== wasId)) {
+    S.hash = null;
     $('#main').innerHTML = '<p class="row muted"><span class="spin"></span> Loading…</p>';
     $('#main').scrollTo(0, 0);
   }
@@ -1505,7 +1559,7 @@ setInterval(() => {
   const focus = document.activeElement;
   const typing = focus && $('#main').contains(focus) && /^(INPUT|TEXTAREA|SELECT)$/.test(focus.tagName);
   if (LIVE.has(view) && !typing) {
-    draw();
+    draw(true);
     if (view !== 'floor') refreshShell();
   } else {
     refreshShell();
