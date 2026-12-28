@@ -465,6 +465,9 @@ pub enum HoldKind {
     /// The checks failed `max_check_failures` times in a row: the fixes
     /// aren't turning the gates green.
     Checks,
+    /// Shipping on this machine waits for the base's checkout to be clean
+    /// (ADR 0083). The shipper lifts it once it is.
+    DirtyBase,
     /// Anything else that needs a person.
     Other,
 }
@@ -481,6 +484,7 @@ impl HoldKind {
             HoldKind::MergeFailed => "merge_failed",
             HoldKind::Lit => "lit",
             HoldKind::Checks => "checks",
+            HoldKind::DirtyBase => "dirty_base",
             HoldKind::Other => "other",
         }
     }

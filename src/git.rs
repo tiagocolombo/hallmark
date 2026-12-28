@@ -95,6 +95,31 @@ pub fn current_branch(dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Merges `b` into `a` without touching a branch or a checkout: the merged
+/// tree, or the files that conflict.
+pub fn merge_tree(
+    dir: &Path,
+    a: &str,
+    b: &str,
+) -> Result<std::result::Result<String, Vec<String>>> {
+    let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+    let out = command(dir).args(args).args([a, b]).output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::to_string);
+    let tree = lines.next().unwrap_or_default();
+    match out.status.code() {
+        Some(0) => Ok(Ok(tree)),
+        Some(1) => Ok(Err(lines.collect())),
+        _ => Err(HallError::new(
+            ErrorCode::CommandFailed,
+            format!(
+                "git merge-tree failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        )),
+    }
+}
+
 /// Tracked files with uncommitted changes. Untracked files don't count:
 /// they aren't part of any commit.
 pub fn dirty_files(dir: &Path) -> Result<Vec<String>> {

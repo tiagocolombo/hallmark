@@ -66,7 +66,7 @@ pub struct Index {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct InboxEntry {
     /// Escalations: question, escalated, ready, budget, run_failed,
-    /// ship_failed, conflict, feedback, checks, ci_failed (after the Delivery
+    /// ship_failed, dirty_base, conflict, feedback, checks, ci_failed (after the Delivery
     /// office's fixes), merge_failed, lit, ci_down, base_red, reverted (a merged PR undone on its base), paused
     /// (Claude's limit), daemon_stopped, replan_failed (a plan's answered
     /// stories couldn't be planned again).

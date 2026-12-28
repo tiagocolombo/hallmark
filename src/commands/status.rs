@@ -726,6 +726,10 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                     "A model run failed twice in a row, so the loop stopped working on it."
                 }
                 "ship_failed" => "The ship command failed, so it hasn't been pushed.",
+                "dirty_base" => {
+                    "It is approved, but the checkout of its base has uncommitted changes. It \
+                     merges by itself once you commit or stash them."
+                }
                 "merge_failed" => {
                     "The merger's merge command failed, so its PR is still open. Read the \
                      merge log in its runs, fix the cause, then `hall retry` to let the merger \

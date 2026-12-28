@@ -9,10 +9,11 @@
 //! held for you instead. Child items never ship; they merge into their
 //! parent (the lease candidates skip them).
 //!
-//! A project `hall project new` made, with no remote, ships by a
-//! fast-forward of its base on this machine: no command, no `gh`
-//! (ADR 0083).
+//! A project on the `local` target merges into its base on this machine: no
+//! command, no `gh` (ADR 0083). While the base's checkout has uncommitted
+//! changes the item waits, and merges by itself once they are gone.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,7 @@ fn rebase_lease_ttl(config: &crate::config::Config) -> jiff::SignedDuration {
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
+    recheck_waiting(repo)?;
     let ttl = jiff::SignedDuration::from_secs(SHIP_TIMEOUT_SECS as i64 + 300);
     let Some((item, _)) = lease::claim_next(repo, "shipper", &ctx.holder, ttl, None)? else {
         return Ok(Progress::Idle);
@@ -327,23 +329,25 @@ fn ship(repo: &Repo, item: &Item, ctx_holder: &str) -> Result<Progress> {
     )))
 }
 
-/// Fast-forwards the item's base to its hallmarked commit and closes the
-/// item. The note must verify, as for a push (ADR 0045). Anything else in
-/// the way holds the item and leaves the base alone.
+/// Merges the hallmarked commit into the item's base on this machine and
+/// closes the item. The note must verify, as for a push (ADR 0045). A dirty
+/// checkout of the base makes it wait; anything else in the way holds it.
+/// Either way the base is left alone.
 fn ship_locally(repo: &Repo, item: &Item, head: &str) -> Result<Progress> {
     let (id, base) = (item.id, &item.base);
     if let Err(why) = crate::stamp::verify(repo, &repo.main_root, head) {
         return held(repo, id, format!("{}; it can't ship", why.reason(head)));
     }
-    if let Err(why) = fast_forward(repo, base, head)? {
-        return held(repo, id, why);
-    }
+    let at = match merge_into_base(repo, item, head)? {
+        Ok(at) => at,
+        Err((kind, why)) => return held_as(repo, id, kind, why),
+    };
     let (_, merged) = repo.hall.transact(id, |it, _| {
         if it.state != State::Hallmarked {
             return Ok((vec![], false));
         }
         let body = Body::MergedLocally {
-            sha: head.to_string(),
+            sha: at.clone(),
             base: base.clone(),
         };
         Ok((vec![Event::new(ACTOR, Some(id), body)], true))
@@ -353,79 +357,167 @@ fn ship_locally(repo: &Repo, item: &Item, head: &str) -> Result<Progress> {
         return Ok(Progress::Idle);
     }
     let _ = record::write_export(repo, id, None);
-    let what = format!("{id} merged into {base} at {}", short(head));
+    let what = format!("{id} merged into {base} at {}", short(&at));
     repo.hall.live(&what);
     Ok(Progress::worked(what))
 }
 
-/// Moves the branch `base` forward to `head`, in the worktree that has it
-/// checked out if one does; or says why it can't. Fine when `head` is in it
-/// already: a tick cut short after the merge only records it.
-fn fast_forward(repo: &Repo, base: &str, head: &str) -> Result<std::result::Result<(), String>> {
-    let root = &repo.main_root;
+/// Why the item isn't merged, and the hold that says so.
+type Blocked = (HoldKind, String);
+
+/// Brings `head` into the item's base and returns the base's new commit: a
+/// fast-forward, or a merge commit when the base moved. Tried again when the
+/// base moves meanwhile.
+fn merge_into_base(
+    repo: &Repo,
+    item: &Item,
+    head: &str,
+) -> Result<std::result::Result<String, Blocked>> {
+    let (root, base) = (&repo.main_root, &item.base);
+    let stop = |why: String| Ok(Err((HoldKind::ShipFailed, why)));
     let to = format!("refs/heads/{base}");
-    let Some(tip) = git::rev(root, &to) else {
-        return Ok(Err(format!("there is no branch {base} to merge into")));
-    };
-    if git::is_ancestor(root, head, &tip) {
-        return Ok(Ok(()));
-    }
-    if !git::is_ancestor(root, &tip, head) {
-        return Ok(Err(format!(
-            "{base} moved to {} since the item started, so it can't be fast-forwarded: \
-             `hall pull-back` it, rebase it onto {base} and send it to review again",
-            short(&tip)
-        )));
-    }
-    let checkout = git::worktrees(root)?
-        .into_iter()
-        .find(|w| w.branch.as_deref() == Some(base));
-    let done = match checkout {
-        Some(w) => {
-            let at = crate::paths::display(&w.path);
-            let dirty = match git::dirty_files(&w.path) {
-                Ok(d) => d,
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let Some(tip) = git::rev(root, &to) else {
+            return stop(format!("there is no branch {base} to merge into"));
+        };
+        // A tick cut short after the merge only records it.
+        if git::is_ancestor(root, head, &tip) {
+            return Ok(Ok(tip));
+        }
+        let checkout = checkout_of(root, base)?;
+        if let Some(at) = &checkout {
+            match dirty_base(base, at) {
+                Ok(None) => {}
+                Ok(Some(why)) => return Ok(Err((HoldKind::DirtyBase, why))),
                 Err(e) => {
-                    return Ok(Err(format!(
-                        "{base} is checked out in {at}, which can't be read ({}): if that \
+                    return stop(format!(
+                        "{base} is checked out in {}, which can't be read ({}): if that \
                          folder was deleted, run `git worktree prune`, then retry",
+                        crate::paths::display(at),
                         e.message
-                    )));
+                    ));
+                }
+            }
+        }
+        // The merge is made beside the branch, so a conflict touches nothing.
+        let new = if git::is_ancestor(root, &tip, head) {
+            head.to_string()
+        } else {
+            let tree = match git::merge_tree(root, &tip, head)? {
+                Ok(tree) => tree,
+                Err(files) => {
+                    return stop(format!(
+                        "it conflicts with {base} at {} in {}: `hall pull-back` it, rebase \
+                         it onto {base} and send it to review again",
+                        short(&tip),
+                        files.join(", ")
+                    ));
                 }
             };
-            if !dirty.is_empty() {
-                // No "commit them": a commit on the base moves it, and the
-                // item would then need a rebase and another review.
-                return Ok(Err(format!(
-                    "{base} is checked out in {at} with uncommitted changes in {}: stash \
-                     them, then retry",
-                    dirty.join(", ")
-                )));
+            let msg = format!("Merge {}: {}", item.id, item.title);
+            let args = ["commit-tree", &tree, "-p", &tip, "-p", head, "-m", &msg];
+            match git::run(root, &args) {
+                Ok(sha) => sha,
+                Err(e) => return stop(format!("it couldn't be merged: {}", e.message)),
             }
-            // By default git silently overwrites an ignored file in the way.
-            let merge = ["merge", "--ff-only", "--no-overwrite-ignore", "--quiet"];
-            git::run(&w.path, &[&merge[..], &[head]].concat())
+        };
+        let done = match &checkout {
+            Some(at) => {
+                // By default git silently overwrites an ignored file in the way.
+                let merge = ["merge", "--ff-only", "--no-overwrite-ignore", "--quiet"];
+                git::run(at, &[&merge[..], &[&new]].concat())
+            }
+            // Unlike update-ref, a fetch only fast-forwards, and refuses a
+            // branch some worktree is in the middle of rebasing.
+            None => {
+                let spec = format!("{new}:{to}");
+                let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+                git::run(root, &[&fetch[..], &[".", &spec]].concat())
+            }
+        };
+        match done {
+            Ok(_) => return Ok(Ok(new)),
+            Err(_) if tries < 3 && git::rev(root, &to).as_ref() != Some(&tip) => {}
+            Err(e) => return stop(format!("{base} couldn't be moved: {}", e.message)),
         }
-        // Unlike update-ref, a fetch only fast-forwards, and refuses a
-        // branch some worktree is in the middle of rebasing.
-        None => {
-            let spec = format!("{head}:{to}");
-            git::run(
-                root,
-                &[
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--no-write-fetch-head",
-                    ".",
-                    &spec,
-                ],
-            )
+    }
+}
+
+/// The worktree that has `base` checked out, if one does.
+fn checkout_of(root: &Path, base: &str) -> Result<Option<PathBuf>> {
+    let all = git::worktrees(root)?;
+    let one = all.into_iter().find(|w| w.branch.as_deref() == Some(base));
+    Ok(one.map(|w| w.path))
+}
+
+/// Why a merge into `base` waits for its checkout `at`: the uncommitted
+/// files. None when it is clean.
+fn dirty_base(base: &str, at: &Path) -> Result<Option<String>> {
+    let files = git::dirty_files(at)?;
+    Ok((!files.is_empty()).then(|| {
+        format!(
+            "{base} is checked out in {} with uncommitted changes in {}: commit or stash \
+             them, and it merges by itself",
+            crate::paths::display(at),
+            files.join(", ")
+        )
+    }))
+}
+
+/// Looks again at the items that wait for a clean checkout of their base:
+/// lifts the hold once it is clean, and renews it when other files are in
+/// the way. While the same ones are, it writes nothing. One look per base.
+fn recheck_waiting(repo: &Repo) -> Result<()> {
+    let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for item in repo.index()?.items(false)? {
+        let Some(hold) = item.hold.as_ref().filter(|_| waits(&item)) else {
+            continue;
+        };
+        let now = match seen.get(&item.base) {
+            Some(why) => why.clone(),
+            None => {
+                // One that can't be read is lifted too: shipping says why.
+                let why = checkout_of(&repo.main_root, &item.base)?
+                    .and_then(|at| dirty_base(&item.base, &at).ok().flatten());
+                seen.insert(item.base.clone(), why.clone());
+                why
+            }
+        };
+        if now.as_ref() == Some(&hold.reason) {
+            continue;
         }
-    };
-    Ok(done
-        .map(|_| ())
-        .map_err(|e| format!("{base} couldn't be fast-forwarded: {}", e.message)))
+        let body = match now {
+            Some(reason) => Body::Held {
+                kind: HoldKind::DirtyBase,
+                reason,
+            },
+            None => Body::Released {
+                reason: Some(format!("the checkout of {} is clean", item.base)),
+                granted_tokens: None,
+            },
+        };
+        repo.hall.transact(item.id, |it, _| {
+            // Pulled back or retried meanwhile: nothing to say.
+            let events = if waits(it) {
+                vec![Event::new(ACTOR, Some(it.id), body)]
+            } else {
+                vec![]
+            };
+            Ok((events, ()))
+        })?;
+    }
+    Ok(())
+}
+
+/// Whether the item waits for a clean checkout of its base.
+fn waits(item: &Item) -> bool {
+    item.state == State::Hallmarked
+        && item
+            .hold
+            .as_ref()
+            .is_some_and(|h| h.kind == HoldKind::DirtyBase)
 }
 
 /// The commit an update push replaces: the PR's head as last recorded, or
@@ -773,13 +865,17 @@ fn merged_already(repo: &Repo, item: &Item, head: &str, url: &str) -> Result<Pro
 }
 
 fn held(repo: &Repo, id: ItemId, reason: String) -> Result<Progress> {
+    held_as(repo, id, HoldKind::ShipFailed, reason)
+}
+
+fn held_as(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<Progress> {
     repo.hall.append_item(
         id,
         &Event::new(
             ACTOR,
             Some(id),
             Body::Held {
-                kind: HoldKind::ShipFailed,
+                kind,
                 reason: reason.clone(),
             },
         ),
