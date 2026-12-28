@@ -334,7 +334,8 @@ function roleByName(role) {
 function roleTip(r) {
   const active = `${r.engine}:${r.model}`;
   if (r.status === 'fallback') {
-    return `${r.lane} (${r.role}): ${active} — fallback from ${r.primary || 'primary'}${r.until ? ` until ${clock(r.until)}` : ''}`;
+    const why = r.until ? `rate-limited until ${clock(r.until)}` : 'it could not run last time';
+    return `${r.lane} (${r.role}): ${active} — fallback from ${r.primary || 'primary'}: ${why}`;
   }
   if (r.status === 'exhausted') {
     return `${r.lane} (${r.role}): all engines rate-limited${r.until ? ` until ${clock(r.until)}` : ''}`;

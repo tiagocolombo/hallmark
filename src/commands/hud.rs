@@ -62,7 +62,8 @@ pub struct HudRole {
     /// When the rate-limited cooldown ends, if on fallback or exhausted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
-    /// Number of currently active leased runs for this role.
+    /// Number of currently active leased runs for this role. Planning (intake)
+    /// runs take no lease and aren't counted.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub active: usize,
 }
@@ -269,7 +270,7 @@ pub fn hud(cwd: &Path, a: HudArgs) -> Result<Response> {
                                 .iter()
                                 .any(|i| i.id == l.item && i.state == State::Review)
                     }
-                    Role::Intake => l.role == "intake",
+                    Role::Intake => false,
                     Role::Librarian => l.role == "librarian",
                 })
                 .count();

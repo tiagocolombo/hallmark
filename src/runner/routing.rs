@@ -1,6 +1,7 @@
 //! Engine limits are shared by roles in a repository. This cache is advisory:
 //! losing it only means trying the preferred engine again.
 use super::*;
+use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Target {
@@ -20,6 +21,9 @@ struct State {
     last: BTreeMap<String, Target>,
     #[serde(default)]
     exhausted: std::collections::BTreeSet<String>,
+    /// Roles whose `last` fallback ran because the primary couldn't run.
+    #[serde(default)]
+    broken: std::collections::BTreeSet<String>,
 }
 
 fn read_state(hall: &crate::journal::Hall) -> State {
@@ -95,7 +99,15 @@ pub(crate) fn role_states(repo: &Repo) -> Vec<RoleState> {
             resolved.fallback_model.as_deref(),
         );
         let primary = &chain[0];
-        if let Some(active) = chain.iter().find(|t| !state.limits.contains_key(&t.engine)) {
+        // A primary that can't run has no limit to show: go by the last run.
+        let stand_in = (!state.limits.contains_key(&primary.engine)
+            && state.broken.contains(role.as_str()))
+        .then(|| state.last.get(role.as_str()))
+        .flatten()
+        .filter(|t| chain.contains(t) && !state.limits.contains_key(&t.engine));
+        if let Some(active) =
+            stand_in.or_else(|| chain.iter().find(|t| !state.limits.contains_key(&t.engine)))
+        {
             let is_fallback = active != primary;
             RoleState {
                 role,
@@ -174,7 +186,9 @@ fn is_fallback_error(message: &str) -> bool {
         || message.starts_with("could not prepare ")
 }
 
-fn worktree_state(req: &RunRequest) -> Option<(String, String)> {
+/// HEAD, the status and a hash of every changed file's content: the status
+/// alone stays the same when an already changed file changes again.
+fn worktree_state(req: &RunRequest) -> Option<(String, String, u64)> {
     if req.read_only {
         return None;
     }
@@ -192,7 +206,26 @@ fn worktree_state(req: &RunRequest) -> Option<(String, String)> {
         ],
     )
     .ok()?;
-    Some((head, status))
+    let list = |args: &[&str]| {
+        let mut all = vec!["-c", "core.fsmonitor=false", "--no-optional-locks"];
+        all.extend_from_slice(args);
+        crate::git::run(&req.cwd, &all).ok()
+    };
+    let changed = list(&["diff", "--name-only", "--no-renames", "-z", "HEAD"])?;
+    let untracked = list(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut hash = std::hash::DefaultHasher::new();
+    for name in changed.split('\0').chain(untracked.split('\0')) {
+        if name.is_empty() {
+            continue;
+        }
+        let path = req.cwd.join(name);
+        name.hash(&mut hash);
+        match std::fs::read_link(&path) {
+            Ok(to) => to.hash(&mut hash),
+            Err(_) => std::fs::read(&path).ok().hash(&mut hash),
+        }
+    }
+    Some((head, status, hash.finish()))
 }
 
 pub(super) fn run(
@@ -211,6 +244,8 @@ pub(super) fn run(
     let initial = limits.clone();
     let mut previous = last.as_ref().unwrap_or(primary);
     let mut last_error: Option<String> = None;
+    // Whether the primary was tried and couldn't run, with no limit to show.
+    let mut primary_failed = false;
     let mut outcome: Option<RunOutcome> = None;
     for target in &chain {
         if limits.contains_key(&target.engine) {
@@ -270,16 +305,23 @@ pub(super) fn run(
                 if model.is_empty() {
                     *model = target.model.clone();
                 }
-                last_error = None;
+                last_error = Some(format!("model {model} unavailable"));
+                primary_failed |= target == primary;
             }
             Some(Failure::Error { message })
                 if is_fallback_error(message)
                     && (req.read_only || (before.is_some() && worktree_state(req) == before)) =>
             {
                 last_error = Some(message.clone());
+                primary_failed |= target == primary;
             }
             None => {
                 let (old, recovered) = update(&repo.hall, |s| {
+                    if target != primary && primary_failed {
+                        s.broken.insert(req.role.clone());
+                    } else {
+                        s.broken.remove(&req.role);
+                    }
                     let old = if target == primary {
                         s.last.remove(&req.role)
                     } else {
@@ -323,15 +365,22 @@ pub(super) fn run(
             .filter_map(|t| limits.get(&t.engine))
             .min()
             .copied();
+        // One engine that crashed is an error, not an exhausted chain.
+        let lone_error = chain.len() == 1 && matches!(result.failure, Some(Failure::Error { .. }));
         let mut message =
             format!("Engines exhausted: {who} has no available engine after {previous}");
+        if let Some(e) = &last_error {
+            message.push_str(&format!(" ({})", crate::output::clip(e, 120)));
+        }
+        // An engine that is only cooling down will be back: pause, don't hold,
+        // whatever the last one failed with.
         if let Some(reset) = earliest {
-            if matches!(result.failure, Some(Failure::RateLimited { .. })) {
-                result.failure = Some(Failure::RateLimited { until: Some(reset) });
-            }
+            result.failure = Some(Failure::RateLimited { until: Some(reset) });
             message.push_str(&format!(". Retry at {reset}"));
         }
-        if update(&repo.hall, |s| s.exhausted.insert(req.role.clone())).unwrap_or(true) {
+        if !lone_error
+            && update(&repo.hall, |s| s.exhausted.insert(req.role.clone())).unwrap_or(true)
+        {
             announce(repo, message);
         }
     }
@@ -350,7 +399,11 @@ mod tests {
         crate::git::run(&dir, &["config", "user.name", "Hallmark Test"]).unwrap();
         crate::git::run(&dir, &["config", "commit.gpgSign", "false"]).unwrap();
         crate::git::run(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]).unwrap();
-        let repo = Repo::discover(&dir).unwrap();
+        let mut repo = Repo::discover(&dir).unwrap();
+        repo.config.notify = Some(crate::config::Notify {
+            desktop: false,
+            ..repo.config.notify()
+        });
         repo.hall.create().unwrap();
         (tmp, repo)
     }
@@ -377,6 +430,116 @@ mod tests {
             failure: None,
             left_running: None,
         }
+    }
+
+    fn request(repo: &Repo, fallbacks: &[&str], read_only: bool) -> RunRequest {
+        RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            model: Some("opus".into()),
+            fallbacks: fallbacks.iter().map(|f| f.to_string()).collect(),
+            read_only,
+            cwd: repo.main_root.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// The adapter's own error for a CLI that isn't there.
+    fn not_launched(req: &RunRequest) -> RunOutcome {
+        crate::engine::antigravity::run_with_bin(req, "/no/such/agy")
+    }
+
+    #[test]
+    fn a_reader_and_an_untouched_writer_move_on_from_a_launch_failure() {
+        for read_only in [true, false] {
+            let (_tmp, repo) = init_repo();
+            std::fs::write(repo.main_root.join("earlier"), "partial work").unwrap();
+            let req = request(&repo, &["codex:gpt-5"], read_only);
+            let mut calls = 0;
+            let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+                calls += 1;
+                Ok(match cand.engine {
+                    None => not_launched(cand),
+                    Some(_) => ok(),
+                })
+            })
+            .unwrap();
+            assert!(out.failure.is_none(), "{:?}", out.failure);
+            assert_eq!(calls, 2, "read_only: {read_only}");
+        }
+    }
+
+    #[test]
+    fn the_floor_names_the_fallback_that_stands_in_for_a_broken_primary() {
+        let (_tmp, mut repo) = init_repo();
+        repo.config.engines.fallback = vec!["codex:gpt-5".into()];
+        let req = request(&repo, &["codex:gpt-5"], true);
+        let reviewer = |repo: &Repo| {
+            role_states(repo)
+                .into_iter()
+                .find(|s| s.role == crate::config::Role::Reviewer)
+                .unwrap()
+        };
+        run(&repo, Some(ItemId(1)), &req, |cand| {
+            Ok(match cand.engine {
+                None => not_launched(cand),
+                Some(_) => ok(),
+            })
+        })
+        .unwrap();
+        let state = reviewer(&repo);
+        assert_eq!((state.status, state.engine.as_str()), ("fallback", "codex"));
+        assert!(state.primary.is_some());
+        run(&repo, Some(ItemId(1)), &req, |_| Ok(ok())).unwrap();
+        assert_eq!(reviewer(&repo).status, "primary");
+    }
+
+    #[test]
+    fn a_writer_that_changed_a_changed_file_stays_on_its_engine() {
+        let (_tmp, repo) = init_repo();
+        let file = repo.main_root.join("earlier");
+        std::fs::write(&file, "partial work").unwrap();
+        let req = request(&repo, &["codex:gpt-5"], false);
+        let mut calls = 0;
+        let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+            calls += 1;
+            std::fs::write(&file, "half-made edit").unwrap();
+            Ok(not_launched(cand))
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert!(matches!(out.failure, Some(Failure::Error { .. })));
+    }
+
+    #[test]
+    fn a_cooling_engine_pauses_whatever_the_next_one_fails_with() {
+        for unavailable in [true, false] {
+            let (_tmp, repo) = init_repo();
+            let req = request(&repo, &["codex:gpt-5"], true);
+            let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+                Ok(match cand.engine {
+                    None => failed(Failure::RateLimited { until: None }),
+                    Some(_) if unavailable => failed(Failure::ModelUnavailable {
+                        model: String::new(),
+                    }),
+                    Some(_) => not_launched(cand),
+                })
+            })
+            .unwrap();
+            assert!(
+                matches!(out.failure, Some(Failure::RateLimited { until: Some(_) })),
+                "{:?}",
+                out.failure
+            );
+        }
+    }
+
+    #[test]
+    fn one_crash_with_no_fallback_announces_no_exhaustion() {
+        let (_tmp, repo) = init_repo();
+        let req = request(&repo, &[], true);
+        run(&repo, Some(ItemId(1)), &req, |cand| Ok(not_launched(cand))).unwrap();
+        assert!(read_state(&repo.hall).exhausted.is_empty());
     }
 
     #[test]

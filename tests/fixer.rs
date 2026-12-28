@@ -1078,6 +1078,7 @@ printf '%s\n' '{}'
     let out = env
         .cmd(&env.repo)
         .env("HALL_ANTIGRAVITY", &cli)
+        .env("HALL_AGY_SANDBOX", "works")
         .env("TEST_HALL", env!("CARGO_BIN_EXE_hall"))
         .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
         .args(["daemon", "run", "--once", "--only", "fixer"])

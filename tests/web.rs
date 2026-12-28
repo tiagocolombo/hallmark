@@ -972,6 +972,13 @@ fn floor_shows_active_models_for_each_role_and_lane() {
     );
 
     let js = include_str!("../src/web/assets/app.js");
+    for call in [
+        "${roleModelsHtml()}",
+        "${laneModelBadge(name)}</header>",
+        "${laneModelBadge(k)}</div>",
+    ] {
+        assert!(js.contains(call), "the Floor no longer calls {call}");
+    }
     let section = |a: &str, b: &str| js.split_once(a).unwrap().1.split_once(b).unwrap().0;
     let script = format!(
         "const ROLE_COLOR{}\n{}",

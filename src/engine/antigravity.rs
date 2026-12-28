@@ -109,12 +109,12 @@ fn stream_input(prompt: &str) -> String {
 }
 
 /// The `command(...)` rules for one tool rule. `agy` searches with shell
-/// commands, so `Grep` and `Glob` become ones that can only read: not `find`
-/// or `rg`, whose `-exec` and `--pre` run other programs.
+/// commands, so `Grep` and `Glob` become ones that can only read: not `find`,
+/// `rg` or `git grep`, whose `-exec`, `--pre` and `-O` run other programs.
 fn command_rules(tool: &str) -> Vec<String> {
     let prefix = |p: &str| [format!("command({p})"), format!("command({p} *)")];
     match tool {
-        "Grep" => return [prefix("grep"), prefix("git grep")].concat(),
+        "Grep" => return prefix("grep").into(),
         "Glob" => return [prefix("ls"), prefix("git ls-files")].concat(),
         _ => {}
     }
@@ -149,6 +149,49 @@ fn deny_read_rules(path: &str) -> [String; 3] {
     ]
 }
 
+/// Whether `req` may edit its worktree: the Builder, the fixer and rebases.
+fn is_writer(req: &RunRequest) -> bool {
+    !req.read_only && req.permission_mode.as_deref() == Some("acceptEdits")
+}
+
+/// Whether `agy --sandbox` confines anything on this machine. It silently does
+/// nothing where the OS can't run it (docs/spikes.md S2), so this tries what
+/// it is built on. `HALL_AGY_SANDBOX=works` skips the probe, for tests.
+fn sandbox_works() -> bool {
+    if std::env::var("HALL_AGY_SANDBOX").is_ok_and(|v| v == "works") {
+        return true;
+    }
+    let probe = |bin: &str, args: &[&str]| {
+        crate::process::command(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    if cfg!(target_os = "macos") {
+        let profile = "(version 1)(allow default)";
+        probe("sandbox-exec", &["-p", profile, "/usr/bin/true"]).is_some()
+    } else if cfg!(target_os = "linux") {
+        probe("unshare", &["--user", "--map-root-user", "true"]).is_some()
+    } else if cfg!(windows) {
+        probe("cmd", &["/C", "ver"]).is_some_and(|v| is_windows_11(&v))
+    } else {
+        false
+    }
+}
+
+/// Reads `ver`'s "Microsoft Windows [Version 10.0.22631.1]": Windows 11 starts
+/// at build 22000.
+fn is_windows_11(ver: &str) -> bool {
+    ver.split('.')
+        .nth(2)
+        .and_then(|b| b.trim_end().trim_end_matches(']').parse::<u32>().ok())
+        .is_some_and(|build| build >= 22_000)
+}
+
 /// Builds the `agy` command-line arguments for `req`.
 ///
 /// A sandboxed writer runs in `--mode auto`, held in by the sandbox and the
@@ -168,7 +211,7 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     if let Some(r) = &req.resume {
         a.extend(["--conversation".into(), r.clone()]);
     }
-    let writer = !req.read_only && req.permission_mode.as_deref() == Some("acceptEdits");
+    let writer = is_writer(req);
     // Auto mode accepts commands too, so only inside the sandbox.
     let auto = writer && !req.sandbox_off;
     if writer {
@@ -239,7 +282,26 @@ pub fn run(req: &RunRequest) -> RunOutcome {
     run_with_bin(req, &Tool::Antigravity.command())
 }
 
-fn run_with_bin(req: &RunRequest, bin: &str) -> RunOutcome {
+pub(crate) fn run_with_bin(req: &RunRequest, bin: &str) -> RunOutcome {
+    run_checked(req, bin, sandbox_works)
+}
+
+fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) -> RunOutcome {
+    // Auto mode outside a working sandbox would run any command (ADR 0078).
+    if is_writer(req) && !req.sandbox_off && !sandbox_works() {
+        return failed_with_stream(
+            req,
+            Failure::Error {
+                message: "could not prepare agy: its sandbox doesn't run on this machine, \
+                          so a write run would be unconfined. Use another engine for this \
+                          role, or set [sandbox] mode = \"off\""
+                    .into(),
+            },
+            String::new(),
+            String::new(),
+            0,
+        );
+    }
     let prompt = compose_prompt(req, false);
     let via_stdin = prompt.len() > ARG_PROMPT_MAX;
     let start = Instant::now();
@@ -1119,8 +1181,6 @@ mod tests {
                 [
                     "command(grep)",
                     "command(grep *)",
-                    "command(git grep)",
-                    "command(git grep *)",
                     "command(ls)",
                     "command(ls *)",
                     "command(git ls-files)",
@@ -1130,6 +1190,40 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn a_write_run_needs_a_sandbox_that_works_or_is_off() {
+        let message = |req: &RunRequest, works: bool| {
+            let outcome = run_checked(req, "/no/such/agy", || works);
+            match outcome.failure {
+                Some(Failure::Error { message }) => message,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut req = RunRequest {
+            permission_mode: Some("acceptEdits".into()),
+            ..Default::default()
+        };
+        let refused = message(&req, false);
+        assert!(refused.contains(r#"[sandbox] mode = "off""#), "{refused}");
+        assert!(message(&req, true).starts_with("could not run "));
+        req.sandbox_off = true;
+        assert!(message(&req, false).starts_with("could not run "));
+        req.sandbox_off = false;
+        req.read_only = true;
+        assert!(message(&req, false).starts_with("could not run "));
+    }
+
+    #[test]
+    fn only_windows_11_has_the_sandbox() {
+        assert!(is_windows_11(
+            "Microsoft Windows [Version 10.0.22631.1]\r\n"
+        ));
+        assert!(!is_windows_11(
+            "Microsoft Windows [Version 10.0.19045.5]\r\n"
+        ));
+        assert!(!is_windows_11("nonsense"));
     }
 
     #[test]

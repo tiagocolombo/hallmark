@@ -365,6 +365,25 @@ fn in_review(env: &Env, title: &str) -> String {
     id
 }
 
+#[test]
+fn hud_counts_a_leased_review_as_running() {
+    let env = Env::initialized();
+    let id = in_review(&env, "Leased review");
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let ttl = jiff::SignedDuration::from_mins(30);
+    let item = id.parse().unwrap();
+    hallmark::lease::claim(&repo.hall, item, "assayer", "hud-test", ttl).unwrap();
+    let r = env.hall(&env.repo, &["hud"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let active = |role: &str| {
+        let roles = r.json["roles"].as_array().unwrap();
+        let found = roles.iter().find(|x| x["role"] == role).unwrap();
+        found["active"].as_u64().unwrap_or(0)
+    };
+    assert_eq!(active("reviewer"), 1, "{}", r.stdout);
+    assert_eq!(active("builder"), 0, "{}", r.stdout);
+}
+
 fn runs_dir(env: &Env, id: &str) -> std::path::PathBuf {
     let hall = hallmark::journal::Hall::new(&env.repo.join(".git"));
     let dir = hall.item_runs(id.parse().unwrap());
