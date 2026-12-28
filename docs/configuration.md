@@ -776,9 +776,12 @@ One daemon can serve several repos. When any of them spends its daily cap, the
 daemon pauses the model workers for every repo it serves until 00:00 UTC, even
 a repo whose `daily` is `"none"`.
 
-When a provider reports a rate limit or depleted credits, Hall tries the
-remaining configured engines in order. It skips other models on the same
-limited engine. Only when the chain runs out does it pause model workers
+When a provider reports a rate limit or depleted credits, the model is
+unavailable, the engine's CLI can't start or its output can't be read, Hall
+tries the remaining configured engines in order. After a launch failure or
+unreadable output, a Builder or fixer moves on only when its worktree is
+unchanged. Hall skips other models on the same limited engine. When the chain
+runs out and any engine in it is only rate-limited, Hall pauses model workers
 until the earliest reset. A missing reset uses a 30-minute retry interval.
 The pause appears in the inbox and follows the budget notification route.
 Use `hall daemon resume` to retry early after a top-up.
@@ -881,7 +884,7 @@ remains an alias for the `claude` engine.
 ```toml
 [engines]
 vendor   = "claude"                      # optional vendor profile: claude, google, openai
-fallback = ["antigravity:gemini-4-carbon-high"]  # cross-provider fallbacks on limit/unavailable
+fallback = ["antigravity:gemini-4-carbon-high"]  # cross-provider fallbacks: limit, unavailable, can't run
 
 [engines.providers.openrouter]           # custom direct API provider (read-only roles)
 kind          = "openai_compatible"      # openai_compatible, anthropic, or gemini

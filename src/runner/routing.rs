@@ -305,7 +305,7 @@ pub(super) fn run(
                 if model.is_empty() {
                     *model = target.model.clone();
                 }
-                last_error = Some(format!("model {model} unavailable"));
+                last_error = None;
                 primary_failed |= target == primary;
             }
             Some(Failure::Error { message })
@@ -369,7 +369,11 @@ pub(super) fn run(
         let lone_error = chain.len() == 1 && matches!(result.failure, Some(Failure::Error { .. }));
         let mut message =
             format!("Engines exhausted: {who} has no available engine after {previous}");
-        if let Some(e) = &last_error {
+        let unavailable = match &result.failure {
+            Some(Failure::ModelUnavailable { model }) => Some(format!("model {model} unavailable")),
+            _ => None,
+        };
+        if let Some(e) = last_error.as_ref().or(unavailable.as_ref()) {
             message.push_str(&format!(" ({})", crate::output::clip(e, 120)));
         }
         // An engine that is only cooling down will be back: pause, don't hold,

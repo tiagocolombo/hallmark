@@ -500,6 +500,9 @@ that session with your answer, so the agent keeps its context.
 ### When an engine runs out of credits
 
 Hall tries the role's fallbacks and then the repository's fallbacks in order.
+It does the same when a model is unavailable, an engine's CLI can't start or
+its output can't be read; after the last two, a Builder or fixer moves on only
+when its worktree is unchanged.
 A successful switch is informational. The item continues without a hold,
 a pause or an inbox task. The web Activity feed and desktop notifications
 show switches, recovery and exhaustion. A role returns to its preferred
