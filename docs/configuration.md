@@ -416,6 +416,8 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   while the Builder works on it, and its run stops within seconds. Its commits
   stay on the branch, and what it hadn't committed stays in the worktree. It
   doesn't count as a failed run, and the item is the session's from then on.
+  If something another engine started is still running after the stop, the live
+  log says so, with the engine's pid.
 - **What it leaves alone:** an item any Claude Code session has worked on, one
   you or your session pulled back without a reason (`p` in the terminal app
   gives none) or reopened, an adopted branch, the parallel parts of a split

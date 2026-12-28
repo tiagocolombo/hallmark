@@ -68,8 +68,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         cmd.env(k, v);
     }
 
-    own_group(&mut cmd);
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_group(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             return failed_with_stream(
@@ -84,7 +83,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         }
     };
 
-    if via_stdin && let Some(mut stdin) = child.stdin.take() {
+    if via_stdin && let Some(mut stdin) = child.stdin() {
         let body = prompt.clone();
         std::thread::spawn(move || {
             let _ = stdin.write_all(body.as_bytes());
@@ -280,6 +279,7 @@ pub fn parse_stream(
             exit_code,
             duration_ms,
             failure: Some(Failure::RateLimited { until }),
+            left_running: None,
         };
     }
 
@@ -349,6 +349,7 @@ pub fn parse_stream(
         exit_code,
         duration_ms,
         failure,
+        left_running: None,
     }
 }
 
@@ -359,6 +360,9 @@ pub(crate) struct Waited {
     /// `TakenOver` when the lease was lost (even if the child ended on its
     /// own just after), `Timeout` when the time limit killed it.
     pub stopped: Option<Failure>,
+    /// The stopped child's pid, when something it started left its group and
+    /// still held its output after the stop.
+    pub left_running: Option<u32>,
 }
 
 impl Waited {
@@ -368,26 +372,36 @@ impl Waited {
         if let Some(f) = &self.stopped {
             outcome.failure = Some(f.clone());
         }
+        outcome.left_running = self.left_running;
         outcome
     }
 }
 
-/// Puts a CLI engine in its own process group, so a stop reaches what the
+/// A CLI engine's child, in its own process group. Only [`spawn_group`] makes
+/// one and [`wait_output`] takes nothing else, so no engine can skip it.
+pub(crate) struct Group(std::process::Child);
+
+impl Group {
+    pub(crate) fn stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.0.stdin.take()
+    }
+}
+
+/// Starts a CLI engine in its own process group, so a stop reaches what the
 /// launcher started (npm's codex, a sandboxed gemini, a wrapper script).
-pub(crate) fn own_group(cmd: &mut std::process::Command) {
+pub(crate) fn spawn_group(cmd: &mut std::process::Command) -> std::io::Result<Group> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    #[cfg(not(unix))]
-    let _ = cmd;
+    cmd.spawn().map(Group)
 }
 
 /// Kills the child and everything it started.
 fn kill_group(child: &std::process::Child) {
     #[cfg(unix)]
-    // SAFETY: plain signal to the group `own_group` made; a pid that is not a
+    // SAFETY: plain signal to the group `spawn_group` made; a pid that is not a
     // group leader just fails.
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
@@ -400,13 +414,10 @@ fn kill_group(child: &std::process::Child) {
         .status();
 }
 
-/// Waits for `child` and collects its output, for every CLI engine. A child
+/// Waits for the child and collects its output, for every CLI engine. A child
 /// that outlives its time limit or its lease is killed; the lease is looked
 /// at every few seconds, and once more when the child ends.
-pub(crate) fn wait_output(
-    mut child: std::process::Child,
-    req: &RunRequest,
-) -> std::io::Result<Waited> {
+pub(crate) fn wait_output(Group(mut child): Group, req: &RunRequest) -> std::io::Result<Waited> {
     use std::io::Read;
     use wait_timeout::ChildExt;
     let start = Instant::now();
@@ -475,12 +486,16 @@ pub(crate) fn wait_output(
     };
     // After a stop, give the readers a moment, then take what they have.
     let grace = Instant::now() + Duration::from_secs(2);
-    let take = |h: Option<(Shared, std::thread::JoinHandle<()>)>| {
+    let mut left_running = None;
+    let mut take = |h: Option<(Shared, std::thread::JoinHandle<()>)>| {
         let Some((buf, h)) = h else {
             return Vec::new();
         };
         while !h.is_finished() && (stopped.is_none() || Instant::now() < grace) {
             crate::daemon::nap(Duration::from_millis(10));
+        }
+        if !h.is_finished() {
+            left_running = Some(child.id());
         }
         buf.lock().map(|g| g.clone()).unwrap_or_default()
     };
@@ -493,6 +508,7 @@ pub(crate) fn wait_output(
             stderr,
         },
         stopped,
+        left_running,
     })
 }
 
@@ -519,6 +535,7 @@ pub(crate) fn failed_with_stream(
         exit_code: None,
         duration_ms,
         failure: Some(failure),
+        left_running: None,
     };
     write_stream_file(req, &outcome);
     outcome

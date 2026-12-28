@@ -16,7 +16,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 use serde_json::{Value, json};
 
 use crate::config::Tool;
-use crate::engine::antigravity::{failed_with_stream, wait_output, write_stream_file};
+use crate::engine::antigravity::{failed_with_stream, spawn_group, wait_output, write_stream_file};
 use crate::engine::{
     build_print_result, compose_prompt, schema, trace_init, trace_result, trace_text, trace_tool,
     trace_tool_result,
@@ -87,8 +87,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         cmd.env(k, v);
     }
 
-    crate::engine::antigravity::own_group(&mut cmd);
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_group(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             return failed_with_stream(
@@ -103,7 +102,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         }
     };
 
-    if via_stdin && let Some(mut stdin) = child.stdin.take() {
+    if via_stdin && let Some(mut stdin) = child.stdin() {
         let body = prompt.clone();
         std::thread::spawn(move || {
             let _ = stdin.write_all(body.as_bytes());
@@ -264,6 +263,7 @@ pub fn parse_events(
             exit_code,
             duration_ms,
             failure: Some(Failure::RateLimited { until }),
+            left_running: None,
         };
     }
 
@@ -320,6 +320,7 @@ pub fn parse_events(
         exit_code,
         duration_ms,
         failure,
+        left_running: None,
     }
 }
 

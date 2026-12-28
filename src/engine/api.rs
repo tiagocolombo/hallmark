@@ -227,6 +227,7 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
                 exit_code: Some(if is_err { 1 } else { 0 }),
                 duration_ms,
                 failure,
+                left_running: None,
             }
         }
         Err(api_err) => {
@@ -264,6 +265,7 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
                 exit_code: Some(1),
                 duration_ms,
                 failure: Some(failure),
+                left_running: None,
             }
         }
     };

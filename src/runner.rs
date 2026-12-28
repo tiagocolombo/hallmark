@@ -485,6 +485,9 @@ pub struct RunOutcome {
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
     pub failure: Option<Failure>,
+    /// The pid of a stopped CLI engine that left something running which the
+    /// stop couldn't reach.
+    pub left_running: Option<u32>,
 }
 
 impl RunOutcome {
@@ -531,6 +534,7 @@ impl RunOutcome {
             exit_code: None,
             duration_ms: ms,
             failure: Some(failure),
+            left_running: None,
         }
     }
 }
@@ -675,6 +679,7 @@ impl ClaudeRunner {
             exit_code: status.code(),
             duration_ms: ms(start),
             failure,
+            left_running: None,
         };
         (o, stream)
     }
@@ -1236,6 +1241,7 @@ impl Runner for FakeRunner {
             exit_code: Some(0),
             duration_ms: 1200,
             failure,
+            left_running: None,
         };
         if let Some(f) = stream {
             end_stream(f, &o);
@@ -1387,6 +1393,7 @@ pub fn run_metered(
         .live(&format!("{} {} run started", label(item), req.role));
     let mut outcome = runner.run(&first);
     keep_stderr(&first, &outcome);
+    say_left_running(repo, item, &first, &outcome);
     // Record usage for every attempt, including attempts that fail before a
     // fallback runs, so billing accounting never loses tokens.
     let record_usage = |o: &RunOutcome| -> Result<()> {
@@ -1453,6 +1460,7 @@ pub fn run_metered(
         again.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         outcome = runner.run(&again);
         keep_stderr(&again, &outcome);
+        say_left_running(repo, item, &again, &outcome);
         record_usage(&outcome)?;
         current_engine = next_engine;
         current_model = cand_mod;
@@ -1556,6 +1564,20 @@ fn keep_stderr(req: &RunRequest, o: &RunOutcome) {
         && !o.stderr.trim().is_empty()
     {
         let _ = std::fs::write(p.with_extension("stderr"), &o.stderr);
+    }
+}
+
+/// Says that a stopped engine left something running, so a person can find it
+/// and stop it.
+fn say_left_running(repo: &Repo, item: Option<ItemId>, req: &RunRequest, o: &RunOutcome) {
+    if let Some(pid) = o.left_running {
+        repo.hall.live(&format!(
+            "{} {} run was stopped, but something {} (pid {pid}) started is still running in {}",
+            label(item),
+            req.role,
+            req.engine.as_deref().unwrap_or("claude"),
+            crate::paths::display(&req.cwd)
+        ));
     }
 }
 
@@ -2436,14 +2458,13 @@ model = "x"
     #[cfg(unix)]
     #[test]
     fn a_cli_engine_wait_stops_when_its_lease_is_taken_over() {
-        use crate::engine::antigravity::wait_output;
+        use crate::engine::antigravity::{spawn_group, wait_output};
         let spawn = |script: &str| {
             let mut c = crate::process::command("sh");
             c.args(["-c", script])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            crate::engine::antigravity::own_group(&mut c);
-            c.spawn().unwrap()
+            spawn_group(&mut c).unwrap()
         };
         let dir = tempfile::tempdir().unwrap();
         let hall = crate::journal::Hall::new(&dir.path().join("hall"));
@@ -2495,7 +2516,7 @@ model = "x"
     #[cfg(unix)]
     #[test]
     fn a_cli_engine_stop_reaches_what_the_launcher_started() {
-        use crate::engine::antigravity::wait_output;
+        use crate::engine::antigravity::{spawn_group, wait_output};
         let dir = tempfile::tempdir().unwrap();
         // The launcher writes down the process it started.
         let spawn = |pid: &str, before: &str| {
@@ -2508,8 +2529,7 @@ model = "x"
             c.args(["-c", &script])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            crate::engine::antigravity::own_group(&mut c);
-            let child = c.spawn().unwrap();
+            let child = spawn_group(&mut c).unwrap();
             let start = Instant::now();
             while !pid.exists() {
                 assert!(start.elapsed() < Duration::from_secs(20));
@@ -2552,6 +2572,7 @@ model = "x"
         assert_eq!(w.stopped, Some(Failure::TakenOver));
         assert!(took < Duration::from_secs(30), "{took:?}");
         assert!(dies(tool), "the launcher's child goes on working");
+        assert_eq!(w.left_running, None);
         assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
 
         // The time limit reaches it too.
@@ -2568,6 +2589,7 @@ model = "x"
         assert!(t.elapsed() < Duration::from_secs(30));
         assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
         assert!(dies(tool), "the launcher's child goes on working");
+        assert_eq!(w.left_running, None);
 
         // One that left the group keeps the pipes, but not the wait.
         let (child, tool) = spawn("c", "perl -e 'setpgrp(0, 0); exec @ARGV'");
@@ -2578,6 +2600,7 @@ model = "x"
         // SAFETY: a plain signal to the process this test started.
         unsafe { libc::kill(tool, libc::SIGKILL) };
         assert!(left, "it was meant to outlive the stop");
+        assert!(w.left_running.is_some());
         assert_eq!(w.stopped, Some(Failure::Timeout));
         assert!(took < Duration::from_secs(30), "{took:?}");
         assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));

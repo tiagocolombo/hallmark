@@ -499,8 +499,8 @@ fn no_fallback_runs_once_a_session_took_the_item_over() {
     assert!(events(&env, &id, "run_failed").is_empty());
 }
 
-/// The real adapters, each with a script for its CLI: a session joins while
-/// it runs, and then it ends without proposing.
+/// The real adapters, each with a launcher for its CLI: it starts a tool in
+/// its group and one that leaves it, and a session joins while they run.
 #[cfg(unix)]
 #[test]
 fn a_session_takes_the_item_over_from_codex_and_antigravity() {
@@ -513,11 +513,16 @@ fn a_session_takes_the_item_over_from_codex_and_antigravity() {
         let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
         std::fs::write(&input, session.to_string()).unwrap();
         let ran = env.root.join("ran");
+        let (tool, stray) = (env.root.join("tool"), env.root.join("stray"));
         let cli = env.root.join("fake-cli");
         let body = format!(
             "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho ran >> \"{}\"\n\
-             env -u HALL_HEADLESS -u HALL_ACTOR \"{}\" hook session-start < \"{}\"\nexit 1\n",
+             sleep 50 &\necho $! > \"{}\"\n\
+             perl -e 'setpgrp(0, 0); exec @ARGV' sleep 50 &\necho $! > \"{}\"\n\
+             env -u HALL_HEADLESS -u HALL_ACTOR \"{}\" hook session-start < \"{}\"\nwait\n",
             ran.display(),
+            tool.display(),
+            stray.display(),
             env!("CARGO_BIN_EXE_hall"),
             input.display()
         );
@@ -533,6 +538,24 @@ fn a_session_takes_the_item_over_from_codex_and_antigravity() {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
+        let signal = |sig: &str, pid: &Path| {
+            let pid = std::fs::read_to_string(pid).unwrap();
+            let mut kill = std::process::Command::new("kill");
+            kill.args([sig, pid.trim()])
+                .stderr(std::process::Stdio::null());
+            kill.status().unwrap().success()
+        };
+        // Stopped here, whatever the test finds.
+        let strayed = signal("-KILL", &stray);
+        let start = std::time::Instant::now();
+        while signal("-0", &tool) && start.elapsed() < Duration::from_secs(10) {
+            hallmark::daemon::nap(Duration::from_millis(20));
+        }
+        assert!(!signal("-0", &tool), "{engine}: its tool goes on working");
+        assert!(strayed, "{engine}: it was meant to outlive the stop");
+        let live = std::fs::read_to_string(env.repo.join(".git/hallmark/live.log")).unwrap();
+        let line = format!("{id} builder run was stopped, but something {engine} (pid ");
+        assert!(live.contains(&line), "{engine}: {live}");
         assert_eq!(
             std::fs::read_to_string(&ran).unwrap_or_default(),
             "ran\n",
