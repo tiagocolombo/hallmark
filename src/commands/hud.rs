@@ -50,7 +50,8 @@ pub struct HudRole {
     pub role: String,
     /// Floor lane or room: Backlog, Development, Review, Fixing, Library.
     pub lane: String,
-    /// Active engine right now (primary, or fallback while primary is limited).
+    /// Active engine right now (primary, or the fallback while the primary is
+    /// limited or couldn't run last time).
     pub engine: String,
     /// Active model right now.
     pub model: String,

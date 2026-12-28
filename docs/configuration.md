@@ -699,6 +699,10 @@ change your machine (ADR 0053):
 | `required` | Sandboxed everywhere, native Windows included, or the run fails. |
 | `off` | Not sandboxed. `deny_read`, `remove_env` and the rest still apply. |
 
+An Antigravity Builder or fixer run is refused where `agy`'s own sandbox
+doesn't run (Windows 10, for one), unless `mode` is `off`. A fallback engine
+takes the run when one is configured.
+
 A list you set replaces the default, so keep the defaults you still want in
 `allow_read`, `deny_read` and `remove_env`.
 
@@ -782,7 +786,9 @@ tries the remaining configured engines in order. After a launch failure or
 unreadable output, a Builder or fixer moves on only when its worktree is
 unchanged. Hall skips other models on the same limited engine. When the chain
 runs out and any engine in it is only rate-limited, Hall pauses model workers
-until the earliest reset. A missing reset uses a 30-minute retry interval.
+until the earliest reset. When the primary itself couldn't start or its output
+couldn't be read, there is no pause: the run fails with that error, as it does
+with no fallback. A missing reset uses a 30-minute retry interval.
 The pause appears in the inbox and follows the budget notification route.
 Use `hall daemon resume` to retry early after a top-up.
 
@@ -805,7 +811,7 @@ per_item = "800k"   # then it goes to you
 
 [budget.review]
 model    = "opus"
-fallback = "sonnet"  # when model is unavailable or overloaded
+fallback = "sonnet"  # when model can't do the run, see below
 effort   = "high"
 max_usd  = 3.00      # per run
 daily    = "2M"
@@ -822,8 +828,9 @@ Each role has a table with the same keys: `[budget.review]`, `[budget.fix]`,
 Architect),
 `[budget.librarian]` and `[budget.build]` (the Builder). A table's
 `model` wins over `<role>_model`, and its `fallback` is used when `model` is
-unavailable (a run that fails fast without tokens is retried once with it) or
-overloaded.
+unavailable (a run that fails fast without tokens is retried once with it),
+overloaded or rate-limited, or when the engine's CLI can't start or its output
+can't be read.
 
 Every run has a per-run cap, `max_usd`, passed to Claude as
 `--max-budget-usd`. When a role's table doesn't set it, the default applies:
