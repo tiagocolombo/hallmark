@@ -2429,8 +2429,8 @@ model = "x"
         let hall = crate::journal::Hall::new(&dir.path().join("hall"));
         hall.create().unwrap();
         let id = ItemId(1);
-        let l = crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5))
-            .unwrap();
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
         let mut req = streaming(dir.path(), 1);
         req.lease = Some(crate::lease::Watch::new(&hall, &l));
         let runner = claude(dir.path(), "exec sleep 50");
@@ -2447,8 +2447,8 @@ model = "x"
         let hall = crate::journal::Hall::new(&dir.path().join("hall"));
         hall.create().unwrap();
         let id = ItemId(1);
-        let l = crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5))
-            .unwrap();
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
         crate::lease::take_over(&hall, id).unwrap();
         let mut req = streaming(dir.path(), 60);
         req.lease = Some(crate::lease::Watch::new(&hall, &l));
