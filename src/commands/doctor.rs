@@ -115,6 +115,54 @@ fn claude_version(claude: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Formal specs check (ADR 0097): reports the configured TLA+ runner
+/// (default: built-in `everystate`, zero JVM) and how many `.tla` specs
+/// live under `[specs] dir`.
+fn specs_check(repo: &Repo) -> Option<Check> {
+    use crate::config::{SpecMode, SpecRunner};
+    if repo.config.specs.mode == SpecMode::Off {
+        return None;
+    }
+    let dir = repo.main_root.join(&repo.config.specs.dir);
+    let discovered = crate::spec::discover(&dir, &repo.main_root.join(&repo.config.specs.traces));
+    let count = discovered.specs.len();
+    match repo.config.specs.runner {
+        SpecRunner::Builtin => {
+            if count == 0 {
+                return None;
+            }
+            Some(check(
+                "specs",
+                true,
+                format!(
+                    "{count} TLA+ spec{} in {} (built-in everystate, zero JVM)",
+                    if count == 1 { "" } else { "s" },
+                    repo.config.specs.dir
+                ),
+                None,
+            ))
+        }
+        SpecRunner::Tlx | SpecRunner::Tlc => {
+            let bin = repo.config.specs.runner.as_str();
+            let found = crate::gh::which(bin).is_some();
+            let detail = if found {
+                format!(
+                    "{count} TLA+ specs in {} (runner: {bin})",
+                    repo.config.specs.dir
+                )
+            } else {
+                format!("runner `{bin}` not found on PATH")
+            };
+            let fix = (!found).then(|| {
+                format!(
+                    "install `{bin}`, or `hall config set specs.runner builtin` to use the built-in Rust checker"
+                )
+            });
+            Some(check("specs", found, detail, fix.as_deref()))
+        }
+    }
+}
+
 /// The repo's skills (ADR 0037) as the reviewer and the fixer read them:
 /// from the base branch. None when the repo has none anywhere.
 fn skills_check(repo: &Repo) -> Option<Check> {
@@ -356,6 +404,7 @@ pub fn doctor(cwd: &Path) -> Result<Response> {
                 checks.extend(assay_checkouts_check(&repo));
                 checks.extend(skills_check(&repo));
                 checks.extend(extensions_check(&repo));
+                checks.extend(specs_check(&repo));
             } else {
                 checks.push(check(
                     "repo",

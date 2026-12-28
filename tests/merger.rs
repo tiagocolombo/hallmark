@@ -2122,3 +2122,74 @@ fn the_by_hand_hint_names_the_repos_own_merge_command() {
     assert!(inbox.contains("gh pr merge {pr} --merge"), "{inbox}");
     assert!(!inbox.contains("--admin"), "{inbox}");
 }
+
+#[test]
+fn locked_contracts_require_human_approval_in_the_merger() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    setup(&env);
+    // 1. Default `[contracts]`: locked = ["specs/**", "tests/e2e/**"],
+    //    require_approval = "one_approval". A PR touching specs/ waits.
+    let (id, _, head) = shipped(&env, &gh, 1, "specs/Billing.tla");
+    pass(&env, &gh);
+    assert!(events(&env, &id, "pr_merged").is_empty());
+    let q = queue(&env, &gh);
+    let why = q["queue"][0]["why"].as_str().unwrap_or("");
+    assert!(why.contains("1 approval"), "{q}");
+    assert!(why.contains("locked contract: specs/Billing.tla"), "{q}");
+
+    // Once a person approves at the current head, it merges.
+    pr(
+        &gh,
+        1,
+        "MERGEABLE",
+        &head,
+        "",
+        json!([{
+            "author": {"login": "alice"},
+            "authorAssociation": "MEMBER",
+            "state": "APPROVED",
+            "commit": {"oid": head}
+        }]),
+    );
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id, "pr_merged").len(), 1);
+    delivered(&env, &id, 1);
+
+    // 2. With require_approval = "lit", a locked E2E test waits for you and
+    //    `hall retry` lets it merge.
+    assert_eq!(
+        env.hall(
+            &env.repo,
+            &["config", "set", "contracts.require_approval", "lit"]
+        )
+        .code,
+        0
+    );
+    let (id2, _, _) = shipped(&env, &gh, 2, "tests/e2e/checkout.spec.ts");
+    pass(&env, &gh);
+    assert!(events(&env, &id2, "pr_merged").is_empty());
+    let q2 = queue(&env, &gh);
+    assert_eq!(q2["queue"][0]["status"], "lit", "{q2}");
+    assert_eq!(
+        env.hall(&env.repo, &["retry", &id2, "--reason", "e2e reviewed"])
+            .code,
+        0
+    );
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id2, "pr_merged").len(), 1);
+    delivered(&env, &id2, 2);
+
+    // 3. With require_approval = "off", a new PR on a locked path merges on its hallmark.
+    assert_eq!(
+        env.hall(
+            &env.repo,
+            &["config", "set", "contracts.require_approval", "off"]
+        )
+        .code,
+        0
+    );
+    let (id3, _, _) = shipped(&env, &gh, 3, "tests/e2e/login.spec.ts");
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id3, "pr_merged").len(), 1);
+}

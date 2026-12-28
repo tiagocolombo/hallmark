@@ -29,6 +29,7 @@ clap = { version = "4.6.10", features = ["derive", "env", "string"] }
 crossterm = "0.29.0"
 dirs = "7.0.0"
 dunce = "1.0.5"
+everystate = { version = "0.4", default-features = false }
 fs4 = "1.1.1"
 getrandom = "0.4.4"
 globset = "0.4.22"

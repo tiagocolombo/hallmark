@@ -124,6 +124,11 @@ pub struct Config {
     /// Skill packs by other authors, and the roles that follow them
     /// (`hall extensions`).
     pub extensions: Extensions,
+    /// Built-in TLA+ formal specifications and trace conformance (ADR 0097).
+    pub specs: Specs,
+    /// Locked verification contracts (specs, E2E suites) that agents cannot
+    /// silently weaken without human merge approval (ADR 0097).
+    pub contracts: Contracts,
 }
 
 impl Config {
@@ -178,6 +183,8 @@ impl Default for Config {
             notify: None,
             library: Library::default(),
             extensions: Extensions::default(),
+            specs: Specs::default(),
+            contracts: Contracts::default(),
         }
     }
 }
@@ -348,13 +355,31 @@ impl Capture {
 }
 
 impl Config {
+    /// Whether `rel` (a path relative to the repo root, `/`-separated) is
+    /// inside `[specs] dir`.
+    pub fn is_spec_path(&self, rel: &str) -> bool {
+        let dir = self
+            .specs
+            .dir
+            .trim()
+            .trim_start_matches("./")
+            .trim_end_matches('/');
+        if dir.is_empty() {
+            return false;
+        }
+        rel == dir || rel.starts_with(&format!("{dir}/"))
+    }
+
     /// Whether `rel` (a path relative to the repo root, `/`-separated) needs
-    /// no item. Review inputs never do: this file, `.hallmark/` and the rules
-    /// files steer the reviewer, so changing them is development work.
+    /// no item. Review inputs, formal specs and locked contracts never do:
+    /// changing them steers the reviewer or verification gates, so it is
+    /// development work.
     pub fn is_free(&self, rel: &str) -> bool {
         let rel = rel.trim_start_matches("./");
         if rel == FILE_NAME
             || rel.starts_with(".hallmark/")
+            || self.is_spec_path(rel)
+            || self.contracts.is_locked(rel)
             || self.rules.iter().any(|r| {
                 let r = r.split('#').next().unwrap_or(r);
                 r.trim_start_matches("./") == rel
@@ -363,6 +388,38 @@ impl Config {
             return false;
         }
         self.capture.matches_free(rel)
+    }
+
+    /// Paths in `files` that force a person to merge (`[merge] lit`, plus
+    /// `[contracts] locked` when `contracts.require_approval == "lit"`).
+    pub fn merge_lit_paths(&self, files: &[String]) -> Vec<String> {
+        let lit = crate::assayer::base::globset(&self.merge.lit);
+        let mut out: Vec<String> = files
+            .iter()
+            .filter(|f| {
+                lit.is_match(f)
+                    || (self.contracts.require_approval == ContractApproval::Lit
+                        && self.contracts.is_locked(f))
+            })
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// People's approvals needed before the merger merges a PR touching
+    /// `files`: combines `[merge]` tiers (ADR 0063) with `[contracts] locked`
+    /// (ADR 0097). Returns `(required, merge_tiered_paths, locked_paths)`.
+    pub fn effective_approvals_needed(&self, files: &[String]) -> (u32, Vec<String>, Vec<String>) {
+        let (from_merge, tiered) = self.merge.approvals_needed(files);
+        let locked_touched = self.contracts.locked_in(files);
+        let from_contracts = if locked_touched.is_empty() {
+            0
+        } else {
+            self.contracts.require_approval.min_approvals()
+        };
+        (from_merge.max(from_contracts), tiered, locked_touched)
     }
 }
 
@@ -854,6 +911,184 @@ impl Merge {
     }
 }
 
+/// When Hallmark activates TLA+ specification checks and protocol design
+/// (ADR 0097).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecMode {
+    /// Automatically activate for stateful/concurrent work and existing specs.
+    #[default]
+    Auto,
+    /// Always run spec checks and audit specs on every change.
+    On,
+    /// Turn built-in spec checks and protocol spec guidance off.
+    Off,
+}
+
+impl SpecMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpecMode::Auto => "auto",
+            SpecMode::On => "on",
+            SpecMode::Off => "off",
+        }
+    }
+}
+
+/// Which TLA+ model checker `hall spec` runs (ADR 0097).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecRunner {
+    /// Embedded pure-Rust `everystate` engine inside `hall` (zero JVM).
+    #[default]
+    Builtin,
+    /// External `tlx` binary on PATH.
+    Tlx,
+    /// External `tlc` binary on PATH.
+    Tlc,
+}
+
+impl SpecRunner {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpecRunner::Builtin => "builtin",
+            SpecRunner::Tlx => "tlx",
+            SpecRunner::Tlc => "tlc",
+        }
+    }
+}
+
+/// `[specs]`: built-in TLA+ formal specifications and trace conformance
+/// (ADR 0097).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Specs {
+    /// `auto` (default): activate for stateful/concurrent work and any repo
+    /// with specs; `on`: always; `off`: disable.
+    pub mode: SpecMode,
+    /// Directory where `.tla` and `.cfg` files live, relative to repo root.
+    pub dir: String,
+    /// Model checker backend: `builtin` (embedded `everystate`, zero JVM),
+    /// `tlx`, or `tlc`.
+    pub runner: SpecRunner,
+    /// Globs whose changes always trigger formal-spec review and invariant
+    /// coverage auditing.
+    pub paths: Vec<String>,
+    /// Memory cap passed as `-Xmx` to each isolated model-checker subprocess
+    /// (e.g. `"512m"`, `"2g"`).
+    pub max_memory: String,
+    /// Optional directory containing test-emitted `*.jsonl` execution traces
+    /// validated with `hall spec conform`.
+    pub traces: String,
+    /// Fail `hall spec check` if any TLA+ action has `generated == 0`
+    /// (catches dead or unreachable transitions).
+    pub check_coverage: bool,
+}
+
+impl Default for Specs {
+    fn default() -> Self {
+        Specs {
+            mode: SpecMode::Auto,
+            dir: "specs".into(),
+            runner: SpecRunner::Builtin,
+            paths: Vec::new(),
+            max_memory: "512m".into(),
+            traces: "specs/traces".into(),
+            check_coverage: true,
+        }
+    }
+}
+
+impl Specs {
+    /// Paths in `files` matching `[specs] paths`.
+    pub fn matched_paths(&self, files: &[String]) -> Vec<String> {
+        if self.paths.is_empty() {
+            return Vec::new();
+        }
+        let set = crate::assayer::base::globset(&self.paths);
+        files.iter().filter(|f| set.is_match(f)).cloned().collect()
+    }
+}
+
+/// How the merger gates a PR that modifies a `[contracts] locked` path
+/// (ADR 0097).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContractApproval {
+    /// Needs one human approval before auto-merging (default).
+    #[default]
+    OneApproval,
+    /// Needs two human approvals before auto-merging.
+    TwoApprovals,
+    /// Waits for a person to merge (`lit`).
+    Lit,
+    /// Do not elevate the merge tier for locked contract edits.
+    Off,
+}
+
+impl ContractApproval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContractApproval::OneApproval => "one_approval",
+            ContractApproval::TwoApprovals => "two_approvals",
+            ContractApproval::Lit => "lit",
+            ContractApproval::Off => "off",
+        }
+    }
+
+    pub fn min_approvals(self) -> u32 {
+        match self {
+            ContractApproval::OneApproval => 1,
+            ContractApproval::TwoApprovals => 2,
+            ContractApproval::Lit | ContractApproval::Off => 0,
+        }
+    }
+}
+
+/// `[contracts]`: locked verification contracts (TLA+ specs, E2E suites)
+/// that agents cannot silently weaken (ADR 0097).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Contracts {
+    /// Globs of protected verification files (specs, E2E journeys).
+    pub locked: Vec<String>,
+    /// Merge approval requirement when a PR touches a locked contract path.
+    pub require_approval: ContractApproval,
+}
+
+impl Default for Contracts {
+    fn default() -> Self {
+        Contracts {
+            locked: vec!["specs/**".into(), "tests/e2e/**".into()],
+            require_approval: ContractApproval::OneApproval,
+        }
+    }
+}
+
+impl Contracts {
+    /// Whether `rel` matches any `[contracts] locked` glob.
+    pub fn is_locked(&self, rel: &str) -> bool {
+        if self.locked.is_empty() {
+            return false;
+        }
+        let rel = rel.trim_start_matches("./");
+        crate::assayer::base::globset(&self.locked).is_match(rel)
+    }
+
+    /// Files in `files` matching `[contracts] locked`.
+    pub fn locked_in(&self, files: &[String]) -> Vec<String> {
+        if self.locked.is_empty() {
+            return Vec::new();
+        }
+        let set = crate::assayer::base::globset(&self.locked);
+        files
+            .iter()
+            .filter(|f| set.is_match(f.trim_start_matches("./")))
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitMode {
@@ -1303,15 +1538,21 @@ impl Config {
         }
         check_assay_dir(&c.assay_dir)?;
         // A glob that doesn't build is dropped when matching, which would
-        // switch the security pass off without a word.
-        for g in &c.security_review {
-            let t = g.trim().trim_start_matches("./").trim_start_matches('/');
-            if let Err(e) = globset::GlobBuilder::new(t).literal_separator(true).build() {
-                return Err(HallError::new(
-                    ErrorCode::Usage,
-                    format!(".hallmark.toml: security_review glob `{g}` is invalid: {e}"),
-                )
-                .next(["hall schema config"]));
+        // switch a security pass or contract lock off without a word.
+        for (field, globs) in [
+            ("security_review", &c.security_review),
+            ("specs.paths", &c.specs.paths),
+            ("contracts.locked", &c.contracts.locked),
+        ] {
+            for g in globs {
+                let t = g.trim().trim_start_matches("./").trim_start_matches('/');
+                if let Err(e) = globset::GlobBuilder::new(t).literal_separator(true).build() {
+                    return Err(HallError::new(
+                        ErrorCode::Usage,
+                        format!(".hallmark.toml: {field} glob `{g}` is invalid: {e}"),
+                    )
+                    .next(["hall schema config"]));
+                }
             }
         }
         // An `allow_read` entry may take precedence over `deny_read` in the
@@ -1502,6 +1743,16 @@ rules = ["CLAUDE.md", "AGENTS.md"]
 [capture]
 mode = {capture}   # gate: edits need an item · ask: Claude asks you · off
 free = ["docs/", "*.md"]   # questions, docs, designs and plans need no item
+
+[specs]            # built-in zero-JVM TLA+ model checking (`hall spec check`, ADR 0097)
+mode           = "auto"      # auto: stateful/concurrent work & existing specs · on · off
+dir            = "specs"     # where .tla / .cfg files live
+runner         = "builtin"   # embedded Rust everystate engine (no JVM)
+check_coverage = true        # fail if any TLA+ action generates 0 states
+
+[contracts]        # verification contracts agents cannot silently weaken
+locked           = ["specs/**", "tests/e2e/**"]
+require_approval = "one_approval"
 
 [budget]           # runs, 800k per item and 4M a day are capped by default; "none" for no cap
 review_model = "opus"

@@ -113,6 +113,9 @@ pub fn help(a: HelpArgs, _mode: Mode) -> Result<Response> {
         let name = sc.get_name().to_string();
         all.push((name.clone(), name.clone(), sc));
         for sub in sc.get_subcommands() {
+            if sub.is_hide_set() {
+                continue;
+            }
             all.push((format!("{name} {}", sub.get_name()), name.clone(), sub));
         }
     }
@@ -322,6 +325,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "threads",
     "gazette",
     "attach",
+    "spec",
     "watch",
     "watch-line",
     "trace",
@@ -392,6 +396,7 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "threads" => schema_for!(super::threads::ThreadsReply),
         "gazette" => schema_for!(GazetteReply),
         "attach" => schema_for!(Out<super::gazette::AttachOut>),
+        "spec" => schema_for!(super::spec::SpecReply),
         // The line `hall web` prints once it is listening.
         "web-line" => schema_for!(crate::web::WebStart),
         // What the principal engineer returns (plugin/schemas/verdict.json).

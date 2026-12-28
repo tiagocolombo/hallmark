@@ -50,6 +50,7 @@ mod setup;
 mod shipper;
 mod snapshots;
 mod sources;
+mod spec;
 mod sweeper;
 mod threads;
 mod trace;

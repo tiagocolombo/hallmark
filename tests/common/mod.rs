@@ -326,7 +326,11 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 pub fn commit_file(dir: &Path, name: &str, body: &str) -> String {
-    std::fs::write(dir.join(name), body).unwrap();
+    let path = dir.join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&path, body).unwrap();
     git(dir, &["add", name]);
     git(dir, &["commit", "-q", "-m", &format!("change {name}")]);
     git(dir, &["rev-parse", "HEAD"])

@@ -429,6 +429,10 @@ pub fn prepare_with(
         );
     }
 
+    if let Some(section) = specs_and_contracts_section(repo, &base, &all_changed) {
+        let _ = writeln!(p, "\n{section}");
+    }
+
     if let Some(r) = &rebase {
         let _ = writeln!(
             p,
@@ -578,6 +582,109 @@ pub fn fork_point(repo: &Repo, item: &Item, base_sha: &str, sha: &str) -> String
 pub fn method() -> String {
     let skill = crate::plugin::file("skills/principal-review/SKILL.md");
     format!("{}\n", crate::skills::body(skill).trim())
+}
+
+/// Builds the `## Formal specs and locked contracts` review section (ADR 0097)
+/// when a change touches `[contracts] locked`, `[specs] paths`, or `[specs] dir`,
+/// or whenever `[specs] mode = "on"`. Baseline specs are always read from
+/// `base.sha` (never the working tree on disk; ADR 0012).
+fn specs_and_contracts_section(repo: &Repo, base: &Base, all_changed: &[String]) -> Option<String> {
+    use crate::config::SpecMode;
+    let locked = base.config.contracts.locked_in(all_changed);
+    let specs_off = base.config.specs.mode == SpecMode::Off;
+    let specs_on = base.config.specs.mode == SpecMode::On;
+    let spec_paths = if specs_off {
+        Vec::new()
+    } else {
+        base.config.specs.matched_paths(all_changed)
+    };
+    let touched_specs: Vec<String> = if specs_off {
+        Vec::new()
+    } else {
+        all_changed
+            .iter()
+            .filter(|f| base.config.is_spec_path(f))
+            .cloned()
+            .collect()
+    };
+    if locked.is_empty() && spec_paths.is_empty() && touched_specs.is_empty() && !specs_on {
+        return None;
+    }
+
+    let mut s = String::from("## Formal specs and locked contracts (ADR 0097)\n");
+    if !locked.is_empty() {
+        let _ = writeln!(
+            s,
+            "\n- **Locked contract files modified** (`[contracts] locked`): {}. \
+             Flag any unauthorized weakening, loosening, or deletion of a TLA+ spec or \
+             locked E2E test as a blocking `major` finding under `evidence`.",
+            locked.join(", ")
+        );
+    }
+    if specs_on && spec_paths.is_empty() && touched_specs.is_empty() {
+        let _ = writeln!(
+            s,
+            "\n- **Formal spec mode is `on`** (`[specs] mode = \"on\"`): verify that any \
+             new or changed state-machine, concurrency, locking, retry, or billing behaviour \
+             is modelled in `{}` with an anti-vacuity `.neg.cfg` mutation check and mapped to \
+             property-based tests or runtime assertions in code.",
+            base.config.specs.dir
+        );
+    }
+    if !spec_paths.is_empty() {
+        let _ = writeln!(
+            s,
+            "\n- **Protocol-critical paths changed** (`[specs] paths`): {}. \
+             Verify that existing TLA+ invariants still hold, any new concurrency or \
+             state-machine behaviour is captured in `{}` with an anti-vacuity `.neg.cfg` \
+             mutation check, and every named `INVARIANT` maps to a property-based test \
+             or runtime assertion in code.",
+            spec_paths.join(", "),
+            base.config.specs.dir
+        );
+    }
+    if !touched_specs.is_empty() {
+        let _ = writeln!(
+            s,
+            "\n- **Spec files changed**: {}. Check that every new or edited `.tla` + `.cfg` \
+             has a companion `.neg.cfg` proving the invariants catch a real bug (not vacuous), \
+             that every declared `INVARIANT` is bridged to code via a property-based test, \
+             runtime assertion, or `hall spec conform` trace check, and summarize the invariants \
+             in plain language.",
+            touched_specs.join(", ")
+        );
+    }
+    if !specs_off {
+        let disc = crate::spec::discover_at_rev(&repo.main_root, &base.sha, &base.config.specs.dir);
+        if !disc.specs.is_empty() {
+            let _ = writeln!(
+                s,
+                "\nBaseline specs in `{}` (from {} at {}):",
+                base.config.specs.dir,
+                base.name,
+                short(&base.sha)
+            );
+            for entry in &disc.specs {
+                let mut details = Vec::new();
+                if !entry.invariants.is_empty() {
+                    details.push(format!("invariants: {}", entry.invariants.join(", ")));
+                }
+                if !entry.properties.is_empty() {
+                    details.push(format!("properties: {}", entry.properties.join(", ")));
+                }
+                if !entry.neg_cfgs.is_empty() {
+                    details.push(format!("{} mutation check(s)", entry.neg_cfgs.len()));
+                }
+                let suffix = if details.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", details.join("; "))
+                };
+                let _ = writeln!(s, "- `{}`{suffix}", entry.name);
+            }
+        }
+    }
+    Some(s.trim_end().to_string())
 }
 
 /// (files, lines added + removed) from `git diff --numstat`.

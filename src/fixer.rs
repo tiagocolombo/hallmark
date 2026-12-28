@@ -644,7 +644,14 @@ pub fn prompt(repo: &Repo, item: &Item, events: &[Event], ledger: &Ledger) -> St
                     let path = log_path(repo, id, log);
                     s.push_str(&format!(" · log: {}\n", crate::paths::display(&path)));
                     if let Some(t) = gate_tail(&path, &c.command, &all_cmds, 200, 20000) {
-                        s.push_str(&format!("\n```text\n{t}\n```\n"));
+                        let cmd = [c.command.clone()];
+                        let condensed = crate::condense::condense(
+                            &cmd,
+                            &t,
+                            c.exit_code,
+                            &crate::condense::Limits::default(),
+                        );
+                        s.push_str(&format!("\n```text\n{}\n```\n", condensed.text.trim_end()));
                     }
                 }
                 None => s.push('\n'),

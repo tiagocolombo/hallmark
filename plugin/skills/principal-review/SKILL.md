@@ -53,8 +53,13 @@ Then ask of each test that claims to cover a case:
   flaky, and flaky tests get ignored.
 - **Was anything weakened?** Deleted or skipped tests, loosened assertions,
   widened tolerances, accepted snapshots whose diff changes behaviour, a
-  lower test count, a new `ignore`, `skip` or `only`. Each one needs a reason
-  in the change; without one it is a finding.
+  lower test count, a new `ignore`, `skip` or `only`, or an unauthorized edit
+  to a `[contracts] locked` path (`specs/**`, `tests/e2e/**`). Each one needs
+  a reason in the change; without one it is a blocking `major` finding.
+- **Formal specs and invariants.** When the change adds or edits a TLA+ spec
+  or touches `[specs] paths`, verify that every named `INVARIANT` maps to a
+  property-based test, runtime assertion, or `hall spec conform` trace check in
+  code, and that a companion `.neg.cfg` mutation proves the spec isn't vacuous.
 
 Prefer a few sharp tests over many shallow ones. Don't ask for tests of
 trivial getters, generated code or what the type system already proves, and

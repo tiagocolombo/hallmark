@@ -431,6 +431,62 @@ fn failing_checks_lead_the_prompt() {
 }
 
 #[test]
+fn failing_spec_check_log_is_condensed_in_the_fixer_prompt() {
+    use hallmark::event::{Body, CheckRun};
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("Fix lease race");
+    commit_file(&wt, "lease.rs", "fn claim() {}\n");
+    assert_eq!(env.hall(&wt, &["ready"]).code, 0);
+    let sha = git(&wt, &["rev-parse", "HEAD"]);
+    let checks_dir = env.repo.join(format!(".git/hallmark/items/{id}/checks"));
+    std::fs::create_dir_all(&checks_dir).unwrap();
+    let padding = "x".repeat(3000);
+    let json_line = format!(
+        "{{\"passed\":false,\"runner\":\"builtin\",\"checks\":[{{\"name\":\"Lease\",\"tla\":\"specs/Lease.tla\",\"cfg\":\"specs/Lease.cfg\",\"passed\":false,\"status\":\"invariant\",\"violated\":\"NoDoubleClaim\",\"generated\":42,\"distinct\":20,\"depth\":4,\"trace\":[{{\"step\":1,\"action\":null,\"changes\":{{\"pad\":\"{padding}\"}}}},{{\"step\":2,\"action\":\"ExpireLease\",\"changes\":{{\"holder\":\"none\"}}}}],\"duration_ms\":8}}],\"next\":[]}}"
+    );
+    std::fs::write(
+        checks_dir.join("r1.log"),
+        format!("# {id} round 1\n\n$ hall spec check\n{json_line}\n\n[exit 6 after 0.1s]\n"),
+    )
+    .unwrap();
+    append(
+        &env,
+        &id,
+        "assayer",
+        Body::Checks {
+            sha,
+            round: 1,
+            passed: false,
+            runs: vec![CheckRun {
+                command: "hall spec check".into(),
+                exit_code: 6,
+                duration_ms: 100,
+                log: Some("checks/r1.log".into()),
+                cached: false,
+            }],
+        },
+    );
+    let script = env.script(json!([{
+        "role": "fixer",
+        "files": {"lease.rs": "fn claim() { fence(); }\n"},
+        "run": ["git add -A", "git commit -qm \"fix lease\""],
+        "structured": {"summary": "Added fencing.", "fixed": [], "disputed": []}
+    }]));
+    let step = fixer_pass(&env, &script);
+    assert_eq!(step["progress"], "worked", "{step}");
+    let prompt = env.fake_calls()[0]["prompt"].as_str().unwrap().to_string();
+    assert!(
+        prompt.contains("FAIL spec Lease (invariant): NoDoubleClaim"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("2. ExpireLease: holder=\"none\""),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(&padding), "raw JSON should be condensed");
+}
+
+#[test]
 fn an_external_engine_runs_in_the_worktree() {
     let env = Env::initialized();
     // The native path: cmd /C wants backslashes on Windows.

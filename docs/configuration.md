@@ -152,6 +152,19 @@ dir            = ".hallmark/knowledge"   # committed learnings: what `hall libra
 commit         = false       # true: keep the Library and the Gazette in the repo too (ADR 0066)
 gazette_dir    = "docs/gazette"          # where `commit = true` puts Gazette pages
 # Learnings live in <git-common-dir>/hallmark/library/; reviews read only that store.
+
+[specs]                     # built-in zero-JVM TLA+ model checking (ADR 0097)
+mode           = "auto"      # auto | on | off
+dir            = "specs"     # where .tla / .cfg files live
+runner         = "builtin"   # builtin (everystate) | tlx | tlc
+paths          = []          # globs that always trigger formal-spec review
+max_memory     = "512m"      # -Xmx cap per isolated model-checker subprocess
+traces         = "specs/traces"  # optional directory of test-emitted *.jsonl traces
+check_coverage = true        # fail if any TLA+ action has generated == 0
+
+[contracts]                 # locked verification contracts (ADR 0097)
+locked           = ["specs/**", "tests/e2e/**"]
+require_approval = "one_approval"   # one_approval | two_approvals | lit | off
 ```
 
 **Records in the repo** ([ADR 0066](decisions/0066-records-in-the-repo.md)).
