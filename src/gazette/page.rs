@@ -602,6 +602,7 @@ fn status_words(status: &str) -> &'static str {
 fn role_name(role: &str) -> (usize, &'static str) {
     match role {
         "intake" => (0, "Front desk"),
+        "architect" => (0, "Architect"),
         "dev" => (1, "Dev agent"),
         "builder" => (1, "Builder"),
         "reviewer" => (2, "Principal engineer"),
@@ -662,6 +663,7 @@ fn did(role: &str, events: &[Event]) -> String {
         }
         "librarian" => "Lessons, and this page".into(),
         "intake" => "Planned the work".into(),
+        "architect" => "Picked the stack".into(),
         "delivery" => "Kept the pull request current".into(),
         other => other.to_string(),
     }

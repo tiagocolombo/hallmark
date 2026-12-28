@@ -733,6 +733,12 @@ fn running(repo: &Repo, item: &Item, n: &mut Now, acquired: Timestamp, id: &str,
                     "Fixing, round {}: {model} is working in {}",
                     item.round, item.worktree
                 )
+            } else if latest_run(repo, item.id, acquired)
+                .is_some_and(|(run, ..)| run.role == crate::architect::ACTOR)
+            {
+                // The Architect works under the Builder's lease.
+                let model = b.model(Role::Intake);
+                format!("Picking the stack: {model} is reading the brief")
             } else {
                 let model = b.model(Role::Builder);
                 format!("Building: {model} is working in {}", item.worktree)

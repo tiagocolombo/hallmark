@@ -50,6 +50,13 @@ pub fn noted(wt: &Path) -> Result<bool> {
     Ok(!crate::git::run(wt, &args)?.is_empty())
 }
 
+/// Whether the branch in `wt` has no commit of its own yet: a foundation
+/// with code on it has its stack already, and the brief mustn't pick another.
+pub fn unbuilt(wt: &Path, base: &str) -> Result<bool> {
+    let range = format!("{base}..HEAD");
+    Ok(crate::git::run(wt, &["rev-list", "--count", &range])? == "0")
+}
+
 /// Runs the Architect once and commits its note. The Builder starts on the
 /// next tick, with a lease of its own.
 pub fn work(

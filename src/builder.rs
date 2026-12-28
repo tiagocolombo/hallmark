@@ -105,7 +105,9 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
 
     // A new project's stack is picked before anything is built on it.
     let designed = architect::designs(repo, &events)?;
-    if designed && !architect::noted(&wt)? {
+    let noted = designed && architect::noted(&wt)?;
+    // Uncommitted files here are an earlier Builder run's: code already.
+    if designed && !noted && dirty.is_empty() && architect::unbuilt(&wt, &item.base)? {
         return architect::work(ctx, item, held, &events);
     }
 
@@ -113,7 +115,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         repo,
         Role::Builder,
         Some(ACTOR),
-        prompt(repo, item, &events, &dirty, designed),
+        prompt(repo, item, &events, &dirty, noted),
         &wt,
     )?;
     req.permission_mode = Some("acceptEdits".into());
@@ -256,9 +258,9 @@ pub(crate) fn tools(commands: &[String]) -> Vec<String> {
 }
 
 /// The run's prompt: everything it needs, since the agent replaces the
-/// default system prompt (docs/spikes.md, spike 3). `designed`: the item is a
+/// default system prompt (docs/spikes.md, spike 3). `noted`: the item is a
 /// new project's foundation, and the Architect's note is on its branch.
-fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String], designed: bool) -> String {
+fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String], noted: bool) -> String {
     let id = item.id;
     let mut s = format!(
         "Build Hallmark item {id} \"{}\".\n\n\
@@ -271,7 +273,7 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String], designed
         Some(r) => s.push_str(&format!("\n## The request\n\n{}\n", r.trim())),
         None => s.push_str("\nThe title is the whole request.\n"),
     }
-    if designed {
+    if noted {
         s.push_str(&format!(
             "\n## The stack\n\nThe Architect picked it. Read its design note, `{}`, committed on \
              this branch, and build on that stack.\n",

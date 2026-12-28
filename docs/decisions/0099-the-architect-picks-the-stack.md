@@ -16,7 +16,9 @@ review, or a later item, could read.
   only `hall project new --brief` gives. No other item, and no repository that
   was added, starts the Architect.
 - **When.** In the Builder's worker, on a tick of its own before the Builder's
-  first run. The Builder starts on the next tick. Like the Builder, it leaves
+  first run. A foundation whose branch already has a commit, or files an
+  earlier run left, has its stack and gets no Architect. The Builder starts on
+  the next tick. Like the Builder, it leaves
   an item a session works on alone, and stops when a session takes it over.
 - **What it does.** `agents/architect.md` gets the foundation's request, which
   holds the whole brief, and returns a `stack` and a `note`
