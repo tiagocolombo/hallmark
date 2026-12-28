@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.68](https://github.com/tiagocolombo/hallmark/compare/v0.3.67...v0.3.68) - 2026-12-28
+
+### Added
+
+- Merge into a moved base and wait for a clean one ([#283](https://github.com/tiagocolombo/hallmark/pull/283))
+
 ## [0.3.67](https://github.com/tiagocolombo/hallmark/compare/v0.3.66...v0.3.67) - 2026-12-28
 
 ### Added
