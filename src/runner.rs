@@ -2054,7 +2054,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn streaming(dir: &Path, timeout_secs: u64) -> RunRequest {
         RunRequest {
             role: "reviewer".into(),
