@@ -238,6 +238,7 @@ fn hall_spec_conform_validates_real_hallmark_state_machine_trace() {
         cur = state::next(cur, act).expect("valid state transition");
         lines.push(obs.to_string());
     }
+    // Invariant `EventuallyTerminates`: valid transitions reach terminal Closed state.
     assert_eq!(cur, State::Closed);
 
     let good_trace = tmp.path().join("good.jsonl");
@@ -727,5 +728,386 @@ fn risk_line_labels_merge_tier_accurately_and_render_initial_includes_specs() {
     assert_eq!(
         parsed.contracts.require_approval,
         ContractApproval::OneApproval
+    );
+}
+
+#[test]
+fn hall_spec_uses_config_conform_hidden_and_stutter_and_audits_invariants() {
+    let env = Env::initialized();
+    commit_file(
+        &env.repo,
+        "specs/Step.tla",
+        r#"---- MODULE Step ----
+(* Simple bounded counter protocol. *)
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Inc == x < 3 /\ x' = x + 1
+Done == x = 3 /\ UNCHANGED x
+Next == Inc \/ Done
+TypeOK == x \in 0..3
+\* Counter never exceeds three.
+BoundedCounter == x <= 3
+====
+"#,
+    );
+    commit_file(
+        &env.repo,
+        "specs/Step.cfg",
+        "INIT Init\nNEXT Next\nINVARIANTS\n  TypeOK\n  BoundedCounter\n",
+    );
+    // Sparse trace: skips x=1 (needs hidden>=1) and repeats x=2 (needs stutter=true)
+    commit_file(
+        &env.repo,
+        "specs/traces/Step.jsonl",
+        "{\"state\":{\"x\":0}}\n{\"state\":{\"x\":2}}\n{\"state\":{\"x\":2}}\n{\"state\":{\"x\":3}}\n",
+    );
+
+    // Default config (conform_hidden=0, conform_stutter=false): trace fails
+    let r = env.hall(&env.repo, &["spec", "check", "--json"]);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["traces"][0]["passed"], false);
+
+    // Enable conform_hidden=2 and conform_stutter=true in .hallmark.toml:
+    // both `hall spec check` and `hall spec conform` pick up config defaults!
+    commit_file(
+        &env.repo,
+        ".hallmark.toml",
+        "base = \"main\"\n[specs]\nconform_hidden = 2\nconform_stutter = true\n",
+    );
+    let r = env.hall(&env.repo, &["spec", "check", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["passed"], true);
+    assert_eq!(r.json["traces"][0]["passed"], true);
+
+    let r = env.hall(
+        &env.repo,
+        &[
+            "spec",
+            "conform",
+            "specs/Step.tla",
+            "--trace",
+            "specs/traces/Step.jsonl",
+            "--json",
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["passed"], true);
+
+    // CLI --hidden 0 overrides config conform_hidden = 2 and fails again
+    let r = env.hall(&env.repo, &["spec", "check", "--hidden", "0", "--json"]);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+
+    // Remove the trace so BoundedCounter is unmapped (mentioning it in docs/ must NOT count)
+    fs::remove_file(env.repo.join("specs/traces/Step.jsonl")).unwrap();
+    git(&env.repo, &["add", "-A"]);
+    git(&env.repo, &["commit", "-m", "drop trace"]);
+    commit_file(
+        &env.repo,
+        "docs/notes.md",
+        "Mentions BoundedCounter in prose only.\n",
+    );
+
+    let r = env.hall(&env.repo, &["spec", "audit", "--json"]);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["passed"], false);
+    assert_eq!(r.json["unmapped"], 1);
+    assert_eq!(r.json["mappings"][0]["name"], "BoundedCounter");
+
+    // `hall spec audit` on a single `.tla` file also fails (exit 6) when unmapped (F3)
+    let r = env.hall(&env.repo, &["spec", "audit", "specs/Step.tla", "--json"]);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["unmapped"], 1);
+
+    // `hall spec audit` on a nonexistent path fails with USAGE (exit 2), never false-green (F3)
+    let r = env.hall(&env.repo, &["spec", "audit", "specs_missing", "--json"]);
+    assert_eq!(r.code, 2, "{}", r.stdout);
+
+    // Enable check_invariants = true -> `hall spec check` fails until mapped in code/tests
+    commit_file(
+        &env.repo,
+        ".hallmark.toml",
+        "base = \"main\"\n[specs]\ncheck_invariants = true\n",
+    );
+    let r = env.hall(&env.repo, &["spec", "check", "--json"]);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["invariants"]["passed"], false);
+
+    // --no-invariants skips audit even when check_invariants = true
+    let r = env.hall(&env.repo, &["spec", "check", "--no-invariants", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    // Pin BoundedCounter in a test file -> `hall spec audit` (dir & file) and `hall spec check` pass!
+    commit_file(
+        &env.repo,
+        "tests/counter.rs",
+        "// Pins BoundedCounter invariant\nfn test_bounded() { assert!(3 <= 3); }\n",
+    );
+    let r = env.hall(&env.repo, &["spec", "audit", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["passed"], true);
+    assert_eq!(r.json["mapped"], 1);
+    assert!(
+        r.json["mappings"][0]["references"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("tests/counter.rs:")
+    );
+    let r = env.hall(&env.repo, &["spec", "audit", "specs/Step.tla", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["passed"], true);
+
+    let r = env.hall(&env.repo, &["spec", "check", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["invariants"]["passed"], true);
+
+    // `hall spec explain` outputs deterministic plain-English summary + Mermaid
+    let r = env.hall(&env.repo, &["spec", "explain", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let spec = &r.json["specs"][0];
+    assert_eq!(spec["name"], "Step");
+    assert_eq!(
+        spec["invariants"][1]["description"],
+        "Counter never exceeds three."
+    );
+    assert!(
+        spec["mermaid"]
+            .as_str()
+            .unwrap()
+            .starts_with("stateDiagram-v2")
+    );
+}
+
+#[test]
+fn hallmark_own_spec_passes_audit_and_explain() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = hall(root)
+        .args(["spec", "audit", "--json"])
+        .output()
+        .expect("run hall spec audit");
+    assert!(
+        out.status.success(),
+        "hall spec audit failed on hallmark repo: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["passed"], true);
+    assert_eq!(v["unmapped"], 0);
+    assert!(v["mapped"].as_u64().unwrap() >= 4);
+    // Verify each safety invariant is pinned in real behavioral tests (tests/shipper.rs)
+    let mappings = v["mappings"].as_array().unwrap();
+    for inv in [
+        "NoDoubleShip",
+        "OnlyHallmarkedCommitShips",
+        "HallmarkMatchesHead",
+    ] {
+        let m = mappings.iter().find(|x| x["name"] == inv).unwrap();
+        let refs = m["references"].as_array().unwrap();
+        assert!(
+            refs.iter()
+                .any(|r| r.as_str().unwrap().starts_with("tests/shipper.rs:")),
+            "{inv} should be pinned in tests/shipper.rs: {refs:?}"
+        );
+    }
+
+    let out = hall(root)
+        .args(["spec", "explain", "--json"])
+        .output()
+        .expect("run hall spec explain");
+    assert!(out.status.success());
+    let ex: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ex["specs"][0]["name"], "HallmarkLoop");
+    assert!(
+        ex["specs"][0]["mermaid"]
+            .as_str()
+            .unwrap()
+            .contains("Development --> Checks: Ready")
+    );
+}
+
+#[test]
+fn hall_verify_scaffolds_runs_and_injects_base_verify_skill() {
+    let env = Env::initialized();
+
+    // 1. Before setup: status shows no verify skill and verify_exec=false
+    let r = env.hall(&env.repo, &["verify", "--status", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(r.json["skill_on_base"].is_null());
+    assert_eq!(r.json["skill_in_worktree"], false);
+    assert_eq!(r.json["verify_exec"], false);
+
+    // 2. `hall verify --init` scaffolds `.hallmark/skills/verify/SKILL.md`
+    let r = env.hall(&env.repo, &["verify", "--init", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["skill_in_worktree"], true);
+    let skill_path = env.repo.join(".hallmark/skills/verify/SKILL.md");
+    assert!(skill_path.is_file());
+    let content = fs::read_to_string(&skill_path).unwrap();
+    assert!(content.contains("name: verify"));
+
+    // Repeating --init without --force fails with USAGE (exit 2)
+    let r = env.hall(&env.repo, &["verify", "--init", "--json"]);
+    assert_eq!(r.code, 2, "{}", r.stdout);
+
+    // --init --force succeeds
+    let r = env.hall(&env.repo, &["verify", "--init", "--force", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+
+    // 3. Commit the verify skill to base -> status shows it active on base,
+    // and SessionStart hook injects it from base (not from tampered working tree!)
+    commit_file(
+        &env.repo,
+        ".hallmark/skills/verify/SKILL.md",
+        "---\nname: verify\n---\n\nBASE_VERIFY_RECIPE_OK\n",
+    );
+    let r = env.hall(&env.repo, &["verify", "--status", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(
+        r.json["skill_on_base"]
+            .as_str()
+            .unwrap()
+            .contains("extends on main")
+    );
+
+    // Tamper on disk; SessionStart must still inject BASE_VERIFY_RECIPE_OK from base.sha
+    fs::write(&skill_path, "TAMPERED_LOCAL_VERIFY_SKILL\n").unwrap();
+    let hook_in = serde_json::json!({
+        "session_id": "s-verify-1",
+        "cwd": env.repo.to_string_lossy(),
+        "source": "startup"
+    })
+    .to_string();
+    let mut cmd = Command::cargo_bin("hall").unwrap();
+    let out = cmd
+        .current_dir(&env.repo)
+        .args(["hook", "session-start"])
+        .write_stdin(hook_in)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let hook_out: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let ctx = hook_out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(ctx.contains("BASE_VERIFY_RECIPE_OK"), "{ctx}");
+    assert!(!ctx.contains("TAMPERED_LOCAL_VERIFY_SKILL"), "{ctx}");
+
+    // 4. `verify_command` execution (pass and fail)
+    let r = env.hall(&env.repo, &["verify", "--run", "--json"]);
+    assert_eq!(r.code, 2, "should refuse when verify_command is empty");
+
+    commit_file(
+        &env.repo,
+        ".hallmark.toml",
+        "base = \"main\"\nverify_command = \"echo LIVE_OK\"\n",
+    );
+    let r = env.hall(&env.repo, &["verify", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["run"]["passed"], true);
+    assert!(
+        r.json["run"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("LIVE_OK")
+    );
+
+    commit_file(
+        &env.repo,
+        ".hallmark.toml",
+        "base = \"main\"\nverify_command = \"echo LIVE_FAIL && exit 1\"\n",
+    );
+    let r = env.hall(&env.repo, &["verify", "--run", "--json"]);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["run"]["passed"], false);
+
+    // 5. `hall verify --run` from a subdirectory runs at worktree root (F9)
+    let sub = env.repo.join("src/nested");
+    fs::create_dir_all(&sub).unwrap();
+    commit_file(&env.repo, "marker.txt", "ROOT_OK\n");
+    let read_cmd = if cfg!(windows) {
+        "type marker.txt"
+    } else {
+        "cat marker.txt"
+    };
+    commit_file(
+        &env.repo,
+        ".hallmark.toml",
+        &format!("base = \"main\"\nverify_command = \"{read_cmd}\"\n"),
+    );
+    let r = env.hall(&sub, &["verify", "--run", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(
+        r.json["run"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("ROOT_OK")
+    );
+
+    // 6. Headless assayer cannot run `hall verify --init` (F8)
+    let out = Command::cargo_bin("hall")
+        .unwrap()
+        .current_dir(&env.repo)
+        .env("HALL_NO_HOOKS", "1")
+        .env("HALL_HEADLESS", "1")
+        .env("HALL_ACTOR", "assayer")
+        .args(["verify", "--init", "--force", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    let denied: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(denied["error"]["code"], "GATE_DENIED");
+
+    // 7. Invalid --timeout returns USAGE (exit 2)
+    let r = env.hall(
+        &env.repo,
+        &["verify", "--run", "--timeout", "notaduration", "--json"],
+    );
+    assert_eq!(r.code, 2, "{}", r.stdout);
+
+    // 8. Timeout kills entire process tree (no hang on background child) (F2)
+    #[cfg(unix)]
+    {
+        commit_file(
+            &env.repo,
+            ".hallmark.toml",
+            "base = \"main\"\nverify_command = \"sleep 30 & wait\"\n",
+        );
+        let started = std::time::Instant::now();
+        let r = env.hall(&env.repo, &["verify", "--run", "--timeout", "1s", "--json"]);
+        assert_eq!(r.code, 6, "{}", r.stdout);
+        assert_eq!(r.json["run"]["passed"], false);
+        assert_eq!(r.json["run"]["timed_out"], true);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "verify --timeout hung for {:?}",
+            started.elapsed()
+        );
+    }
+
+    // 9. Stacked item worktree checks `item.base` for `.hallmark/skills/verify/SKILL.md` (F10)
+    let env2 = Env::initialized();
+    let (_, wt_parent) = env2.new_item("Parent with verify skill");
+    commit_file(
+        &wt_parent,
+        ".hallmark/skills/verify/SKILL.md",
+        "---\nname: verify\n---\nSTACKED_BASE_VERIFY\n",
+    );
+    let parent_branch = git(&wt_parent, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    commit_file(
+        &env2.repo,
+        ".hallmark.toml",
+        &format!("base = \"{parent_branch}\"\n"),
+    );
+    let (_, child_wt) = env2.new_item("Child on parent");
+    commit_file(&env2.repo, ".hallmark.toml", "base = \"main\"\n");
+    let r = env2.hall(&child_wt, &["verify", "--status", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(
+        r.json["skill_on_base"]
+            .as_str()
+            .is_some_and(|s| s.contains(&parent_branch)),
+        "expected item.base ({parent_branch}), got: {}",
+        r.stdout
     );
 }

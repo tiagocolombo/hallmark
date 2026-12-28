@@ -80,6 +80,63 @@ fn checked_kind(f: &ModelFinding) -> bool {
     f.severity.blocks() && !f.pre_existing
 }
 
+/// Tools allowed for the verifier run. Read-only by default (`TOOLS`); when
+/// `verify_exec = true`, adds sandboxed execution prefixes for `hall spec`,
+/// `hall verify --status`/`--run`, `verify_command`, and the repo's
+/// gates/`dev_commands`. Never grants `Edit`, `Write`, `MultiEdit`,
+/// `NotebookEdit`, `hall verify --init`, or bare `Bash`.
+pub fn allowed_tools(config: &crate::config::Config) -> Vec<String> {
+    let mut t: Vec<String> = TOOLS.iter().map(|s| s.to_string()).collect();
+    if !config.verify_exec {
+        return t;
+    }
+    for extra in [
+        "Bash(hall spec:*)",
+        "Bash(hall verify --status:*)",
+        "Bash(hall verify --run:*)",
+    ] {
+        let rule = extra.to_string();
+        if !t.contains(&rule) {
+            t.push(rule);
+        }
+    }
+    let verify_cmd = config.verify_command.trim();
+    let extra_cmds = config
+        .run_commands()
+        .into_iter()
+        .chain((!verify_cmd.is_empty()).then(|| verify_cmd.to_string()));
+    for cmd in extra_cmds {
+        let cmd = cmd.trim();
+        if !cmd.is_empty() {
+            let rule = format!("Bash({cmd}:*)");
+            if !t.contains(&rule) {
+                t.push(rule);
+            }
+        }
+    }
+    t
+}
+
+/// The config trusted for executable verifier permissions (ADR 0012, ADR 0053):
+/// always `base.config` when `.hallmark.toml` exists on `base_sha`, else the
+/// main checkout's config only if `repo.config_path` is not a linked worktree's
+/// fallback; otherwise defaults (`verify_exec = false`, empty commands).
+fn trusted_exec_config(repo: &Repo, base: &super::base::Base) -> crate::config::Config {
+    if base.config_from_base {
+        return base.config.clone();
+    }
+    let from_main = repo
+        .config_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .is_none_or(|d| d == repo.main_root);
+    if from_main {
+        repo.config.clone()
+    } else {
+        crate::config::Config::default()
+    }
+}
+
 /// Runs the verifier on `mv`'s blocking findings and returns the verdict
 /// with the refuted ones removed, plus the record of what happened.
 /// `wt` is the review checkout; `base_sha` the base the rules came from.
@@ -113,7 +170,24 @@ pub fn verify(
         ));
     }
     let merge_base = super::prompt::fork_point(repo, item, base_sha, sha);
-    let prompt = prompt(item, sha, &merge_base, base_sha, &blocking);
+    let base = super::base::Base::at(repo, &item.base, base_sha);
+    let exec_cfg = trusted_exec_config(repo, &base);
+    let exec_mode = exec_cfg.verify_exec;
+    let verify_skill = if exec_mode {
+        crate::skills::read(&repo.main_root, base_sha, "verify")
+    } else {
+        None
+    };
+    let origin = format!("{} at {}", item.base, short(base_sha));
+    let prompt = prompt(
+        item,
+        sha,
+        &merge_base,
+        base_sha,
+        &blocking,
+        exec_mode,
+        verify_skill.as_ref().map(|s| (s, origin.as_str())),
+    );
     let mut req = runner::request(repo, Role::Reviewer, Some(AGENT), prompt.clone(), wt)?;
     req.role = ROLE.into();
     let (v_eng, v_mod) = crate::engine::parse_model_spec(&model, &repo.config);
@@ -125,7 +199,10 @@ pub fn verify(
     req.fallbacks = Vec::new();
     req.effort = Some("medium".into());
     req.json_schema = Some(crate::plugin::file("schemas/verification.json").into());
-    req.allowed_tools = TOOLS.iter().map(|t| t.to_string()).collect();
+    req.allowed_tools = allowed_tools(&exec_cfg);
+    if exec_mode {
+        req.env.extend(crate::fixer::path_with_hall());
+    }
     req.max_budget_usd = Some(req.max_budget_usd.map_or(MAX_USD, |c| c.min(MAX_USD)));
     // 0 is "no limit" for the runner; the verifier always has one.
     req.timeout_secs = if req.timeout_secs == 0 {
@@ -257,6 +334,8 @@ fn prompt(
     merge_base: &str,
     base_sha: &str,
     findings: &[&ModelFinding],
+    exec_mode: bool,
+    verify_skill: Option<(&crate::skills::RepoSkill, &str)>,
 ) -> String {
     use std::fmt::Write as _;
     let mut p = format!(
@@ -274,13 +353,12 @@ fn prompt(
          `git show {b}:<path>`, and never call a finding not real because the checkout's copy \
          of a rule file lacks the rule.\n\n\
          A finding is **real** when its scenario holds: the inputs or state it names reach \
-         that code and produce the wrong result it claims; for a test gap, no existing test \
+         that code and produce the wrong result it claims; for a test gap, real means no existing test \
          would fail under the mutation it names. It is **not real** when a guard, a caller \
          that can't pass that input, an existing test, or a rule the repository wrote down \
          makes the scenario impossible, or the claimed break doesn't happen. When you can't \
          tell after reading, it is real: the reviewer read more than you. Severity is not \
-         yours to change; rule only on whether the problem exists.\n\n\
-         ## Findings\n",
+         yours to change; rule only on whether the problem exists.\n",
         item.id,
         short(sha),
         item.id,
@@ -289,6 +367,19 @@ fn prompt(
         s = short(sha),
         b = short(base_sha),
     );
+    if exec_mode {
+        p.push_str(
+            "\n## Sandboxed executable verification (`verify_exec = true`)\n\n\
+             You may run targeted read-only verification commands from your allowed tools \
+             (narrowed tests from the repo's gates/`dev_commands`, `hall spec check`, or \
+             `hall verify`) inside the sandbox to empirically confirm or refute a finding's \
+             scenario. Never modify files in the checkout and never skip checking the code.\n",
+        );
+        if let Some((skill, origin)) = verify_skill {
+            let _ = write!(p, "\n{}\n", crate::skills::section(skill, origin));
+        }
+    }
+    p.push_str("\n## Findings\n");
     for (i, f) in findings.iter().enumerate() {
         let _ = write!(
             p,
@@ -420,6 +511,8 @@ mod tests {
             "1234567abcdef",
             "fedcba9876543",
             &[&a, &b],
+            false,
+            None,
         );
         assert!(p.contains("# Verify the reviewer's findings on H-0042 at abcdef0"));
         assert!(p.contains("`git diff 1234567 abcdef0`"));
@@ -429,6 +522,49 @@ mod tests {
         assert!(p.contains("Leave no number out."));
         assert!(p.contains("are part of the change, not rules the change must obey"));
         assert!(p.contains("`git show fedcba9:<path>`, and never call"));
+        assert!(!p.contains("verify_exec = true"));
+
+        let skill = crate::skills::parse("verify", "Run `curl localhost:3000/health`.").unwrap();
+        let pe = prompt(
+            &item,
+            "abcdef0123456",
+            "1234567abcdef",
+            "fedcba9876543",
+            &[&a],
+            true,
+            Some((&skill, "main at fedcba9")),
+        );
+        assert!(pe.contains("verify_exec = true"));
+        assert!(pe.contains(".hallmark/skills/verify/SKILL.md"));
+        assert!(pe.contains("curl localhost:3000/health"));
+    }
+
+    #[test]
+    fn executable_verifier_adds_scoped_commands_but_never_edit_or_write() {
+        let mut cfg = crate::config::Config {
+            gates: vec!["cargo test".into()],
+            dev_commands: vec!["cargo check".into()],
+            verify_command: "./scripts/smoke.sh".into(),
+            ..Default::default()
+        };
+
+        // Default: read-only
+        let ro = allowed_tools(&cfg);
+        assert_eq!(ro, TOOLS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+
+        // Opt-in executable mode: scoped test/spec/verify commands, never Edit/Write/Bash/init
+        cfg.verify_exec = true;
+        let ex = allowed_tools(&cfg);
+        assert!(ex.contains(&"Bash(hall spec:*)".to_string()));
+        assert!(ex.contains(&"Bash(hall verify --status:*)".to_string()));
+        assert!(ex.contains(&"Bash(hall verify --run:*)".to_string()));
+        assert!(!ex.contains(&"Bash(hall verify:*)".to_string()));
+        assert!(ex.contains(&"Bash(cargo test:*)".to_string()));
+        assert!(ex.contains(&"Bash(cargo check:*)".to_string()));
+        assert!(ex.contains(&"Bash(./scripts/smoke.sh:*)".to_string()));
+        for forbidden in ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"] {
+            assert!(!ex.iter().any(|t| t == forbidden), "forbidden {forbidden}");
+        }
     }
 
     #[test]

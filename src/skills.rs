@@ -11,10 +11,14 @@ use crate::assayer::base::{cut, show, strip_comments};
 pub const DIR: &str = ".hallmark/skills";
 
 /// The skills a repo may extend or replace, and who follows each.
-pub const KNOWN: [(&str, &str); 3] = [
+pub const KNOWN: [(&str, &str); 4] = [
     ("principal-review", "the reviewer"),
     ("hallmark-fix", "the fixer"),
     ("hallmark", "development sessions"),
+    (
+        "verify",
+        "live app verification (sessions, builder, executable verifier)",
+    ),
 ];
 
 /// A repo skill's text is cut after this many characters.

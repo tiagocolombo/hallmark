@@ -90,11 +90,12 @@ briefing_limit = "6k"
 retire_after   = "90d"
 
 [specs]
-mode           = "auto"
-dir            = "specs"
-runner         = "builtin"
-paths          = ["src/state.rs", "src/lease.rs", "src/shipper.rs", "src/merger.rs"]
-check_coverage = true
+mode             = "auto"
+dir              = "specs"
+runner           = "builtin"
+paths            = ["src/state.rs", "src/lease.rs", "src/shipper.rs", "src/merger.rs"]
+check_coverage   = true
+check_invariants = true
 
 [contracts]
 locked           = ["specs/**", "tests/e2e/**"]

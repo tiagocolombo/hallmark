@@ -168,6 +168,9 @@ pub enum Cmd {
     Attach(AttachArgs),
     /// Built-in TLA+ model checking and JSONL trace conformance (no JVM).
     Spec(SpecArgs),
+    /// Live-app runtime verification: inspect or scaffold `.hallmark/skills/verify/SKILL.md`
+    /// and run `verify_command` (ADR 0098).
+    Verify(VerifyArgs),
 }
 
 #[derive(Debug, Args)]
@@ -1067,9 +1070,18 @@ pub enum SpecAction {
         /// Worker threads (default: `auto`).
         #[arg(long)]
         workers: Option<String>,
-        /// Allowed unlogged intermediate steps for trace conformance (default 0).
-        #[arg(long, default_value_t = 0)]
-        hidden: u32,
+        /// Allowed unlogged intermediate steps for trace conformance (default: `[specs] conform_hidden`).
+        #[arg(long)]
+        hidden: Option<u32>,
+        /// Allow observations without an action to match an unchanged state (default: `[specs] conform_stutter`).
+        #[arg(long)]
+        stutter: bool,
+        /// Also run invariant-to-code/trace traceability checking (`hall spec audit`).
+        #[arg(long, conflicts_with = "no_invariants")]
+        check_invariants: bool,
+        /// Skip invariant-to-code/trace traceability checking even when `[specs] check_invariants = true`.
+        #[arg(long, conflicts_with = "check_invariants")]
+        no_invariants: bool,
     },
     /// Validate a JSONL execution trace against a TLA+ specification.
     Conform {
@@ -1081,10 +1093,10 @@ pub enum SpecAction {
         /// Explicit `.cfg` file (default: `<spec>.cfg`).
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Up to N unlogged spec steps allowed before each observation.
-        #[arg(long, default_value_t = 0)]
-        hidden: u32,
-        /// Allow observations without an action to match an unchanged state.
+        /// Up to N unlogged spec steps allowed before each observation (default: `[specs] conform_hidden`).
+        #[arg(long)]
+        hidden: Option<u32>,
+        /// Allow observations without an action to match an unchanged state (default: `[specs] conform_stutter`).
         #[arg(long)]
         stutter: bool,
     },
@@ -1100,12 +1112,47 @@ pub enum SpecAction {
         #[arg(long)]
         max_memory: Option<String>,
     },
+    /// Mechanical invariant-to-code/trace traceability audit: verifies every
+    /// non-type INVARIANT and PROPERTY in `.cfg` is pinned in code/tests or
+    /// covered by a companion trace.
+    Audit {
+        /// Spec directory (default: `[specs] dir`).
+        path: Option<PathBuf>,
+    },
+    /// Deterministic plain-English invariant summary and Mermaid state diagram
+    /// extracted directly from a `.tla` + `.cfg` spec for pre-code sign-off.
+    Explain {
+        /// A `.tla` file or spec directory (default: `[specs] dir`).
+        path: Option<PathBuf>,
+        /// Explicit `.cfg` file (when explaining one `.tla` file).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Internal isolated runner for the embedded `everystate` engine.
     #[command(name = "_exec", hide = true)]
     Exec {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    /// Scaffold a starter `.hallmark/skills/verify/SKILL.md` for this repo.
+    #[arg(long, conflicts_with_all = ["run", "status"])]
+    pub init: bool,
+    /// With `--init`: overwrite an existing `.hallmark/skills/verify/SKILL.md`.
+    #[arg(long, requires = "init")]
+    pub force: bool,
+    /// Only report `.hallmark/skills/verify/SKILL.md` status and verifier settings.
+    #[arg(long, conflicts_with = "run")]
+    pub status: bool,
+    /// Run `verify_command` from `.hallmark.toml`.
+    #[arg(long)]
+    pub run: bool,
+    /// Override timeout for `verify_command` (e.g. `5m`, `90s`).
+    #[arg(long)]
+    pub timeout: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1461,6 +1508,7 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
         Some(Cmd::Trace(a)) => !a.follow,
         Some(Cmd::Daemon(a)) => !matches!(a.action, DaemonAction::Run { .. }),
         Some(Cmd::Update(_)) => !named("--source") && !named("--branch"),
+        Some(Cmd::Verify(a)) => a.status && !a.init && !a.run,
         _ => false,
     };
     if allowed {
@@ -1533,6 +1581,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Gazette(a)) => gazette::gazette(cwd, a),
         Some(Cmd::Attach(a)) => gazette::attach(cwd, a),
         Some(Cmd::Spec(a)) => spec::run(cwd, a),
+        Some(Cmd::Verify(a)) => verify::run(cwd, a),
     }
 }
 
@@ -1600,5 +1649,13 @@ mod web_tests {
         assert!(ok(&["gazette", "--list"]));
         assert!(!ok(&["gazette", "H-0001", "--open"]));
         assert!(!ok(&["attach", "shot.png", "--item", "H-0001"]));
+    }
+
+    #[test]
+    fn the_web_only_allows_verify_status() {
+        assert!(ok(&["verify", "--status"]));
+        assert!(!ok(&["verify"]));
+        assert!(!ok(&["verify", "--run"]));
+        assert!(!ok(&["verify", "--init"]));
     }
 }

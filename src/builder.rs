@@ -227,6 +227,8 @@ fn tools(commands: &[String]) -> Vec<String> {
     t.retain(|r| r != "Bash(hall findings:*)" && r != "Bash(hall fixed:*)");
     t.push("Bash(hall propose-ready:*)".into());
     t.push("Bash(hall extensions show:*)".into());
+    t.push("Bash(hall spec:*)".into());
+    t.push("Bash(hall verify:*)".into());
     t
 }
 
@@ -267,13 +269,19 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String]) -> Strin
             dirty.join(", ")
         ));
     }
-    // The repo's own development skill (ADR 0037), from the base, as a
-    // person's session gets it.
-    if let Ok(base) = crate::assayer::base::Base::resolve(repo, &item.base)
-        && let Some(skill) = crate::skills::read(&repo.main_root, &base.sha, "hallmark")
-    {
+    // The repo's own development and live-verification skills (ADR 0037,
+    // ADR 0098), from the base, as a person's session gets them.
+    if let Ok(base) = crate::assayer::base::Base::resolve(repo, &item.base) {
         let origin = format!("{} at {}", base.name, short(&base.sha));
-        s.push_str(&format!("\n{}\n", crate::skills::section(&skill, &origin)));
+        if let Some(skill) = crate::skills::read(&repo.main_root, &base.sha, "hallmark") {
+            s.push_str(&format!("\n{}\n", crate::skills::section(&skill, &origin)));
+        }
+        if let Some(verify_skill) = crate::skills::read(&repo.main_root, &base.sha, "verify") {
+            s.push_str(&format!(
+                "\n{}\n",
+                crate::skills::section(&verify_skill, &origin)
+            ));
+        }
     }
     if let Some(x) = crate::extensions::session(&repo.config.extensions) {
         s.push_str(&format!("\n{x}\n"));

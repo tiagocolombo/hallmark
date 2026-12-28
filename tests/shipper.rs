@@ -40,11 +40,12 @@ fn ships_to_a_local_remote() {
     assert!(step["what"].as_str().unwrap().contains("shipped"), "{step}");
     assert_eq!(state(&env, &id), "closed");
     let shipped = events(&env, &id, "shipped");
+    // Invariant `NoDoubleShip`: each item ships at most once.
     assert_eq!(shipped.len(), 1);
     assert_eq!(shipped[0]["actor"], "shipper");
     assert_eq!(shipped[0]["sha"], sha.as_str());
     assert!(shipped[0]["pr_url"].is_null());
-    // The branch reached the remote at the hallmarked commit.
+    // Invariant `OnlyHallmarkedCommitShips`: the remote receives the exact hallmarked SHA.
     let branch = git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
     let remote_sha = git(&remote, &["rev-parse", &format!("refs/heads/{branch}")]);
     assert_eq!(remote_sha, sha);
@@ -364,6 +365,8 @@ fn the_pr_title_takes_the_conventional_type_of_its_commits() {
 
 #[test]
 fn a_branch_that_moved_past_the_hallmark_is_held() {
+    // Invariants `HallmarkMatchesHead` & `OnlyHallmarkedCommitShips`:
+    // an unreviewed commit on top of a hallmarked HEAD must never ship.
     let env = Env::initialized();
     bare_remote(&env);
     set_config(&env, "ship", &toml("git push -q origin {branch}"));

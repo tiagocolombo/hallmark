@@ -84,6 +84,16 @@ pub struct Config {
     /// to refute the reviewer's blocking findings before the fixer sees
     /// them, under the review budget. "off" (the default) skips it.
     pub verify: String,
+    /// Executable verifier mode (ADR 0098): when `true` and `verify` is on,
+    /// the verifier may run targeted read-only verification commands (the
+    /// repo's gates/`dev_commands`, `hall spec check`, `hall verify`) inside
+    /// `[sandbox]` to empirically confirm or refute blocking findings. Never
+    /// grants file edit tools.
+    pub verify_exec: bool,
+    /// Optional live-app verification command run by `hall verify` (e.g.
+    /// `"./scripts/smoke.sh"` or `"npx playwright test --grep @smoke"`).
+    /// Empty: `hall verify` reports `.hallmark/skills/verify/SKILL.md` status.
+    pub verify_command: String,
     /// Failed checks in a row before the item is held for you (kind
     /// `checks`), so a fix that never turns the gates green can't loop.
     /// 0: never.
@@ -177,6 +187,8 @@ impl Default for Config {
             max_check_failures: 3,
             auto_ready: true,
             verify: "off".into(),
+            verify_exec: false,
+            verify_command: String::new(),
             stuck_after: "30m".into(),
             sweep_branches: false,
             lenses: Lenses::All("all".into()),
@@ -994,6 +1006,16 @@ pub struct Specs {
     /// Fail `hall spec check` if any TLA+ action has `generated == 0`
     /// (catches dead or unreachable transitions).
     pub check_coverage: bool,
+    /// Default `-hidden` budget for automatic JSONL trace conformance during
+    /// `hall spec check` and `hall spec conform` (0: every step must appear
+    /// in the trace).
+    pub conform_hidden: u32,
+    /// Default `-stutter` flag for automatic JSONL trace conformance: allow
+    /// observations without an action to match an unchanged state.
+    pub conform_stutter: bool,
+    /// Also run mechanical invariant-to-code/trace traceability checking
+    /// (`hall spec audit`) during `hall spec check` (ADR 0098).
+    pub check_invariants: bool,
 }
 
 impl Default for Specs {
@@ -1006,6 +1028,9 @@ impl Default for Specs {
             max_memory: "512m".into(),
             traces: "specs/traces".into(),
             check_coverage: true,
+            conform_hidden: 0,
+            conform_stutter: false,
+            check_invariants: false,
         }
     }
 }

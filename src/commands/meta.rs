@@ -330,6 +330,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "gazette",
     "attach",
     "spec",
+    "verify",
     "watch",
     "watch-line",
     "trace",
@@ -404,6 +405,7 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "gazette" => schema_for!(GazetteReply),
         "attach" => schema_for!(Out<super::gazette::AttachOut>),
         "spec" => schema_for!(super::spec::SpecReply),
+        "verify" => schema_for!(Out<super::verify::VerifyOut>),
         // The line `hall web` prints once it is listening.
         "web-line" => schema_for!(crate::web::WebStart),
         // What the principal engineer returns (plugin/schemas/verdict.json).

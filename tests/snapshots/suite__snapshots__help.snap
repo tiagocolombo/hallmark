@@ -2336,12 +2336,35 @@ expression: v
           "takes_value": true
         },
         {
-          "default": "0",
-          "help": "Allowed unlogged intermediate steps for trace conformance (default 0)",
+          "help": "Allowed unlogged intermediate steps for trace conformance (default: `[specs] conform_hidden`)",
           "name": "hidden",
           "required": false,
           "syntax": "--hidden <hidden>",
           "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Allow observations without an action to match an unchanged state (default: `[specs] conform_stutter`)",
+          "name": "stutter",
+          "required": false,
+          "syntax": "--stutter",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "Also run invariant-to-code/trace traceability checking (`hall spec audit`)",
+          "name": "check_invariants",
+          "required": false,
+          "syntax": "--check-invariants",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "Skip invariant-to-code/trace traceability checking even when `[specs] check_invariants = true`",
+          "name": "no_invariants",
+          "required": false,
+          "syntax": "--no-invariants",
+          "takes_value": false
         }
       ],
       "name": "spec check",
@@ -2373,8 +2396,7 @@ expression: v
           "takes_value": true
         },
         {
-          "default": "0",
-          "help": "Up to N unlogged spec steps allowed before each observation",
+          "help": "Up to N unlogged spec steps allowed before each observation (default: `[specs] conform_hidden`)",
           "name": "hidden",
           "required": false,
           "syntax": "--hidden <hidden>",
@@ -2382,7 +2404,7 @@ expression: v
         },
         {
           "default": "false",
-          "help": "Allow observations without an action to match an unchanged state",
+          "help": "Allow observations without an action to match an unchanged state (default: `[specs] conform_stutter`)",
           "name": "stutter",
           "required": false,
           "syntax": "--stutter",
@@ -2421,6 +2443,90 @@ expression: v
       "name": "spec verify-neg",
       "schema": "hall schema spec",
       "usage": "hall spec verify-neg [OPTIONS] --config <CONFIG> <SPEC_FILE>"
+    },
+    {
+      "about": "Mechanical invariant-to-code/trace traceability audit: verifies every non-type INVARIANT and PROPERTY in `.cfg` is pinned in code/tests or covered by a companion trace",
+      "args": [
+        {
+          "help": "Spec directory (default: `[specs] dir`)",
+          "name": "path",
+          "required": false,
+          "syntax": "<path>",
+          "takes_value": true
+        }
+      ],
+      "name": "spec audit",
+      "schema": "hall schema spec",
+      "usage": "hall spec audit [OPTIONS] [PATH]"
+    },
+    {
+      "about": "Deterministic plain-English invariant summary and Mermaid state diagram extracted directly from a `.tla` + `.cfg` spec for pre-code sign-off",
+      "args": [
+        {
+          "help": "A `.tla` file or spec directory (default: `[specs] dir`)",
+          "name": "path",
+          "required": false,
+          "syntax": "<path>",
+          "takes_value": true
+        },
+        {
+          "help": "Explicit `.cfg` file (when explaining one `.tla` file)",
+          "name": "config",
+          "required": false,
+          "syntax": "--config <config>",
+          "takes_value": true
+        }
+      ],
+      "name": "spec explain",
+      "schema": "hall schema spec",
+      "usage": "hall spec explain [OPTIONS] [PATH]"
+    },
+    {
+      "about": "Live-app runtime verification: inspect or scaffold `.hallmark/skills/verify/SKILL.md` and run `verify_command` (ADR 0098)",
+      "args": [
+        {
+          "default": "false",
+          "help": "Scaffold a starter `.hallmark/skills/verify/SKILL.md` for this repo",
+          "name": "init",
+          "required": false,
+          "syntax": "--init",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "With `--init`: overwrite an existing `.hallmark/skills/verify/SKILL.md`",
+          "name": "force",
+          "required": false,
+          "syntax": "--force",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "Only report `.hallmark/skills/verify/SKILL.md` status and verifier settings",
+          "name": "status",
+          "required": false,
+          "syntax": "--status",
+          "takes_value": false
+        },
+        {
+          "default": "false",
+          "help": "Run `verify_command` from `.hallmark.toml`",
+          "name": "run",
+          "required": false,
+          "syntax": "--run",
+          "takes_value": false
+        },
+        {
+          "help": "Override timeout for `verify_command` (e.g. `5m`, `90s`)",
+          "name": "timeout",
+          "required": false,
+          "syntax": "--timeout <timeout>",
+          "takes_value": true
+        }
+      ],
+      "name": "verify",
+      "schema": "hall schema verify",
+      "usage": "hall verify [OPTIONS]"
     }
   ],
   "contract": [

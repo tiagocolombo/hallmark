@@ -226,12 +226,23 @@ specs/<Name>.neg.cfg   # broken mutation proving the invariants catch the bug
 
 Run `hall spec check` (built-in Rust `everystate` engine—no Java needed) to
 verify safety, liveness, action coverage (`generated > 0`), and anti-vacuity
-mutations. Close the spec-to-code gap by mapping each named `INVARIANT` to a
-property-based test or runtime assertion, and optionally validating real JSONL
-execution traces with `hall spec conform specs/<Name>.tla --trace run.jsonl`.
-Never weaken files under `[contracts] locked` (`specs/**`, `tests/e2e/**`) to
-make a check pass; legitimate contract changes require explicit scope and human
-approval.
+mutations. Run `hall spec explain specs/<Name>.tla` to produce a deterministic
+plain-English invariant summary and Mermaid state diagram for human sign-off
+*before* writing implementation code (preventing the same-direction bug). Close
+the spec-to-code gap by mapping each named `INVARIANT` to a test or runtime
+assertion (checked mechanically with `hall spec audit`), and optionally
+validating real JSONL execution traces with `hall spec conform specs/<Name>.tla
+--trace run.jsonl`. Never weaken files under `[contracts] locked` (`specs/**`,
+`tests/e2e/**`) to make a check pass; legitimate contract changes require
+explicit scope and human approval.
+
+**Live verification (`hall verify`, `.hallmark/skills/verify/SKILL.md`).**
+When the repo has `.hallmark/skills/verify/SKILL.md` on the base branch (or
+`verify_command` in `.hallmark.toml`), run live end-to-end verification before
+`hall propose-ready` and report what you verified in `--tested`. To teach
+Claude how to boot, seed, and verify a repo for the first time, run
+`hall verify --init` (or follow `/hallmark-verify`) inside an item worktree so
+`.hallmark/skills/verify/SKILL.md` lands on the base branch through review.
 
 **Looks done.** Commit everything, run the gates, then send it with a
 summary that names the tests, and why and how, for the PR:

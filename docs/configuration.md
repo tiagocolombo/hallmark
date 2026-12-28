@@ -71,6 +71,8 @@ dev_commands = []           # what headless dev runs may run besides the gates
 max_rejects = 3             # rejected reviews before the item is escalated to you
 max_nits    = 3             # nits a review may record; the rest are dropped (ADR 0058)
 verify      = "off"         # or a model ("sonnet"): refutes blocking findings before the fixer sees them (ADR 0062)
+verify_exec = false         # true: verifier may run scoped test/spec/verify commands inside [sandbox] (ADR 0098)
+verify_command = ""         # optional live-app smoke command run by `hall verify` (ADR 0098)
 max_check_failures = 3      # failed checks in a row before the item is held for you; 0 for never
 auto_ready  = true          # propose-ready goes straight to review when nothing is left to confirm
 stuck_after = "30m"
@@ -153,14 +155,17 @@ commit         = false       # true: keep the Library and the Gazette in the rep
 gazette_dir    = "docs/gazette"          # where `commit = true` puts Gazette pages
 # Learnings live in <git-common-dir>/hallmark/library/; reviews read only that store.
 
-[specs]                     # built-in zero-JVM TLA+ model checking (ADR 0097)
-mode           = "auto"      # auto | on | off
-dir            = "specs"     # where .tla / .cfg files live
-runner         = "builtin"   # builtin (everystate) | tlx | tlc
-paths          = []          # globs that always trigger formal-spec review
-max_memory     = "512m"      # -Xmx cap per isolated model-checker subprocess
-traces         = "specs/traces"  # optional directory of test-emitted *.jsonl traces
-check_coverage = true        # fail if any TLA+ action has generated == 0
+[specs]                     # built-in zero-JVM TLA+ model checking (ADR 0097, ADR 0098)
+mode             = "auto"      # auto | on | off
+dir              = "specs"     # where .tla / .cfg files live
+runner           = "builtin"   # builtin (everystate) | tlx | tlc
+paths            = []          # globs that always trigger formal-spec review
+max_memory       = "512m"      # -Xmx cap per isolated model-checker subprocess
+traces           = "specs/traces"  # optional directory of test-emitted *.jsonl traces
+check_coverage   = true        # fail if any TLA+ action has generated == 0
+conform_hidden   = 0           # default -hidden step budget for automatic trace conformance
+conform_stutter  = false       # allow action-less trace observations to match unchanged state
+check_invariants = false       # true: also run `hall spec audit` during `hall spec check`
 
 [contracts]                 # locked verification contracts (ADR 0097)
 locked           = ["specs/**", "tests/e2e/**"]

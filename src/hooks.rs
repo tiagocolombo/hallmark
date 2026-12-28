@@ -535,13 +535,18 @@ impl Ctx {
             }
             None => repo_context(&self.repo, &self.items, inbox),
         };
-        // The repo's own hallmark skill (ADR 0037), from the base branch.
+        // The repo's own hallmark and verify skills (ADR 0037, ADR 0098),
+        // from the base branch.
         let base = item
             .as_ref()
             .map_or(self.repo.config.base.as_str(), |i| &i.base);
         if let Some(skill) = repo_skill_context(&self.repo, base) {
             text.push_str("\n\n");
             text.push_str(&skill);
+        }
+        if let Some(verify_skill) = repo_named_skill_context(&self.repo, base, "verify") {
+            text.push_str("\n\n");
+            text.push_str(&verify_skill);
         }
         // Extensions turned on for development sessions (ADR 0038): which
         // skills, and the command that prints one.
@@ -1304,8 +1309,14 @@ const SKILL_CONTEXT_MAX: usize = 8_000;
 /// The repo's `hallmark` skill on `base`, as session context, cut to
 /// [`SKILL_CONTEXT_MAX`] with a pointer to the whole file.
 fn repo_skill_context(repo: &Repo, base: &str) -> Option<String> {
+    repo_named_skill_context(repo, base, "hallmark")
+}
+
+/// One repo skill (`hallmark`, `verify`, …) on `base`, as session context,
+/// cut to [`SKILL_CONTEXT_MAX`] with a pointer to the whole file.
+fn repo_named_skill_context(repo: &Repo, base: &str, name: &str) -> Option<String> {
     let base = crate::assayer::base::Base::resolve(repo, base).ok()?;
-    let skill = crate::skills::read(&repo.main_root, &base.sha, "hallmark")?;
+    let skill = crate::skills::read(&repo.main_root, &base.sha, name)?;
     let origin = format!("{} at {}", base.name, crate::event::short(&base.sha));
     let text = crate::skills::section(&skill, &origin);
     if text.len() <= SKILL_CONTEXT_MAX {

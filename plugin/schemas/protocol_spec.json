@@ -1,0 +1,64 @@
+{
+  "title": "Hallmark protocol specification summary",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "TLA+ module name (e.g. OrderCheckout)."
+    },
+    "tla": {
+      "type": "string",
+      "description": "Repo-relative path to the .tla file."
+    },
+    "cfg": {
+      "type": "string",
+      "description": "Repo-relative path to the primary .cfg file."
+    },
+    "neg_cfg": {
+      "type": "string",
+      "description": "Repo-relative path to the anti-vacuity .neg.cfg file."
+    },
+    "invariants": {
+      "type": "array",
+      "description": "Plain-English summary of each safety invariant and temporal property.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "plain_english": { "type": "string" }
+        },
+        "required": ["name", "plain_english"],
+        "additionalProperties": false
+      }
+    },
+    "examples": {
+      "type": "array",
+      "description": "Concrete boundary input/output examples pinning thresholds and edge cases.",
+      "items": { "type": "string" }
+    },
+    "mermaid": {
+      "type": "string",
+      "description": "Mermaid stateDiagram-v2 produced by `hall spec explain`."
+    },
+    "check_passed": {
+      "type": "boolean",
+      "description": "Whether `hall spec check` passed (including coverage and .neg.cfg mutation)."
+    },
+    "needs_signoff": {
+      "type": "boolean",
+      "description": "Whether human sign-off on the plain-English invariants and Mermaid diagram is needed before coding starts."
+    }
+  },
+  "required": [
+    "name",
+    "tla",
+    "cfg",
+    "neg_cfg",
+    "invariants",
+    "examples",
+    "mermaid",
+    "check_passed",
+    "needs_signoff"
+  ],
+  "additionalProperties": false
+}
