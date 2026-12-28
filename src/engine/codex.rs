@@ -16,7 +16,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 use serde_json::{Value, json};
 
 use crate::config::Tool;
-use crate::engine::antigravity::{failed_with_stream, stopped, wait_output, write_stream_file};
+use crate::engine::antigravity::{failed_with_stream, wait_output, write_stream_file};
 use crate::engine::{
     build_print_result, compose_prompt, schema, trace_init, trace_result, trace_text, trace_tool,
     trace_tool_result,
@@ -112,11 +112,8 @@ pub fn run(req: &RunRequest) -> RunOutcome {
     let waited = wait_output(child, req);
 
     let elapsed = ms(start);
-    let output = match waited {
-        Ok(Some(o)) => o,
-        Ok(None) => {
-            return failed_with_stream(req, stopped(req), String::new(), String::new(), elapsed);
-        }
+    let waited = match waited {
+        Ok(w) => w,
         Err(e) => {
             return failed_with_stream(
                 req,
@@ -130,9 +127,15 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         }
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let outcome = parse_events(req, &stdout, &stderr, output.status.code(), elapsed);
+    let stdout = String::from_utf8_lossy(&waited.output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&waited.output.stderr).into_owned();
+    let outcome = waited.mark(parse_events(
+        req,
+        &stdout,
+        &stderr,
+        waited.output.status.code(),
+        elapsed,
+    ));
     write_stream_file(req, &outcome);
     outcome
 }

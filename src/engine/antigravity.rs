@@ -93,11 +93,8 @@ pub fn run(req: &RunRequest) -> RunOutcome {
     let waited = wait_output(child, req);
 
     let elapsed = ms(start);
-    let output = match waited {
-        Ok(Some(o)) => o,
-        Ok(None) => {
-            return failed_with_stream(req, stopped(req), String::new(), String::new(), elapsed);
-        }
+    let waited = match waited {
+        Ok(w) => w,
         Err(e) => {
             return failed_with_stream(
                 req,
@@ -111,9 +108,15 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         }
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let outcome = parse_stream(req, &stdout, &stderr, output.status.code(), elapsed);
+    let stdout = String::from_utf8_lossy(&waited.output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&waited.output.stderr).into_owned();
+    let outcome = waited.mark(parse_stream(
+        req,
+        &stdout,
+        &stderr,
+        waited.output.status.code(),
+        elapsed,
+    ));
     write_stream_file(req, &outcome);
     outcome
 }
@@ -348,23 +351,33 @@ pub fn parse_stream(
     }
 }
 
-/// Why a wait that ended without an exit did: a lost lease (the item was
-/// taken over) or the run's time limit.
-pub(crate) fn stopped(req: &RunRequest) -> Failure {
-    if req.lease.as_ref().is_some_and(|l| l.lost()) {
-        Failure::TakenOver
-    } else {
-        Failure::Timeout
+/// What a CLI engine's child left behind: its output (partial when it was
+/// stopped), and why it was stopped, if it was.
+pub(crate) struct Waited {
+    pub output: std::process::Output,
+    /// `TakenOver` when the lease was lost (even if the child ended on its
+    /// own just after), `Timeout` when the time limit killed it.
+    pub stopped: Option<Failure>,
+}
+
+impl Waited {
+    /// Sets the stop reason on the parsed outcome, so spend from the partial
+    /// output is still charged and a taken-over run is never a failed one.
+    pub(crate) fn mark(&self, mut outcome: RunOutcome) -> RunOutcome {
+        if let Some(f) = &self.stopped {
+            outcome.failure = Some(f.clone());
+        }
+        outcome
     }
 }
 
-/// Waits for `child` and collects its output, for every CLI engine. `Ok(None)`
-/// means it was killed: the run's time limit passed, or its lease was lost
-/// (see [`stopped`]); the lease is looked at every few seconds.
+/// Waits for `child` and collects its output, for every CLI engine. A child
+/// that outlives its time limit or its lease is killed; the lease is looked
+/// at every few seconds, and once more when the child ends.
 pub(crate) fn wait_output(
     mut child: std::process::Child,
     req: &RunRequest,
-) -> std::io::Result<Option<std::process::Output>> {
+) -> std::io::Result<Waited> {
     use std::io::Read;
     use wait_timeout::ChildExt;
     let start = Instant::now();
@@ -385,6 +398,8 @@ pub(crate) fn wait_output(
         })
     });
 
+    let lost = || req.lease.as_ref().is_some_and(|l| l.lost());
+    let mut stopped = None;
     let status = loop {
         let left = match limit {
             Some(l) => match l.checked_sub(start.elapsed()) {
@@ -405,22 +420,32 @@ pub(crate) fn wait_output(
             child.wait_timeout(slice)?
         };
         if let Some(s) = waited {
+            if lost() {
+                stopped = Some(Failure::TakenOver);
+            }
             break s;
         }
-        let lost = req.lease.as_ref().is_some_and(|l| l.lost());
-        if lost || limit.is_some_and(|l| start.elapsed() >= l) {
+        let gone = lost();
+        if gone || limit.is_some_and(|l| start.elapsed() >= l) {
+            stopped = Some(if gone {
+                Failure::TakenOver
+            } else {
+                Failure::Timeout
+            });
             let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
+            break child.wait()?;
         }
     };
     let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
     let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    Ok(Some(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    }))
+    Ok(Waited {
+        output: std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        stopped,
+    })
 }
 
 pub(crate) fn write_stream_file(req: &RunRequest, outcome: &RunOutcome) {

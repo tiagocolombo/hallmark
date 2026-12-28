@@ -2436,10 +2436,10 @@ model = "x"
     #[cfg(unix)]
     #[test]
     fn a_cli_engine_wait_stops_when_its_lease_is_taken_over() {
-        use crate::engine::antigravity::{stopped, wait_output};
-        let spawn = || {
-            crate::process::command("sleep")
-                .arg("50")
+        use crate::engine::antigravity::wait_output;
+        let spawn = |script: &str| {
+            crate::process::command("sh")
+                .args(["-c", script])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -2457,17 +2457,22 @@ model = "x"
             lease: Some(crate::lease::Watch::new(&hall, &l)),
             ..Default::default()
         };
-        let child = spawn();
+        let child = spawn("echo partial; exec sleep 50");
         let r = req.clone();
         let run = std::thread::spawn(move || {
             let t = Instant::now();
             (wait_output(child, &r).unwrap(), t.elapsed())
         });
         crate::lease::take_over(&hall, id).unwrap();
-        let (out, took) = run.join().unwrap();
-        assert!(out.is_none());
+        let (w, took) = run.join().unwrap();
+        assert_eq!(w.stopped, Some(Failure::TakenOver));
         assert!(took < Duration::from_secs(30), "{took:?}");
-        assert_eq!(stopped(&req), Failure::TakenOver);
+        // The output so far is kept, so its spend can be charged.
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
+
+        // A child that ends on its own after the take-over is taken over too.
+        let w = wait_output(spawn("exit 0"), &req).unwrap();
+        assert_eq!(w.stopped, Some(Failure::TakenOver));
 
         // Its time limit is still a timeout.
         let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
@@ -2476,8 +2481,47 @@ model = "x"
             lease: Some(crate::lease::Watch::new(&hall, &l)),
             ..req
         };
-        assert!(wait_output(spawn(), &req).unwrap().is_none());
-        assert_eq!(stopped(&req), Failure::Timeout);
+        let w = wait_output(spawn("exec sleep 50"), &req).unwrap();
+        assert_eq!(w.stopped, Some(Failure::Timeout));
+        // A child that ends on its own is not stopped.
+        let w = wait_output(spawn("exit 0"), &req).unwrap();
+        assert_eq!(w.stopped, None);
+    }
+
+    /// A Builder on a custom CLI engine, run through `MultiRunner`: a
+    /// take-over stops it and the run is recorded as taken over.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_engine_builder_run_stops_when_the_item_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
+        let mut req = streaming(dir.path(), 3600);
+        req.role = "builder".into();
+        req.engine = Some("slow".into());
+        req.custom_engines.insert(
+            "slow".into(),
+            crate::config::CustomEngine {
+                command: "sh".into(),
+                args: vec!["-c".into(), "exec sleep 50".into(), "{prompt}".into()],
+                prompt_mode: crate::config::CustomPromptMode::Arg,
+                output_mode: crate::config::CustomOutputMode::Text,
+                sandbox: true,
+            },
+        );
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let r = req.clone();
+        let run = std::thread::spawn(move || {
+            let t = Instant::now();
+            (crate::engine::MultiRunner.run(&r), t.elapsed())
+        });
+        crate::lease::take_over(&hall, id).unwrap();
+        let (o, took) = run.join().unwrap();
+        assert_eq!(o.failure, Some(Failure::TakenOver));
+        assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
     #[cfg(unix)]
