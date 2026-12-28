@@ -286,13 +286,50 @@ pub struct GhCheck {
     pub bucket: String,
     #[serde(default)]
     pub link: Option<String>,
+    /// The workflow it belongs to; empty for a commit status.
+    #[serde(default)]
+    pub workflow: String,
+    /// What started its run: pull_request, push, …
+    #[serde(default)]
+    pub event: String,
 }
 
-/// The PR's CI checks. An empty list means it has none (yet).
+impl GhCheck {
+    /// The number of its GitHub Actions run; a newer run has a higher one.
+    fn run(&self) -> Option<u64> {
+        run_and_job(self.link.as_deref()?)?.0.parse().ok()
+    }
+}
+
+/// `checks` without those of a run GitHub cancelled because a newer one
+/// replaced it (`cancel-in-progress`, two events for one commit). All of its
+/// checks go: a job that sums up the others fails when they are cancelled.
+fn without_replaced(mut checks: Vec<GhCheck>) -> Vec<GhCheck> {
+    let replaced: Vec<u64> = checks
+        .iter()
+        .filter(|c| c.bucket == "cancel" && !c.workflow.is_empty())
+        .filter_map(|c| {
+            let run = c.run()?;
+            let newer = |o: &GhCheck| o.workflow == c.workflow && o.run() > Some(run);
+            checks.iter().any(newer).then_some(run)
+        })
+        .collect();
+    checks.retain(|c| c.run().is_none_or(|r| !replaced.contains(&r)));
+    checks
+}
+
+/// The PR's CI checks, without those of replaced runs. An empty list means it
+/// has none (yet).
 pub fn pr_checks(dir: &Path, pr: &str) -> Result<Vec<GhCheck>> {
     let out = crate::process::command(gh()?)
         .current_dir(dir)
-        .args(["pr", "checks", pr, "--json", "name,bucket,link"])
+        .args([
+            "pr",
+            "checks",
+            pr,
+            "--json",
+            "name,bucket,link,workflow,event",
+        ])
         .output()?;
     // `gh pr checks` exits 8 while checks are pending and 1 when one failed,
     // with the JSON on stdout either way. A PR without checks gets an error
@@ -302,7 +339,7 @@ pub fn pr_checks(dir: &Path, pr: &str) -> Result<Vec<GhCheck>> {
     {
         return Ok(Vec::new());
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| {
+    let checks = serde_json::from_slice(&out.stdout).map_err(|e| {
         HallError::new(
             ErrorCode::GhUnavailable,
             format!(
@@ -311,7 +348,8 @@ pub fn pr_checks(dir: &Path, pr: &str) -> Result<Vec<GhCheck>> {
             ),
         )
         .next(["gh auth status", "hall doctor"])
-    })
+    })?;
+    Ok(without_replaced(checks))
 }
 
 /// A PR's state: OPEN, CLOSED or MERGED.
@@ -765,6 +803,49 @@ mod ci_tests {
             Some(("38017825353".into(), "114111945371".into()))
         );
         assert_eq!(run_and_job("https://example.com/status/1"), None);
+    }
+
+    #[test]
+    fn a_replaced_run_says_nothing_about_the_pr() {
+        let check = |name: &str, bucket: &str, run: u64, event: &str| GhCheck {
+            name: name.into(),
+            bucket: bucket.into(),
+            link: Some(format!("https://github.com/o/r/actions/runs/{run}/job/1")),
+            workflow: "CI".into(),
+            event: event.into(),
+        };
+        let left = |checks: &[GhCheck]| -> Vec<String> {
+            let kept = without_replaced(checks.to_vec());
+            kept.into_iter().map(|c| c.name).collect()
+        };
+        let old = [
+            check("windows", "cancel", 1, "pull_request"),
+            check("test", "fail", 1, "pull_request"),
+        ];
+        let with = |c: GhCheck| [&old[..], &[c]].concat();
+        // Its newer run decides, whatever it says so far.
+        assert_eq!(
+            left(&with(check("fmt", "pending", 2, "pull_request"))),
+            ["fmt"]
+        );
+        // A newer run of another event replaces it too (push, then pull_request).
+        assert_eq!(left(&with(check("fmt", "pass", 2, "push"))), ["fmt"]);
+        // Nothing replaced it: alone, next to an older run, or to one that
+        // another workflow started.
+        assert_eq!(left(&old), ["windows", "test"]);
+        assert_eq!(
+            left(&with(check("fmt", "pass", 0, "pull_request"))).len(),
+            3
+        );
+        let mut other = check("docs", "pass", 2, "pull_request");
+        other.workflow = "Docs".into();
+        assert_eq!(left(&with(other)).len(), 3);
+        // A run that failed without being cancelled still counts.
+        let failed = [
+            check("test", "fail", 1, "pull_request"),
+            check("fmt", "pass", 2, "pull_request"),
+        ];
+        assert_eq!(left(&failed).len(), 2);
     }
 
     #[test]

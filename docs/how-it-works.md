@@ -112,7 +112,9 @@ resolving conflicts changed a little of it, the reviewer reads only that
 difference and checks that both sides survived. A larger change gets a full
 review.
 
-An item sent back to fix its PR's red CI goes back to the PR, unchanged, if
+A CI run GitHub cancelled because a newer run of the same workflow replaced it
+doesn't count as red. An item sent back to fix its PR's red CI goes back to
+the PR, unchanged, if
 the checks pass on a re-run (a flaky test, a runner outage). The Delivery
 office reads the checks again before its fix run, and the CI watch keeps
 reading them while the item waits for you, so a green re-run clears the
