@@ -1,5 +1,5 @@
 //! `hall engines check`: is each engine's CLI installed and signed in, what
-//! is missing, and which models it offers (ADR 0099).
+//! is missing, and which models it offers (ADR 0100).
 //!
 //! It asks each CLI only what it answers without a model run (`--version`,
 //! its sign-in status, its model list), so a check spends no tokens. Every

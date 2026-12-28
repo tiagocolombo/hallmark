@@ -985,6 +985,28 @@ expression: v
       "usage": "hall engines list [OPTIONS]"
     },
     {
+      "about": "Check that each engine is installed and signed in, say what is missing, and list its models. No model run",
+      "args": [
+        {
+          "help": "Only this engine, such as `codex`",
+          "name": "engine",
+          "required": false,
+          "syntax": "<engine>",
+          "takes_value": true
+        }
+      ],
+      "name": "engines check",
+      "schema": "hall schema engines",
+      "usage": "hall engines check [OPTIONS] [ENGINE]"
+    },
+    {
+      "about": "Show the engine, model and limits of each role, without looking for any engine",
+      "args": [],
+      "name": "engines roles",
+      "schema": "hall schema engines",
+      "usage": "hall engines roles [OPTIONS]"
+    },
+    {
       "about": "Store, list, or remove API keys for direct API providers",
       "args": [],
       "name": "engines key",

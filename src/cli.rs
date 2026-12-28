@@ -1492,7 +1492,6 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
     let allowed = match &cli.cmd {
         Some(
             Cmd::Doctor(_)
-            | Cmd::Engines(_)
             | Cmd::Explain(_)
             | Cmd::Status(_)
             | Cmd::Log(_)
@@ -1523,6 +1522,12 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Start(_)
             | Cmd::Hud(_),
         ) => true,
+        Some(Cmd::Engines(a)) => !matches!(
+            a.action,
+            Some(EnginesAction::Key {
+                action: KeyAction::Set { .. } | KeyAction::Unset { .. }
+            })
+        ),
         Some(Cmd::Plan(a)) => matches!(
             a.action,
             Some(PlanAction::Prioritize { .. })

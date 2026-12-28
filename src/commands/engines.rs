@@ -280,7 +280,7 @@ fn roles(cwd: &Path) -> Result<Response> {
 fn check_engines(cwd: &Path, only: Option<&str>) -> Result<Response> {
     let config = load_config(cwd);
     if let Some(e) = only
-        && !(engine::is_known_engine(e, &config) && !e.eq_ignore_ascii_case("api"))
+        && (!engine::is_known_engine(e, &config) || e.eq_ignore_ascii_case("api"))
     {
         return Err(HallError::usage(format!("no engine named {e}"))
             .next(["hall engines check", "hall engines"]));

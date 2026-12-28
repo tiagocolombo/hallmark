@@ -914,3 +914,116 @@ fallback = ["antigravity:gemini-4-neon-high"]
         assert_eq!(r["until"], "2099-01-01T00:00:00Z", "{r}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn engines_check_classifies_missing_signed_out_ready_and_hanging_clis() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::initialized();
+    let bin = env.root.join("fake-engine-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let write_stub = |name: &str, body: &str| {
+        let p = bin.join(name);
+        fs::write(&p, body).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+
+    // Ready Claude stub.
+    write_stub(
+        "claude",
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo '{"loggedIn":true}'; exit 0; fi
+exit 1
+"#,
+    );
+    // Signed-out Codex stub.
+    write_stub(
+        "codex",
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.166.0"; exit 0; fi
+if [ "$1" = "login" ] && [ "$2" = "status" ]; then echo "Not logged in"; exit 1; fi
+exit 1
+"#,
+    );
+    // Hanging Antigravity stub: must time out without blocking the others.
+    write_stub("agy", "#!/bin/sh\nsleep 10\n");
+
+    let path_env = format!("{}:/usr/bin:/bin", bin.display());
+    let run_check = |args: &[&str]| {
+        let out = env
+            .std_cmd(&env.repo)
+            .args(args)
+            .env("PATH", &path_env)
+            .env("HALL_ENGINE_CHECK_MS", "250")
+            .env_remove("HALL_CLAUDE")
+            .env_remove("HALL_ANTIGRAVITY")
+            .env_remove("HALL_CODEX")
+            .env_remove("HALL_GEMINI")
+            .env_remove("HALL_OPENCODE")
+            .env_remove("GEMINI_API_KEY")
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or_default(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    let (code, json, raw) = run_check(&["engines", "check"]);
+    assert_eq!(code, 0, "{raw}");
+    let checks = json["checks"].as_array().unwrap();
+    let find = |name: &str| {
+        checks
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name} in {checks:?}"))
+    };
+
+    let claude = find("claude");
+    assert_eq!(claude["state"], "ready", "{claude}");
+    assert!(!claude["models"].as_array().unwrap().is_empty());
+    assert!(!claude["efforts"].as_array().unwrap().is_empty());
+
+    let codex = find("codex");
+    assert_eq!(codex["state"], "signed_out", "{codex}");
+    assert!(
+        codex["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "sign_in"),
+        "{codex}"
+    );
+
+    let agy = find("antigravity");
+    assert_eq!(agy["state"], "unknown", "{agy}");
+
+    let gemini = find("gemini");
+    assert_eq!(gemini["state"], "not_installed", "{gemini}");
+    assert!(
+        gemini["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "install"),
+        "{gemini}"
+    );
+
+    // Checking one engine returns only that engine; an unknown name exits 2.
+    let (code, one, raw) = run_check(&["engines", "check", "codex"]);
+    assert_eq!(code, 0, "{raw}");
+    assert_eq!(one["checks"].as_array().unwrap().len(), 1);
+    assert_eq!(one["checks"][0]["name"], "codex");
+
+    let (code, bad, _) = run_check(&["engines", "check", "bogus"]);
+    assert_eq!(code, 2, "{bad}");
+
+    // `hall engines roles` returns all 5 roles without invoking any CLI.
+    let (code, roles, raw) = run_check(&["engines", "roles"]);
+    assert_eq!(code, 0, "{raw}");
+    assert_eq!(roles["roles"].as_array().unwrap().len(), 5);
+}

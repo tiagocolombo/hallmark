@@ -137,7 +137,7 @@ fn it_prints_where_it_listens_and_serves_the_page() {
     let (code, html) = http(web.port, "GET", "/", &[], "");
     assert_eq!(code, 200);
     assert!(html.contains("<title>Hallmark</title>"));
-    for asset in ["/app.js", "/app.css", "/icon.svg"] {
+    for asset in ["/app.js", "/settings.js", "/app.css", "/icon.svg"] {
         assert_eq!(http(web.port, "GET", asset, &[], "").0, 200, "{asset}");
     }
     assert_eq!(http(web.port, "GET", "/nothing", &[], "").0, 404);
@@ -909,7 +909,7 @@ fn the_page_may_run_accept() {
 
     let js = include_str!("../src/web/assets/app.js");
     for needle in [
-        "'plan', 'accept']",
+        "'plan', 'accept', 'engines']",
         "if (i.delivered === 'merged' && !i.accepted) extra.push({ command: `hall accept ${id}`, does: 'accept' });",
         "${i.accepted ? `<span>accepted${i.accepted.note ? `: “${esc(i.accepted.note)}”` : ''}</span>` : ''}",
     ] {
@@ -1025,6 +1025,177 @@ assert(fixLane.includes('claude:sonnet') && fixLane.includes('stop') && fixLane.
 const devRoom = laneModelBadge('Workshop');
 assert(devRoom.includes('claude:opus') && devRoom.includes('dot ok'));
 assert.equal(laneModelBadge('Checks'), '');
+"#
+    );
+    let result = std::process::Command::new("node")
+        .args(["-e", &script])
+        .output();
+    if let Err(e) = &result
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return;
+    }
+    let output = result.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// ADR 0100: every key named in the setup wizard exists in `hall config list`,
+/// `hall web` exposes `engines roles`/`engines check` and `/settings.js`, and
+/// settings autosave without per-setting Save buttons.
+#[test]
+fn setup_wizard_words_match_config_and_autosave_behaves() {
+    let env = Env::initialized();
+    let web = start(&env);
+
+    // `hall config list` includes defaults, and `config get` / `engines roles` work via /api/run
+    // while `engines key set` is refused from the web app (ADR 0100).
+    let cfg = env.hall(&env.repo, &["config", "list"]);
+    assert_eq!(cfg.code, 0, "{}", cfg.stdout);
+    let entries = cfg.json["entries"].as_array().unwrap();
+    let known: std::collections::BTreeSet<&str> =
+        entries.iter().filter_map(|e| e["key"].as_str()).collect();
+    let (code, base) = web.run(&path(&env), &["config", "get", "base"]);
+    assert_eq!(code, 200, "{base}");
+    assert_eq!(base["reply"]["entries"][0]["default"], "main", "{base}");
+    let (code, roles) = web.run(&path(&env), &["engines", "roles"]);
+    assert_eq!(code, 200, "{roles}");
+    assert_eq!(roles["reply"]["roles"].as_array().unwrap().len(), 5);
+    let (code, key_set) = web.run(&path(&env), &["engines", "key", "set", "openai", "sk-test"]);
+    assert_eq!(code, 400, "{key_set}");
+
+    let js = include_str!("../src/web/assets/settings.js");
+    // No per-setting Save buttons remain.
+    for removed in ["data-save=", "data-limit-save=", "data-role-save="] {
+        assert!(!js.contains(removed), "settings.js still has `{removed}`");
+    }
+
+    // Run settings.js logic under node (when available) to verify WORDS/STEP_KEYS
+    // against real config keys and test autosave/validation/Escape/Enter paths.
+    let known_json = serde_json::to_string(&known).unwrap();
+    let script = format!(
+        r#"
+const assert = require('node:assert/strict');
+const known = new Set({known_json});
+const listeners = {{}};
+global.document = {{
+  activeElement: null,
+  addEventListener: (t, fn) => {{ (listeners[t] ||= []).push(fn); }},
+  querySelector: (sel) => {{
+    const m = sel.match(/data-key="([^"]+)"/);
+    return m ? {{ key: m[1], replaceChildren() {{}}, contains() {{ return false; }} }} : null;
+  }},
+  querySelectorAll: () => [],
+  getElementById: (id) => domById[id] || null,
+}};
+global.CSS = {{ escape: (s) => s }};
+const domById = {{}};
+const calls = [];
+let nextError = null;
+global.S = {{ repo: 'r', running: 0, hash: null }};
+global.esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+global.cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+global.usd = (n) => '$' + Number(n || 0).toFixed(2);
+global.ago = () => 'just now';
+global.clock = () => '12:00';
+global.copyable = (c) => `<code>${{c}}</code>`;
+global.head = (a, b) => `${{a}}:${{b}}`;
+global.failure = () => '';
+global.toast = () => {{}};
+global.actions = () => '';
+global.runnable = () => false;
+global.command = (a) => a.join(' ');
+global.route = () => ['settings', 'limits'];
+global.patch = () => {{}};
+global.$ = () => ({{ contains: () => true }});
+global.draw = async () => {{}};
+global.errorOf = (r) => r && r.error ? r.error : null;
+global.hall = async (args) => {{
+  calls.push(args);
+  if (nextError) {{ const e = nextError; nextError = null; return {{ error: {{ message: e }} }}; }}
+  return {{ reply: {{}} }};
+}};
+
+{js}
+
+(async () => {{
+  // 1. Every key in WORDS and STEP_KEYS exists in `hall config list`.
+  for (const k of Object.keys(WORDS)) assert(known.has(k), `unknown WORDS key: ${{k}}`);
+  for (const sections of Object.values(STEP_KEYS)) {{
+    for (const [, keys] of sections) {{
+      for (const k of keys) assert(known.has(k), `unknown STEP_KEYS key: ${{k}}`);
+    }}
+  }}
+
+  // 2. Amount parsing and validation.
+  assert.equal(amountValue('cap', '20', 'M'), '20M');
+  assert.equal(amountValue('cap', '5', '$'), '$5');
+  assert.equal(amountValue('time', '30', 'm'), '30m');
+  assert.equal(amountValue('time', '1.5', 'm'), null);
+  assert.equal(amountValue('usd', '0', '$'), null);
+  assert.equal(amountValue('cap', 'abc', 'M'), null);
+
+  // 3. saveText: no-op when unchanged, saves on change, clears to default, keeps error on refusal.
+  resetSetup('r');
+  SU.entries = [
+    {{ key: 'base', value: 'main', default: 'main', source: 'default', kind: 'string' }},
+    {{ key: 'gates', value: ['cargo test'], default: [], source: 'repo', kind: 'list' }},
+  ];
+  const baseEl = {{ dataset: {{ text: 'base' }}, value: 'main', defaultValue: 'main' }};
+  await saveText(baseEl);
+  assert.equal(calls.length, 0);
+
+  baseEl.value = 'develop';
+  await saveText(baseEl);
+  assert.deepEqual(calls.pop(), ['config', 'set', 'base', '--', 'develop']);
+  assert.equal(baseEl.defaultValue, 'develop');
+  assert.deepEqual(SU.saved, ['base', 'Saved']);
+
+  baseEl.value = '';
+  await saveText(baseEl);
+  assert.deepEqual(calls.pop(), ['config', 'unset', 'base']);
+  assert.deepEqual(SU.saved, ['base', 'Back to the default']);
+
+  nextError = 'base: invalid branch';
+  baseEl.value = 'bad..name';
+  await saveText(baseEl);
+  calls.pop();
+  assert.equal(SU.err.base, 'invalid branch');
+  assert.equal(baseEl.defaultValue, '');
+
+  // 4. saveAmount refuses invalid input without calling hall, and saves valid amounts.
+  SU.entries.push({{ key: 'budget.daily', value: '20M', default: '20M', source: 'default', kind: 'string' }});
+  domById['set-budget-daily-n'] = {{ value: 'abc' }};
+  domById['set-budget-daily-u'] = {{ value: 'M' }};
+  const box = {{ dataset: {{ amount: 'budget.daily', keys: 'budget.daily', now: '20M' }} }};
+  await saveAmount(box);
+  assert.equal(calls.length, 0);
+  assert(SU.err['budget.daily']);
+
+  domById['set-budget-daily-n'].value = '50';
+  await saveAmount(box);
+  assert.deepEqual(calls.pop(), ['config', 'set', 'budget.daily', '--', '50M']);
+  assert.equal(SU.err['budget.daily'], undefined);
+
+  // 5. Role card keeps unknown configured model, hides effort for non-Claude, and writes engine:model pair.
+  SU.checks = [
+    {{ name: 'claude', title: 'Claude Code', kind: 'cli', state: 'ready', access: 'read+write', models: [{{ id: 'opus', label: 'Opus' }}], efforts: ['low', 'high'] }},
+    {{ name: 'codex', title: 'OpenAI Codex', kind: 'cli', state: 'ready', access: 'read+write', models: [{{ id: 'gpt-6.3-astra', label: 'GPT 6.3 Astra' }}], efforts: [] }},
+  ];
+  SU.routes = [{{ role: 'reviewer', engine: 'claude', model: 'custom-old-model', effort: 'high', fallbacks: [] }}];
+  const card = roleCard(JOBS.find((j) => j[0] === 'reviewer'));
+  assert(card.includes('custom-old-model'));
+  assert(card.includes('role-review-effort'));
+
+  SU.pick['role-review'] = {{ engine: 'codex', model: 'gpt-6.3-astra', effort: '' }};
+  const codexCard = roleCard(JOBS.find((j) => j[0] === 'reviewer'));
+  assert(!codexCard.includes('role-review-effort'));
+  await saveRole('review');
+  assert.deepEqual(calls.pop(), ['config', 'set', 'roles.review.model', '--', 'codex:gpt-6.3-astra']);
+}})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
 "#
     );
     let result = std::process::Command::new("node")

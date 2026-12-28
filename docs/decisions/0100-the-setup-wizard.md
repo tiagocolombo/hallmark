@@ -1,4 +1,4 @@
-# 0099. The web app's settings are a setup wizard
+# 0100. The web app's settings are a setup wizard
 
 Status: Accepted, 2026-12-28. Amends 0052, 0078.
 
@@ -41,6 +41,12 @@ signed in, so a wrong choice showed up later as a failed run.
   (`roles.<role>` before `budget.<role>`).
 - **hall says the defaults.** Each `hall config` entry carries `default`, so
   the page's words can't drift from the code.
+- **Settings save by themselves.** Toggles, choices and valid role
+  engine/model pairs save on change; text, number, list and custom-amount
+  fields save on blur or Enter (Enter adds a line in a list), never per
+  keystroke. Escape restores the saved value, invalid input stays visible
+  with a plain error without writing the file, and clearing a field resets
+  it to the default ("Back to the default").
 
 ## Consequences
 

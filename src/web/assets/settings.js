@@ -1,4 +1,4 @@
-// Settings (ADR 0099): a setup wizard, then every setting. Loaded before
+// Settings (ADR 0100): a setup wizard, then every setting. Loaded before
 // app.js, whose helpers (hall, esc, draw, …) it uses once the page runs.
 // Each change is one `hall config` command, so hall checks every value and
 // keeps the file's comments.
@@ -660,8 +660,10 @@ async function saveText(el) {
   }
   const list = e.kind === 'list' || Array.isArray(e.value);
   const none = e.default == null || (Array.isArray(e.default) && !e.default.length);
-  if (!text && !word(e).blank && (!list || none)) await saveAll(e.key, [unsetArgs(e.key)], 'Back to the default');
-  else await saveAll(e.key, [setArgs(e.key, list ? listValue(e.key, text) : text)]);
+  const ok = !text && !word(e).blank && (!list || none)
+    ? await saveAll(e.key, [unsetArgs(e.key)], 'Back to the default')
+    : await saveAll(e.key, [setArgs(e.key, list ? listValue(e.key, text) : text)]);
+  if (ok) el.defaultValue = el.value;
 }
 
 // The number and its unit are one value: `box` holds both.
@@ -696,15 +698,35 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
     // Back to what is saved.
     el.value = el.defaultValue;
-    if (box) for (const o of box.querySelectorAll('option')) o.selected = o.defaultSelected;
-    if (el.dataset.part === 'typed') SU.pick[el.dataset.pick] = Object.assign({}, SU.pick[el.dataset.pick], { model: el.value });
+    if (box) {
+      for (const o of box.querySelectorAll('option')) o.selected = o.defaultSelected;
+      if (SU.err[box.dataset.amount]) {
+        delete SU.err[box.dataset.amount];
+        redrawRow(box.dataset.amount, false);
+      }
+    }
+    if (el.dataset.part === 'typed') {
+      SU.pick[el.dataset.pick] = Object.assign({}, SU.pick[el.dataset.pick], { model: el.value });
+      if (SU.err[el.dataset.pick]) {
+        delete SU.err[el.dataset.pick];
+        redrawRow(el.dataset.pick, false);
+      }
+    }
     if (el.dataset.text) saveText(el);
     el.blur();
-  } else if (ev.key === 'Enter' && box) {
-    ev.preventDefault();
-    saveAmount(box);
+  } else if (ev.key === 'Enter' && el.tagName === 'INPUT') {
+    if (box) {
+      ev.preventDefault();
+      saveAmount(box);
+    } else if (el.dataset.text) {
+      ev.preventDefault();
+      saveText(el);
+    } else if (el.dataset.part === 'typed' && el.dataset.pick.startsWith('role-')) {
+      ev.preventDefault();
+      saveRole(el.dataset.pick.slice(5));
+    }
   }
-  // Enter in a one-line field fires `change`; in a list it adds a line.
+  // In a list textarea, Enter adds a line and blur saves.
 });
 
 document.addEventListener('change', async (ev) => {

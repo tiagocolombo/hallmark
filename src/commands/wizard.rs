@@ -1193,6 +1193,7 @@ mod tests {
             key: key.into(),
             scope,
             value,
+            default: Value::Null,
             source: source.into(),
             kind: k.kind,
             help: k.help,

@@ -357,7 +357,7 @@ dialog form { padding: 18px 20px; display: flex; flex-direction: column; gap: 12
 .post .pbody { white-space: pre-wrap; overflow-wrap: anywhere; }
 .comments { margin-left: 28px; display: flex; flex-direction: column; gap: 6px; }
 .comments .post { background: var(--panel-2); padding: 6px 12px; font-size: 12px; }
-/* Settings (ADR 0099): the setup wizard, one step at a time. */
+/* Settings (ADR 0100): the setup wizard, one step at a time. */
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .setup { max-width: 980px; }
 .wizard { display: flex; flex-wrap: wrap; gap: 4px 6px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
