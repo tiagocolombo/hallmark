@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.67](https://github.com/tiagocolombo/hallmark/compare/v0.3.66...v0.3.67) - 2026-12-28
+
+### Added
+
+- *(verify)* protocol spec loop, executable verifier, and live verify skill (ADR 0098) ([#281](https://github.com/tiagocolombo/hallmark/pull/281))
+
 ## [0.3.66](https://github.com/tiagocolombo/hallmark/compare/v0.3.65...v0.3.66) - 2026-12-28
 
 ### Added
