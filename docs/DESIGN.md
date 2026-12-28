@@ -623,9 +623,11 @@ gets `--settings` from `runner::confinement`:
   `unix_sockets`, can't skip `--allowedTools`, and can't retry unsandboxed.
 
 Codex uses `read-only` for review and `workspace-write` for the Builder
-and fixer. Hall grants no extra writable directories. Hall checks the lease,
-branch, HEAD and reported paths before it commits the worktree changes and
-records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
+and fixer; Antigravity (`agy`) uses `--sandbox` (with `--mode accept-edits`
+for the Builder and fixer). Hall grants neither engine extra writable
+directories. Hall checks the lease, worktree, Git directory, branch, HEAD
+and reported paths before it commits the worktree changes and records a
+proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 
 The widenings: `allow_read` above, and (ADR 0071) a fixer run after failed checks also reads the
 item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`). `Edit` and

@@ -107,4 +107,4 @@ require_approval = "one_approval"
 
 # Keep every model worker running when Claude reaches its plan limit.
 [engines]
-fallback = ["codex:gpt-6.3-astra"]
+fallback = ["antigravity:gemini-4-neon-high", "codex:gpt-6.3-astra"]

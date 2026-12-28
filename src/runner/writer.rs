@@ -1,4 +1,5 @@
-//! Codex edits the worktree only. Hall owns Git metadata and the journal.
+//! Sandboxed writers (Codex, Antigravity) edit the worktree only. Hall owns
+//! Git metadata and the journal.
 use super::*;
 use crate::{git, item::State, lease};
 use serde_json::json;
@@ -31,7 +32,7 @@ impl Writer {
         item: Option<ItemId>,
         run: &mut RunRequest,
     ) -> Result<Option<Self>> {
-        if run.engine.as_deref() != Some("codex")
+        if !matches!(run.engine.as_deref(), Some("codex" | "antigravity"))
             || run.read_only
             || !matches!(run.role.as_str(), "builder" | "fixer")
         {
@@ -54,7 +55,7 @@ impl Writer {
             .ok_or_else(|| HallError::internal("missing writer schema"))?
             .extend([json!("files"), json!("complete")]);
         run.json_schema = Some(schema.to_string());
-        run.prompt.push_str("\n\nCodex submission protocol (overrides instructions to commit or submit): edit and test only. Do not stage, commit, or run hall fixed or propose-ready. Hall handles those operations after your report. List every changed file to commit, including earlier partial work for this task. Return complete=false if blocked.");
+        run.prompt.push_str("\n\nMediated submission protocol (overrides instructions to commit or submit): edit files in the worktree and run tests where the sandbox allows. Do not stage, commit, or run hall fixed or propose-ready. Hall validates the worktree, commits the reported files, and runs the full gates after your report. List every changed file to commit, including deletions and earlier partial work for this task. Return complete=false if blocked.");
         Ok(Some(Self {
             id,
             head: git::head(&run.cwd)?,
@@ -70,7 +71,7 @@ impl Writer {
         report: &serde_json::Value,
     ) -> Result<()> {
         if report["complete"] != true {
-            return Err(HallError::usage("Codex did not finish the change"));
+            return Err(HallError::usage("the writer did not finish the change"));
         }
         let files: Vec<String> = serde_json::from_value(report["files"].clone())?;
         let summary = report["summary"].as_str().unwrap_or_default().trim();
@@ -129,7 +130,7 @@ impl Writer {
             named.sort_unstable();
             if actual != named || trusted(&["diff", "--cached", "--quiet"]).is_err() {
                 return Err(HallError::usage(
-                    "the working changes do not match the Codex report",
+                    "the working changes do not match the writer report",
                 ));
             }
             if !named.is_empty() {

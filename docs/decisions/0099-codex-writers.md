@@ -1,4 +1,4 @@
-# 0099. Hall commits a Codex writer’s changes
+# 0099. Hall commits sandboxed writers’ changes
 
 Accepted. Amends ADR 0053 and ADR 0078.
 
@@ -6,13 +6,15 @@ A linked worktree keeps its Git index, branch refs and Hall journal outside
 the checkout. Sharing those directories with a writer would let one item
 change other items or branches.
 
-Hall runs the Codex Builder and fixer in workspace-write mode with no
-additional writable roots. The existing explicit sandbox-off setting still
-applies. The writer returns its summary, completion flag and exact file list.
-Hall checks its current lease, item, worktree, Git directory, branch, HEAD and clean index.
-It requires the reported paths to match the changed files and stages those
-literal paths only. Hall commits and uses its normal proposal or fix flow.
-Incomplete reports and mismatches leave the work for inspection or retry.
+Hall runs the Codex Builder and fixer in `workspace-write` mode and the
+Antigravity (`agy`) Builder and fixer with `--sandbox --mode accept-edits`,
+with no additional writable roots. The existing explicit sandbox-off setting
+still applies. The writer returns its summary, completion flag and exact file
+list. Hall checks its current lease, item, worktree, Git directory, branch,
+HEAD and clean index. It requires the reported paths to match the changed
+files and stages those literal paths only. Hall commits and uses its normal
+proposal or fix flow. Incomplete reports and mismatches leave the work for
+inspection or retry.
 
 Mediated Git operations use an empty hooks directory. Hall runs its own
 capture gate and commit recorder directly. A failed commit restores the

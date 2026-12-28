@@ -1066,3 +1066,65 @@ fn mediated_commit_ignores_worktree_hooks_and_rolls_back_staging_on_failure() {
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0]["actor"], "builder");
 }
+
+#[cfg(unix)]
+#[test]
+fn antigravity_builder_proposes_without_access_to_shared_git_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = on();
+    set_config(&env, "roles.build.engine", r#""antigravity""#);
+    let (id, _) = env.new_item("Linked Antigravity builder");
+    let cli = env.root.join("agy-stub");
+    let report = json!({
+        "files": ["built"],
+        "complete": true,
+        "tested": "Checked",
+        "summary": "feat: build",
+        "ask": false
+    });
+    let response = json!({
+        "event": "result",
+        "result": {
+            "conversation_id": "conv-build",
+            "status": "SUCCESS",
+            "response": report.to_string(),
+            "structured_output": report,
+            "num_turns": 1,
+            "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 0, "cache_read_tokens": 0}
+        }
+    });
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+[ "${{1:-}}" = --version ] && exit 0
+case " $* " in *" --sandbox "*) ;; *) exit 1;; esac
+case " $* " in *" --mode accept-edits "*) ;; *) exit 1;; esac
+case " $* " in *" --json-schema "*) ;; *) exit 1;; esac
+case " $* " in *" --add-dir "*) exit 1;; esac
+echo ok > built
+printf '%s\n' '{}'
+"#,
+        response
+    );
+    std::fs::write(&cli, body).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_ANTIGRAVITY", cli)
+        .env("TEST_HALL", env!("CARGO_BIN_EXE_hall"))
+        .env("HALL_WORKER_NOW", now.to_string())
+        .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+        .args(["daemon", "run", "--once", "--only", "builder"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        state(&env, &id),
+        "checks",
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let commits = events(&env, &id, "commit");
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0]["actor"], "builder");
+}

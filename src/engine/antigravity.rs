@@ -20,8 +20,76 @@ use crate::runner::{Failure, RunOutcome, RunRequest, rate_limit};
 
 const ARG_PROMPT_MAX: usize = 16_000;
 
+/// Gemini rejects empty strings inside JSON Schema `enum` arrays (e.g.
+/// `learnings.json`'s `lens`). Rewrite any such enum on the wire as nullable
+/// (`anyOf: [{type: "string", enum: non_empty}, {type: "null"}]`) so Hall's
+/// shared schemas stay unchanged; [`restore_empty_enums`] maps `null` back to
+/// `""` before validation.
+fn sanitize_schema(schema: &mut Value) {
+    if let Some(items) = schema.get_mut("items") {
+        sanitize_schema(items);
+    }
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        for field in properties.values_mut() {
+            sanitize_schema(field);
+        }
+    }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array)
+        && values.iter().any(|v| v.as_str() == Some(""))
+    {
+        let non_empty: Vec<Value> = values
+            .iter()
+            .filter(|v| v.as_str() != Some(""))
+            .cloned()
+            .collect();
+        let desc = schema
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|d| format!("{d} Use null for an empty string."));
+        let mut replacement = json!({
+            "anyOf": [
+                {"type": "string", "enum": non_empty},
+                {"type": "null"}
+            ]
+        });
+        if let Some(d) = desc {
+            replacement["description"] = json!(d);
+        }
+        *schema = replacement;
+    }
+}
+
+/// Restores `null` back to `""` for enum fields rewritten by [`sanitize_schema`].
+fn restore_empty_enums(schema: &Value, value: &mut Value) {
+    if value.is_null()
+        && schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_some_and(|vals| vals.iter().any(|v| v.as_str() == Some("")))
+    {
+        *value = Value::String(String::new());
+        return;
+    }
+    if let Some(fields) = value.as_object_mut()
+        && let Some(properties) = schema.get("properties").and_then(Value::as_object)
+    {
+        for (name, field) in properties {
+            if let Some(v) = fields.get_mut(name) {
+                restore_empty_enums(field, v);
+            }
+        }
+    } else if let Some(items) = value.as_array_mut()
+        && let Some(item_schema) = schema.get("items")
+    {
+        for item in items {
+            restore_empty_enums(item_schema, item);
+        }
+    }
+}
+
 fn write_schema(source: &str) -> std::io::Result<NamedTempFile> {
-    let wire: Value = serde_json::from_str(source)?;
+    let mut wire: Value = serde_json::from_str(source)?;
+    sanitize_schema(&mut wire);
     let mut file = tempfile::Builder::new()
         .prefix("hallmark-agy-")
         .suffix(".json")
@@ -54,6 +122,9 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     }
     if let Some(r) = &req.resume {
         a.extend(["--conversation".into(), r.clone()]);
+    }
+    if !req.read_only && req.permission_mode.as_deref() == Some("acceptEdits") {
+        a.extend(["--mode".into(), "accept-edits".into()]);
     }
     if prompt.len() > ARG_PROMPT_MAX {
         a.extend(["--input-format".into(), "stream-json".into()]);
@@ -404,12 +475,13 @@ pub fn parse_stream(
         if structured.is_none() {
             structured = schema::extract_json(&response_text);
         }
-        if let Some(ref val) = structured {
-            if let Ok(schema_val) = serde_json::from_str::<Value>(schema_str)
-                && schema::validate(&schema_val, val).is_err()
-            {
-                structured = None;
-                failure = Some(Failure::NoStructuredOutput);
+        if let Some(ref mut val) = structured {
+            if let Ok(schema_val) = serde_json::from_str::<Value>(schema_str) {
+                restore_empty_enums(&schema_val, val);
+                if schema::validate(&schema_val, val).is_err() {
+                    structured = None;
+                    failure = Some(Failure::NoStructuredOutput);
+                }
             }
         } else {
             failure = Some(Failure::NoStructuredOutput);
@@ -732,11 +804,90 @@ mod tests {
     }
 
     #[test]
+    fn sanitizes_empty_string_enums_for_gemini_and_restores_them() {
+        let source = crate::plugin::file("schemas/learnings.json");
+        let file = write_schema(source).unwrap();
+        let wire: Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        let lens = &wire["properties"]["learnings"]["items"]["properties"]["lens"];
+        assert!(lens.get("enum").is_none(), "{lens}");
+        let any_of = lens["anyOf"].as_array().unwrap();
+        assert_eq!(any_of[0]["type"], "string");
+        assert!(
+            !any_of[0]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(""))
+        );
+        assert_eq!(any_of[1]["type"], "null");
+
+        let req = RunRequest {
+            role: "librarian".into(),
+            room: "library".into(),
+            model: Some("gemini-4-neon-high".into()),
+            json_schema: Some(source.into()),
+            cwd: PathBuf::from("/tmp/repo"),
+            ..Default::default()
+        };
+        let make_stream = |lens_val: Value| {
+            let structured = json!({
+                "learnings": [{
+                    "updates": "",
+                    "kind": "map",
+                    "scope": ["src/**"],
+                    "lens": lens_val,
+                    "source": ["H-0001"],
+                    "title": "Module map",
+                    "body": "Explains the module."
+                }],
+                "retire": [],
+                "gazette": {
+                    "kicker": "Engines",
+                    "headline": "Schema sanitized",
+                    "deck": "Null restores to empty string.",
+                    "story": ["Paragraph."],
+                    "rounds": [],
+                    "findings": [],
+                    "diagram": {"caption": "", "nodes": [], "edges": []}
+                }
+            });
+            json!({
+                "event": "result",
+                "result": {
+                    "conversation_id": "conv-l",
+                    "status": "SUCCESS",
+                    "response": structured.to_string(),
+                    "structured_output": structured,
+                    "num_turns": 1,
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 0, "cache_read_tokens": 0}
+                }
+            })
+            .to_string()
+        };
+
+        let out_null = parse_stream(&req, &make_stream(Value::Null), "", Some(0), 50);
+        assert!(out_null.failure.is_none(), "{:?}", out_null.failure);
+        assert_eq!(out_null.structured().unwrap()["learnings"][0]["lens"], "");
+
+        let out_named = parse_stream(&req, &make_stream(json!("correctness")), "", Some(0), 50);
+        assert!(out_named.failure.is_none(), "{:?}", out_named.failure);
+        assert_eq!(
+            out_named.structured().unwrap()["learnings"][0]["lens"],
+            "correctness"
+        );
+
+        let out_bad = parse_stream(&req, &make_stream(json!("bogus")), "", Some(0), 50);
+        assert_eq!(out_bad.failure, Some(Failure::NoStructuredOutput));
+    }
+
+    #[test]
     fn builds_agy_args_with_attached_prompt_or_stream_json_stdin() {
         let req = RunRequest {
             model: Some("gemini-4-carbon-high".into()),
             json_schema: Some("{}".into()),
             resume: Some("c-9".into()),
+            read_only: true,
+            permission_mode: Some("acceptEdits".into()),
             ..Default::default()
         };
         let short = args(&req, "review this", Some(Path::new("/tmp/schema.json")));
@@ -747,6 +898,19 @@ mod tests {
         assert!(short.contains(&"--disable-slash-commands".to_string()));
         assert!(short.contains(&"--json-schema".to_string()));
         assert!(short.contains(&"/tmp/schema.json".to_string()));
+        assert!(!short.contains(&"--mode".to_string()));
+
+        let write_req = RunRequest {
+            read_only: false,
+            ..req.clone()
+        };
+        let write_args = args(&write_req, "edit this", None);
+        assert!(
+            write_args
+                .windows(2)
+                .any(|w| w == ["--mode", "accept-edits"]),
+            "{write_args:?}"
+        );
 
         let long_prompt = "x".repeat(ARG_PROMPT_MAX + 1);
         let long = args(&req, &long_prompt, Some(Path::new("/tmp/schema.json")));
