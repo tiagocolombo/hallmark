@@ -974,7 +974,8 @@ pub struct ProjectArgs {
 pub enum ProjectAction {
     /// Make a project from nothing: a folder under the projects root
     /// (`projects.root`, default ~/hallmark), git, `hall init` and a first
-    /// commit, with your brief kept verbatim.
+    /// commit, with your brief kept verbatim, and plans the brief as `hall plan`
+    /// does (it runs the Product Manager and the Lead).
     New {
         /// One folder name, such as recipe-box.
         name: String,

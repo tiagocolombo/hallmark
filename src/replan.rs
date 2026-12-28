@@ -133,7 +133,7 @@ fn again(
     held: &[(Planned, String)],
 ) -> Result<std::result::Result<(), ListStop>> {
     let requests: Vec<String> = held.iter().map(|(s, a)| request(s, a)).collect();
-    match intake::plan_list(repo, &requests, false) {
+    match intake::plan_list(repo, &requests, intake::Source::Answers) {
         Ok(made) => {
             let numbers: Vec<u32> = held.iter().map(|(s, _)| s.n).collect();
             plans::record_again(&repo.hall, actor, plan.id, &numbers, made)?;

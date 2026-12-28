@@ -10,6 +10,7 @@ mod common;
 mod adopt;
 mod assayer;
 mod backlog;
+mod brief;
 mod builder;
 #[cfg(unix)]
 mod ci;

@@ -889,6 +889,16 @@ to an item (`created.backlog.plan`, `scope_added.plan`) names the plan and
 the decision, so an apply that stopped before recording `applied` finds its
 own work and goes on from there.
 
+A new project's brief is planned the same way (`intake::From::Brief`), by
+`hall project new`, with two differences. The Product Manager finds the
+stories in the brief (`schemas/brief.json`, a story with the brief's words for
+it as its `request`). And code, not a model, writes story 1, the foundation:
+its request holds the whole brief, so a stack it names is kept word for word.
+`plans::foundation_first` puts it alone in `D1`, marked `foundation`, and makes
+every other decision wait for it; the fold does so again when stories are
+planned again. The brief's plan is the one with that mark, so a second
+`hall project new` finds it and runs no model.
+
 A story in `stories.json` may carry a `question` (with `options` and a
 `default`), at most five per plan. Recording the plan files each one as an
 ordinary repo-level `question`, and `plans::set_aside` puts the story alone

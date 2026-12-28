@@ -444,7 +444,7 @@ fn plan(repo: &Repo, project: &Path, case: &Case, list: bool, out: &mut CaseOut)
     };
     if list {
         let requests = std::slice::from_ref(&case.request);
-        return match intake::list_against(repo, requests, true, &on) {
+        return match intake::list_against(repo, requests, intake::Source::Requests, &on) {
             Ok(made) => fill_list(out, case, made),
             Err(stop) => {
                 out.cost_usd = (stop.cost_usd > 0.0).then_some(stop.cost_usd);

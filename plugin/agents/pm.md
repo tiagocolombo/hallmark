@@ -64,9 +64,25 @@ requests: the Lead does that. When two requests ask for the same thing, write
 both stories and say so in the second one's `reason`; `duplicate_of` is only
 for items that are already open.
 
+## When the prompt has a brief
+
+A new project starts from a brief, not from a list, so you find the stories
+in it. Return `stories` in the order to build them:
+
+- The brief's own words decide what the stories are. Cover everything it says
+  the product does, and add no feature it doesn't mention: no accounts,
+  settings, search or admin page because products usually have one.
+- One story is one thing a user can do and see working. Join what makes no
+  sense alone, and split what can be useful on its own.
+- `request`: what the brief says about it, in the brief's words, with what
+  someone who reads only this story needs to understand it.
+- Hallmark plans the foundation (the stack, something that starts, the tests)
+  before your stories. Write no story for it. A stack the brief names is the
+  foundation's: don't question it or ask about it.
+
 ### Ask only what only they can decide
 
-A list can hold a story back with a `question`. Ask when the request can't be
+A list or a brief can hold a story back with a `question`. Ask when the request can't be
 turned into criteria without a decision that is the person's to make:
 
 - it can be read in two ways that lead to different products;

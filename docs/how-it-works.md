@@ -16,7 +16,12 @@ and `hall web` read (ADR 0080).
 
 - `hall project new <name> --brief "<your idea>"` makes one from nothing,
   under `~/hallmark` (`projects.root`). The brief is kept verbatim as the
-  first entry of the project's memory.
+  first entry of the project's memory, then planned: the reply is the plan, or
+  the questions only you can answer. Its first item is always the
+  **foundation** (the stack the brief names, or the simplest that suits it,
+  something that starts, and its tests), and everything else waits for it.
+  Nothing is created until `hall plan apply`. If planning fails, the project
+  and the brief stay, and the same command plans it again.
 - `hall project add <path>` registers a repository you have; `hall init` in
   a repository registers it too.
 - Each project records where finished work goes (`target`: `local`, merged

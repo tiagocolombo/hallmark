@@ -435,6 +435,7 @@ mod tests {
             approach: String::new(),
             reason: String::new(),
             slice: None,
+            foundation: false,
         };
         let plan = [step(1, &[]), step(2, &[1]), step(3, &[])];
         assert_eq!(order(&plan), [0, 1, 2]);
