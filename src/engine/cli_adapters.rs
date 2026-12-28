@@ -8,14 +8,14 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::Value;
 
 use crate::config::{CustomEngine, CustomOutputMode, CustomPromptMode, Tool};
-use crate::engine::antigravity::{failed_with_stream, wait_output, write_stream_file};
+use crate::engine::antigravity::{failed_with_stream, stopped, wait_output, write_stream_file};
 use crate::engine::{
     build_print_result, compose_prompt, schema, trace_init, trace_result, trace_text,
 };
@@ -226,23 +226,13 @@ fn run_cli_and_parse(
         });
     }
 
-    let waited = if req.timeout_secs == 0 {
-        child.wait_with_output().map(Some)
-    } else {
-        wait_output(child, Duration::from_secs(req.timeout_secs))
-    };
+    let waited = wait_output(child, req);
 
     let elapsed = ms(start);
     let output = match waited {
         Ok(Some(o)) => o,
         Ok(None) => {
-            return failed_with_stream(
-                req,
-                Failure::Timeout,
-                String::new(),
-                String::new(),
-                elapsed,
-            );
+            return failed_with_stream(req, stopped(req), String::new(), String::new(), elapsed);
         }
         Err(e) => {
             return failed_with_stream(

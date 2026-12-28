@@ -90,23 +90,13 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         });
     }
 
-    let waited = if req.timeout_secs == 0 {
-        child.wait_with_output().map(Some)
-    } else {
-        wait_output(child, Duration::from_secs(req.timeout_secs))
-    };
+    let waited = wait_output(child, req);
 
     let elapsed = ms(start);
     let output = match waited {
         Ok(Some(o)) => o,
         Ok(None) => {
-            return failed_with_stream(
-                req,
-                Failure::Timeout,
-                String::new(),
-                String::new(),
-                elapsed,
-            );
+            return failed_with_stream(req, stopped(req), String::new(), String::new(), elapsed);
         }
         Err(e) => {
             return failed_with_stream(
@@ -358,12 +348,27 @@ pub fn parse_stream(
     }
 }
 
+/// Why a wait that ended without an exit did: a lost lease (the item was
+/// taken over) or the run's time limit.
+pub(crate) fn stopped(req: &RunRequest) -> Failure {
+    if req.lease.as_ref().is_some_and(|l| l.lost()) {
+        Failure::TakenOver
+    } else {
+        Failure::Timeout
+    }
+}
+
+/// Waits for `child` and collects its output, for every CLI engine. `Ok(None)`
+/// means it was killed: the run's time limit passed, or its lease was lost
+/// (see [`stopped`]); the lease is looked at every few seconds.
 pub(crate) fn wait_output(
     mut child: std::process::Child,
-    timeout: Duration,
+    req: &RunRequest,
 ) -> std::io::Result<Option<std::process::Output>> {
     use std::io::Read;
     use wait_timeout::ChildExt;
+    let start = Instant::now();
+    let limit = (req.timeout_secs > 0).then(|| Duration::from_secs(req.timeout_secs));
 
     let out_h = child.stdout.take().map(|mut o| {
         std::thread::spawn(move || {
@@ -380,9 +385,30 @@ pub(crate) fn wait_output(
         })
     });
 
-    let status = match child.wait_timeout(timeout)? {
-        Some(s) => s,
-        None => {
+    let status = loop {
+        let left = match limit {
+            Some(l) => match l.checked_sub(start.elapsed()) {
+                Some(left) if !left.is_zero() => left,
+                _ => Duration::ZERO,
+            },
+            None => crate::runner::LEASE_POLL,
+        };
+        // Without a lease and without a limit, wait as long as it takes.
+        let slice = if req.lease.is_some() {
+            left.min(crate::runner::LEASE_POLL)
+        } else {
+            left
+        };
+        let waited = if limit.is_none() && req.lease.is_none() {
+            child.wait().map(Some)?
+        } else {
+            child.wait_timeout(slice)?
+        };
+        if let Some(s) = waited {
+            break s;
+        }
+        let lost = req.lease.as_ref().is_some_and(|l| l.lost());
+        if lost || limit.is_some_and(|l| start.elapsed() >= l) {
             let _ = child.kill();
             let _ = child.wait();
             return Ok(None);

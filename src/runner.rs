@@ -129,7 +129,7 @@ pub struct RunRequest {
 }
 
 /// How often a run's [`RunRequest::lease`] is looked at.
-const LEASE_POLL: Duration = Duration::from_secs(2);
+pub(crate) const LEASE_POLL: Duration = Duration::from_secs(2);
 
 impl RunRequest {
     /// The `claude` arguments, prompt last after `--` (unless it goes
@@ -1419,6 +1419,12 @@ pub fn run_metered(
         if !rate_limited && !unavailable {
             break;
         }
+        // A take-over between the attempts: no run starts in the session's
+        // worktree.
+        if req.lease.as_ref().is_some_and(|l| l.lost()) {
+            outcome.failure = Some(Failure::TakenOver);
+            break;
+        }
         let (cand_eng, cand_mod) = crate::engine::parse_model_spec(&cand, &repo.config);
         let next_engine = cand_eng.unwrap_or_else(|| current_engine.clone());
         if next_engine == current_engine && cand_mod == current_model {
@@ -2423,6 +2429,55 @@ model = "x"
         crate::lease::claim(&hall, id, "fixer", "d", ttl).unwrap();
         crate::lease::take_over(&hall, id).unwrap();
         assert!(crate::lease::current(&hall, id).is_some());
+    }
+
+    /// The wait every CLI engine (codex, antigravity, gemini, opencode,
+    /// custom) shares ends when the lease is lost, and only then.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_engine_wait_stops_when_its_lease_is_taken_over() {
+        use crate::engine::antigravity::{stopped, wait_output};
+        let spawn = || {
+            crate::process::command("sleep")
+                .arg("50")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let ttl = SignedDuration::from_mins(5);
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            role: "builder".into(),
+            timeout_secs: 3600,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..Default::default()
+        };
+        let child = spawn();
+        let r = req.clone();
+        let run = std::thread::spawn(move || {
+            let t = Instant::now();
+            (wait_output(child, &r).unwrap(), t.elapsed())
+        });
+        crate::lease::take_over(&hall, id).unwrap();
+        let (out, took) = run.join().unwrap();
+        assert!(out.is_none());
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        assert_eq!(stopped(&req), Failure::TakenOver);
+
+        // Its time limit is still a timeout.
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            timeout_secs: 1,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..req
+        };
+        assert!(wait_output(spawn(), &req).unwrap().is_none());
+        assert_eq!(stopped(&req), Failure::Timeout);
     }
 
     #[cfg(unix)]
