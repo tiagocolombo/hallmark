@@ -304,31 +304,37 @@ fn build_cli_args(name: &str, args: &Value) -> std::result::Result<Vec<String>, 
     let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
     let bool_arg = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
     let mut v = Vec::new();
+    // Always emit flags first and terminate flag/subcommand parsing with `--`
+    // before any user-controlled positional argument so leading `-` or subcommand
+    // names (e.g. `apply`, `--all`) cannot inject flags or subcommands.
     match name {
         "hall_status" => {
             v.push("status".into());
-            if let Some(id) = str_arg("id") {
-                v.push(id);
-            }
             if bool_arg("all") {
                 v.push("--all".into());
+            }
+            if let Some(id) = str_arg("id") {
+                v.push("--".into());
+                v.push(id);
             }
         }
         "hall_new" => {
             v.push("new".into());
-            if let Some(req) = str_arg("request") {
-                v.push(req);
-            }
             if let Some(t) = str_arg("title") {
                 v.extend(["--title".into(), t]);
             }
             if bool_arg("no_split") {
                 v.push("--no-split".into());
             }
+            if let Some(req) = str_arg("request") {
+                v.push("--".into());
+                v.push(req);
+            }
         }
         "hall_plan" => {
             v.push("plan".into());
             if let Some(id) = str_arg("id") {
+                v.push("--".into());
                 v.push(id);
             } else {
                 let _ = bool_arg("open");
@@ -337,18 +343,16 @@ fn build_cli_args(name: &str, args: &Value) -> std::result::Result<Vec<String>, 
         }
         "hall_findings" => {
             v.push("findings".into());
-            if let Some(id) = str_arg("id") {
-                v.push(id);
-            }
             if bool_arg("all") {
                 v.push("--all".into());
+            }
+            if let Some(id) = str_arg("id") {
+                v.push("--".into());
+                v.push(id);
             }
         }
         "hall_propose_ready" => {
             v.push("propose-ready".into());
-            if let Some(id) = str_arg("id") {
-                v.push(id);
-            }
             let summary = str_arg("summary").ok_or_else(|| "missing `summary`".to_string())?;
             v.extend(["--summary".into(), summary]);
             if let Some(w) = str_arg("why") {
@@ -360,50 +364,59 @@ fn build_cli_args(name: &str, args: &Value) -> std::result::Result<Vec<String>, 
             if let Some(t) = str_arg("tested") {
                 v.extend(["--tested".into(), t]);
             }
+            if let Some(id) = str_arg("id") {
+                v.push("--".into());
+                v.push(id);
+            }
         }
         "hall_ask" => {
             v.push("ask".into());
             let q = str_arg("question").ok_or_else(|| "missing `question`".to_string())?;
-            v.push(q);
             if let Some(i) = str_arg("item") {
                 v.extend(["--item".into(), i]);
             }
+            v.push("--".into());
+            v.push(q);
         }
         "hall_attach" => {
             v.push("attach".into());
             let src = str_arg("source").ok_or_else(|| "missing `source`".to_string())?;
-            v.push(src);
             if let Some(i) = str_arg("item") {
                 v.extend(["--item".into(), i]);
             }
             if let Some(c) = str_arg("caption") {
                 v.extend(["--caption".into(), c]);
             }
+            v.push("--".into());
+            v.push(src);
         }
         "hall_threads" => {
             v.push("threads".into());
             if let Some(t) = str_arg("target") {
+                v.push("--".into());
                 v.push(t);
             }
         }
         "hall_library_search" => {
             v.extend(["library".into(), "search".into()]);
             let q = str_arg("query").ok_or_else(|| "missing `query`".to_string())?;
-            v.push(q);
             if let Some(lim) = args.get("limit").and_then(Value::as_u64) {
                 v.extend(["--limit".into(), lim.to_string()]);
             }
+            v.push("--".into());
+            v.push(q);
         }
         "hall_engines" => {
             v.push("engines".into());
         }
         "hall_explain" => {
             v.push("explain".into());
-            if let Some(r) = str_arg("role") {
-                v.push(r);
-            }
             if bool_arg("prompt") {
                 v.push("--prompt".into());
+            }
+            if let Some(r) = str_arg("role") {
+                v.push("--".into());
+                v.push(r);
             }
         }
         other => return Err(format!("unknown MCP tool `{other}`")),
@@ -414,6 +427,7 @@ fn build_cli_args(name: &str, args: &Value) -> std::result::Result<Vec<String>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
     #[test]
     fn mcp_initialize_and_tools_list_work() {
@@ -446,5 +460,78 @@ mod tests {
         assert_eq!(lines[2]["result"]["isError"], false);
         let explain_text = lines[2]["result"]["content"][0]["text"].as_str().unwrap();
         assert!(explain_text.contains("\"role\":\"reviewer\""));
+    }
+
+    #[test]
+    fn build_cli_args_prevents_flag_and_subcommand_injection() {
+        let parse = |name: &str, args: Value| -> crate::cli::Cli {
+            let cli_args = build_cli_args(name, &args).unwrap();
+            let mut argv = vec!["hall".to_string()];
+            argv.extend(cli_args);
+            crate::cli::Cli::try_parse_from(&argv).unwrap_or_else(|e| {
+                panic!("failed to parse {argv:?}: {e}");
+            })
+        };
+
+        // Leading-dash request must be parsed as positional request, not `--no-split`.
+        let c = parse("hall_new", json!({"request": "--no-split", "title": "t"}));
+        match c.cmd {
+            Some(crate::cli::Cmd::New(a)) => {
+                assert_eq!(a.request.as_deref(), Some("--no-split"));
+                assert!(!a.no_split);
+                assert_eq!(a.title.as_deref(), Some("t"));
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        // `id: "apply"` on hall_plan must stay a positional ID, never the `apply` subcommand.
+        let c = parse("hall_plan", json!({"id": "apply"}));
+        match c.cmd {
+            Some(crate::cli::Cmd::Plan(a)) => {
+                assert!(a.action.is_none(), "subcommand injected: {:?}", a.action);
+                assert_eq!(a.requests, vec!["apply"]);
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        // Leading-dash status ID stays positional.
+        let c = parse("hall_status", json!({"id": "--all"}));
+        match c.cmd {
+            Some(crate::cli::Cmd::Status(a)) => {
+                assert_eq!(a.id.as_deref(), Some("--all"));
+                assert!(!a.all);
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        // Leading-dash question / query / source stay positional.
+        let c = parse("hall_ask", json!({"question": "--item", "item": "H-1"}));
+        match c.cmd {
+            Some(crate::cli::Cmd::Ask(a)) => {
+                assert_eq!(a.question, "--item");
+                assert_eq!(a.item.as_deref(), Some("H-1"));
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+        let c = parse(
+            "hall_library_search",
+            json!({"query": "--proposed", "limit": 5}),
+        );
+        match c.cmd {
+            Some(crate::cli::Cmd::Library(a)) => match a.action {
+                crate::cli::LibraryAction::Search {
+                    query,
+                    limit,
+                    proposed,
+                    ..
+                } => {
+                    assert_eq!(query, "--proposed");
+                    assert_eq!(limit, 5);
+                    assert!(!proposed);
+                }
+                other => panic!("unexpected library action: {other:?}"),
+            },
+            other => panic!("unexpected cmd: {other:?}"),
+        }
     }
 }

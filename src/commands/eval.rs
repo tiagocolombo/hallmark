@@ -180,6 +180,11 @@ pub enum EvalReply {
 
 pub fn eval(cwd: &Path, a: EvalArgs) -> Result<Response> {
     if a.role == EvalRole::Pm {
+        if a.engine.is_some() || a.model.is_some() {
+            return Err(HallError::usage(
+                "--engine and --model go with the reviewer eval (without --role pm)",
+            ));
+        }
         return crate::planner_eval::eval(cwd, a);
     }
     if a.jobs.is_some() {

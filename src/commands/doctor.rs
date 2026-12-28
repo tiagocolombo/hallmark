@@ -620,8 +620,17 @@ fn run_factory_audit(cwd: &Path, run_fresh_copy: bool) -> FactoryAudit {
 
     // 5. Build / safety
     let sandbox_on = repo.config.sandbox.mode != crate::config::SandboxMode::Off;
+    let capture_on = repo.config.capture.mode != crate::config::CaptureMode::Off;
     let git_hooks = crate::git_hooks::status(&repo);
-    let safety_ok = sandbox_on && repo.config.capture.mode != crate::config::CaptureMode::Off;
+    let safety_ok = sandbox_on && capture_on;
+    let safety_fix = match (sandbox_on, capture_on) {
+        (true, true) => None,
+        (false, true) => Some("hall config set sandbox.mode auto".into()),
+        (true, false) => Some("hall config set capture.mode gate".into()),
+        (false, false) => {
+            Some("hall config set sandbox.mode auto && hall config set capture.mode gate".into())
+        }
+    };
     rows.push(FactoryRow {
         station: "Build".into(),
         row: "safety".into(),
@@ -632,7 +641,7 @@ fn run_factory_audit(cwd: &Path, run_fresh_copy: bool) -> FactoryAudit {
             repo.config.capture.mode.as_str(),
             git_hooks.mode
         ),
-        fix: (!safety_ok).then(|| "hall config set sandbox.mode auto".into()),
+        fix: safety_fix,
     });
 
     // 6. Build / fresh-copy
@@ -779,11 +788,12 @@ pub(crate) fn scan_plaintext_secrets(root: &Path) -> Vec<String> {
 }
 
 fn verify_fresh_copy(repo: &Repo) -> std::result::Result<String, String> {
-    let tmp = std::env::temp_dir().join(format!(
-        "hallmark-fresh-copy-{}-{}",
-        repo.name,
-        std::process::id()
-    ));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!("{}-{}-{seq}", repo.name, std::process::id());
+    let tmp = std::env::temp_dir().join(format!("hallmark-fresh-copy-{suffix}"));
+    let log_path = std::env::temp_dir().join(format!("hallmark-fresh-copy-{suffix}.log"));
     let _ = fs::remove_dir_all(&tmp);
     let tmp_s = paths::display(&tmp);
     git::run(
@@ -792,32 +802,37 @@ fn verify_fresh_copy(repo: &Repo) -> std::result::Result<String, String> {
     )
     .map_err(|e| e.message)?;
 
-    let mut result = Ok(format!(
-        "all {} gate(s) passed in clean checkout",
-        repo.config.gates.len()
-    ));
-    for gate in &repo.config.gates {
-        let out = crate::commands::new::shell(gate.cmd())
-            .current_dir(&tmp)
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => {
-                result = Err(format!(
-                    "`{}` exited with {:?}",
-                    gate.cmd(),
-                    o.status.code()
-                ));
-                break;
+    let result = match fs::File::create(&log_path) {
+        Ok(log) => {
+            let mut res = Ok(format!(
+                "all {} gate(s) passed in clean checkout",
+                repo.config.gates.len()
+            ));
+            for gate in &repo.config.gates {
+                let timeout = repo.config.gate_timeout_secs(gate);
+                match crate::assayer::checks::run_gate(gate.cmd(), &tmp, &log, timeout) {
+                    Ok((0, _)) => {}
+                    Ok((code, _)) if code == crate::assayer::checks::TIMEOUT_EXIT => {
+                        res = Err(format!("`{}` timed out after {timeout}s", gate.cmd()));
+                        break;
+                    }
+                    Ok((code, _)) => {
+                        res = Err(format!("`{}` exited with {code}", gate.cmd()));
+                        break;
+                    }
+                    Err(e) => {
+                        res = Err(format!("`{}` failed to run: {e}", gate.cmd()));
+                        break;
+                    }
+                }
             }
-            Err(e) => {
-                result = Err(format!("`{}` failed to start: {e}", gate.cmd()));
-                break;
-            }
+            res
         }
-    }
+        Err(e) => Err(format!("could not create gate log: {e}")),
+    };
     let _ = git::run(&repo.main_root, &["worktree", "remove", "--force", &tmp_s]);
     let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::remove_file(&log_path);
     result
 }
 

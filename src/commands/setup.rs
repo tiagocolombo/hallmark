@@ -155,7 +155,8 @@ fn antigravity(cwd: &Path, a: &SetupArgs) -> Result<Response> {
         )),
     }
 
-    // Write `.agents/hooks.json` in the repo root (or user config dir outside a repo).
+    // Merge Hallmark entries into `.agents/hooks.json` in the repo root (or user
+    // config dir outside a repo), preserving any existing non-Hallmark hooks.
     let base_dir = crate::repo::Repo::discover(cwd)
         .map(|r| r.main_root.join(".agents"))
         .unwrap_or_else(|_| user_dir().join("antigravity"));
@@ -165,14 +166,7 @@ fn antigravity(cwd: &Path, a: &SetupArgs) -> Result<Response> {
     } else {
         exe_str.clone()
     };
-    let hooks_body = serde_json::json!({
-        "hooks": {
-            "SessionStart": [{"command": format!("{cmd_prefix} hook session-start")}],
-            "PreToolUse": [{"command": format!("{cmd_prefix} hook pre-tool-use")}],
-            "PostToolUse": [{"command": format!("{cmd_prefix} hook post-tool-use")}],
-            "Stop": [{"command": format!("{cmd_prefix} hook stop")}]
-        }
-    });
+    let hooks_body = merge_antigravity_hooks(&hooks_path, &cmd_prefix)?;
     let shown = format!("write {}", paths::display(&hooks_path));
     if a.dry_run {
         steps.push(step(shown, "planned", None));
@@ -200,6 +194,84 @@ fn antigravity(cwd: &Path, a: &SetupArgs) -> Result<Response> {
             "hall doctor".into(),
         ],
     ))
+}
+
+fn is_hall_hook_command(cmd: &str, sub: &str) -> bool {
+    let suffix = format!(" hook {sub}");
+    let Some(bin) = cmd.trim().strip_suffix(&suffix) else {
+        return false;
+    };
+    let bin = bin.trim().trim_matches('"');
+    let name = bin.rsplit(['/', '\\']).next().unwrap_or(bin);
+    name == "hall" || name.eq_ignore_ascii_case("hall.exe")
+}
+
+/// Merges Hallmark's Antigravity hook entries into `path`, preserving existing
+/// top-level keys, other hook events, and non-Hallmark hook entries. Repeating
+/// it updates any existing Hallmark entry in place without creating duplicates.
+fn merge_antigravity_hooks(path: &Path, cmd_prefix: &str) -> Result<Value> {
+    let mut doc: Value = match std::fs::read_to_string(path) {
+        Ok(text) if !text.trim().is_empty() => {
+            let v: Value = serde_json::from_str(&text).map_err(|e| {
+                HallError::internal(format!(
+                    "{} is not valid JSON ({e}); it was left unchanged",
+                    paths::display(path)
+                ))
+            })?;
+            if !v.is_object() {
+                return Err(HallError::internal(format!(
+                    "{} is not a JSON object; it was left unchanged",
+                    paths::display(path)
+                )));
+            }
+            v
+        }
+        Ok(_) => serde_json::json!({}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.into()),
+    };
+
+    if !doc.get("hooks").is_some_and(Value::is_object) {
+        doc["hooks"] = serde_json::json!({});
+    }
+    let hooks = doc["hooks"].as_object_mut().expect("object");
+    const EVENTS: [(&str, &str); 4] = [
+        ("SessionStart", "session-start"),
+        ("PreToolUse", "pre-tool-use"),
+        ("PostToolUse", "post-tool-use"),
+        ("Stop", "stop"),
+    ];
+    for (event, sub) in EVENTS {
+        let desired_cmd = format!("{cmd_prefix} hook {sub}");
+        let entry = hooks
+            .entry(event.to_string())
+            .or_insert_with(|| serde_json::json!([]));
+        if !entry.is_array() {
+            *entry = serde_json::json!([]);
+        }
+        let arr = entry.as_array_mut().expect("array");
+        let mut updated = false;
+        arr.retain_mut(|item| {
+            let is_hall = item
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_hall_hook_command(c, sub));
+            if !is_hall {
+                return true;
+            }
+            if !updated {
+                item["command"] = Value::String(desired_cmd.clone());
+                updated = true;
+                true
+            } else {
+                false
+            }
+        });
+        if !updated {
+            arr.push(serde_json::json!({"command": desired_cmd}));
+        }
+    }
+    Ok(doc)
 }
 
 fn mcp_harness(
@@ -1305,5 +1377,44 @@ mod tests {
             statusline_command(Path::new("/usr/bin/hall")),
             "/usr/bin/hall statusline"
         );
+    }
+
+    #[test]
+    fn merge_antigravity_hooks_preserves_custom_entries_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "hooks": {
+                    "PreToolUse": [
+                        {"command": "/usr/local/bin/my-audit-hook"},
+                        {"command": "/old/bin/hall hook pre-tool-use"}
+                    ],
+                    "CustomEvent": [
+                        {"command": "echo hi"}
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let merged = merge_antigravity_hooks(&path, "/new/bin/hall").unwrap();
+        assert_eq!(merged["version"], 1);
+        assert_eq!(merged["hooks"]["CustomEvent"][0]["command"], "echo hi");
+        let pre = merged["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 2, "{pre:?}");
+        assert_eq!(pre[0]["command"], "/usr/local/bin/my-audit-hook");
+        assert_eq!(pre[1]["command"], "/new/bin/hall hook pre-tool-use");
+        assert_eq!(
+            merged["hooks"]["SessionStart"][0]["command"],
+            "/new/bin/hall hook session-start"
+        );
+
+        // Second run is idempotent and does not duplicate Hallmark entries.
+        std::fs::write(&path, serde_json::to_string_pretty(&merged).unwrap()).unwrap();
+        let again = merge_antigravity_hooks(&path, "/new/bin/hall").unwrap();
+        assert_eq!(again, merged);
     }
 }

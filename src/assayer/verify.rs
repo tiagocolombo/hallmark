@@ -116,8 +116,13 @@ pub fn verify(
     let prompt = prompt(item, sha, &merge_base, base_sha, &blocking);
     let mut req = runner::request(repo, Role::Reviewer, Some(AGENT), prompt.clone(), wt)?;
     req.role = ROLE.into();
-    req.model = Some(model.clone());
+    let (v_eng, v_mod) = crate::engine::parse_model_spec(&model, &repo.config);
+    // A bare model like "sonnet" targets Claude unless written `engine:model`,
+    // so a non-Claude reviewer engine never receives a Claude model name.
+    req.engine = v_eng.filter(|e| e != "claude");
+    req.model = Some(v_mod);
     req.fallback_model = None;
+    req.fallbacks = Vec::new();
     req.effort = Some("medium".into());
     req.json_schema = Some(crate::plugin::file("schemas/verification.json").into());
     req.allowed_tools = TOOLS.iter().map(|t| t.to_string()).collect();

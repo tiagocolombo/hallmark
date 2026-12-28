@@ -77,6 +77,9 @@ pub struct InitOut {
     /// What the wizard set in `.hallmark.toml`, as `key = value`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<String>,
+    /// Git hooks status when `--git-hooks` was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_hooks: Option<crate::git_hooks::GitHooksStatus>,
 }
 
 impl Render for InitOut {
@@ -90,6 +93,9 @@ impl Render for InitOut {
             s.push_str(&format!("  gates    {}\n", self.gates.join(" · ")));
         }
         s.push_str(&format!("  journal  {}\n", self.journal));
+        if let Some(ref gh) = self.git_hooks {
+            s.push_str(&format!("  hooks    {}\n", gh.detail));
+        }
         for k in &self.settings {
             s.push_str(&format!("  set      {k}\n"));
         }
@@ -193,11 +199,12 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
 
     repo.hall.create()?;
     Index::synced(&repo.hall)?;
-    if a.git_hooks
-        && let Ok(exe) = std::env::current_exe().map(|p| paths::normalize(&p))
-    {
-        let _ = crate::git_hooks::install(&repo, &exe, false);
-    }
+    let git_hooks = if a.git_hooks {
+        let exe = paths::normalize(&std::env::current_exe()?);
+        Some(crate::git_hooks::install(&repo, &exe, false)?)
+    } else {
+        None
+    };
     if list {
         register(&repo.main_root, &repo.name)?;
     }
@@ -212,6 +219,7 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
         created: created.clone(),
         unchanged,
         settings,
+        git_hooks,
     };
     let mut next = Vec::new();
     if !created.is_empty() {

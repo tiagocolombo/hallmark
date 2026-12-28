@@ -153,19 +153,32 @@ pub fn install(repo: &Repo, exe: &Path, dry_run: bool) -> Result<GitHooksStatus>
     for hook in MANAGED_HOOKS {
         let sub = format!("git-{hook}");
         let chain = prev_hooks_dir.join(hook);
-        let chain_line = if chain.is_file() {
-            format!(
-                "if [ -x {} ]; then {} \"$@\" || exit $?; fi\n",
-                shell_quote_posix(&paths::display(&chain)),
-                shell_quote_posix(&paths::display(&chain))
-            )
+        let script = if chain.is_file() {
+            let chain_q = shell_quote_posix(&paths::display(&chain));
+            if hook == "pre-push" {
+                // `pre-push` receives ref updates on stdin; buffer stdin once so
+                // both Hallmark and the chained hook (e.g. Git LFS) read it in full.
+                format!(
+                    "#!/bin/sh\n# Managed by Hallmark (ADR 0079). Safe to remove.\n\
+                     _hall_in=$(mktemp \"${{TMPDIR:-/tmp}}/hall-pre-push.XXXXXX\") || exit 1\n\
+                     trap 'rm -f \"$_hall_in\"' EXIT\n\
+                     cat > \"$_hall_in\"\n\
+                     {exe_str} hook {sub} \"$@\" < \"$_hall_in\" || exit $?\n\
+                     if [ -x {chain_q} ]; then {chain_q} \"$@\" < \"$_hall_in\" || exit $?; fi\n"
+                )
+            } else {
+                format!(
+                    "#!/bin/sh\n# Managed by Hallmark (ADR 0079). Safe to remove.\n\
+                     {exe_str} hook {sub} \"$@\" || exit $?\n\
+                     if [ -x {chain_q} ]; then {chain_q} \"$@\" || exit $?; fi\n"
+                )
+            }
         } else {
-            String::new()
+            format!(
+                "#!/bin/sh\n# Managed by Hallmark (ADR 0079). Safe to remove.\n\
+                 {exe_str} hook {sub} \"$@\" || exit $?\n"
+            )
         };
-        let script = format!(
-            "#!/bin/sh\n# Managed by Hallmark (ADR 0079). Safe to remove.\n\
-             {exe_str} hook {sub} \"$@\" || exit $?\n{chain_line}"
-        );
         if !dry_run {
             let p = hall_hooks.join(hook);
             fs::write(&p, script)?;
@@ -301,43 +314,76 @@ pub fn run_pre_push(cwd: &Path) -> Result<()> {
         return Ok(());
     }
     let items = repo.index()?.items(true)?;
+    let cwd_item = repo.item_at(&items, cwd).filter(|i| !i.state.is_terminal());
     let mut stdin_text = String::new();
     let _ = std::io::stdin().read_to_string(&mut stdin_text);
 
     // Git passes `<local ref> <local sha> <remote ref> <remote sha>` lines on stdin.
-    let mut refs_to_check: Vec<(String, String)> = Vec::new();
+    // Check both `<local ref>` and `<remote ref>` (e.g. `HEAD:refs/heads/<branch>`),
+    // plus the active item for `cwd` when pushing `HEAD` from inside an item's worktree.
+    struct PushRef {
+        local_raw: String,
+        local_branch: String,
+        remote_branch: Option<String>,
+        sha: String,
+    }
+    let mut refs_to_check: Vec<PushRef> = Vec::new();
     for line in stdin_text.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 2 && parts[1] != "0000000000000000000000000000000000000000" {
-            let branch = parts[0]
+            let local_branch = parts[0]
                 .strip_prefix("refs/heads/")
                 .unwrap_or(parts[0])
                 .to_string();
-            refs_to_check.push((branch, parts[1].to_string()));
+            let remote_branch = parts
+                .get(2)
+                .map(|r| r.strip_prefix("refs/heads/").unwrap_or(r).to_string());
+            refs_to_check.push(PushRef {
+                local_raw: parts[0].to_string(),
+                local_branch,
+                remote_branch,
+                sha: parts[1].to_string(),
+            });
         }
     }
     if refs_to_check.is_empty()
-        && let Some(branch) = git::current_branch(cwd)
         && let Ok(sha) = git::head(cwd)
     {
-        refs_to_check.push((branch, sha));
+        if let Some(branch) = git::current_branch(cwd) {
+            refs_to_check.push(PushRef {
+                local_raw: format!("refs/heads/{branch}"),
+                local_branch: branch,
+                remote_branch: None,
+                sha,
+            });
+        } else if let Some(ref item) = cwd_item {
+            refs_to_check.push(PushRef {
+                local_raw: "HEAD".into(),
+                local_branch: item.branch.clone(),
+                remote_branch: None,
+                sha,
+            });
+        }
     }
 
-    for (branch, sha) in refs_to_check {
-        let Some(item): Option<&Item> = items
-            .iter()
-            .find(|i| i.branch == branch && !i.state.is_terminal())
-        else {
+    for r in refs_to_check {
+        let matched: Option<&Item> = items.iter().find(|i| {
+            !i.state.is_terminal()
+                && (i.branch == r.local_branch
+                    || r.remote_branch.as_deref() == Some(i.branch.as_str())
+                    || (r.local_raw == "HEAD" && cwd_item.as_ref().is_some_and(|ci| ci.id == i.id)))
+        });
+        let Some(item) = matched else {
             continue;
         };
-        let verified = crate::stamp::verify(&repo, &repo.main_root, &sha).is_ok();
+        let verified = crate::stamp::verify(&repo, &repo.main_root, &r.sha).is_ok();
         if !verified {
             return Err(HallError::new(
                 ErrorCode::GateDenied,
                 format!(
                     "{} ({}) has no valid hallmark note for {}. Work reaches remotes only after review (`hall ready {}`).",
-                    crate::event::short(&sha),
-                    branch,
+                    crate::event::short(&r.sha),
+                    item.branch,
                     item.id,
                     item.id
                 ),

@@ -63,15 +63,27 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
         );
     }
 
-    // Resolve the API provider configuration.
+    // Resolve the API provider configuration and strip first-party provider
+    // prefixes when `engine = "api"` (for example `google/gemini-2.5-pro` ->
+    // provider `google`, model `gemini-2.5-pro`), while preserving
+    // `vendor/model` paths for OpenRouter.
+    let mut explicit_model = req.model.clone().filter(|m| !m.trim().is_empty());
     let provider_key = if engine_name.eq_ignore_ascii_case("api") {
-        // When engine = "api", inspect model prefix or default to openai.
-        req.model
-            .as_deref()
-            .and_then(|m| m.split_once('/'))
-            .map(|(p, _)| p)
-            .unwrap_or("openai")
-            .to_string()
+        if let Some((pref, rest)) = explicit_model.as_deref().and_then(|m| m.split_once('/')) {
+            let lower_pref = pref.trim().to_ascii_lowercase();
+            let mut probe_cfg = crate::config::Config::default();
+            probe_cfg.engines.providers = req.providers.clone();
+            if lookup_provider(&lower_pref, &probe_cfg).is_some() {
+                if lower_pref != "openrouter" && !rest.trim().is_empty() {
+                    explicit_model = Some(rest.trim().to_string());
+                }
+                lower_pref
+            } else {
+                "openai".to_string()
+            }
+        } else {
+            "openai".to_string()
+        }
     } else {
         engine_name.to_string()
     };
@@ -93,10 +105,7 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
         );
     };
 
-    let model = req
-        .model
-        .clone()
-        .filter(|m| !m.trim().is_empty())
+    let model = explicit_model
         .or_else(|| provider.default_model.clone())
         .unwrap_or_else(|| "gpt-5".into());
 
@@ -199,12 +208,12 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
                 None,
                 (!ok.text.is_empty()).then_some(ok.text),
                 structured,
-                ok.input_tokens,
-                ok.output_tokens,
-                ok.cache_read_tokens,
-                ok.cache_write_tokens,
+                ok.usage.input_tokens,
+                ok.usage.output_tokens,
+                ok.usage.cache_read_tokens,
+                ok.usage.cache_write_tokens,
                 None,
-                Some(ok.turns),
+                Some(ok.usage.turns),
                 duration_ms,
                 is_err,
                 if is_err { "error" } else { "success" },
@@ -221,28 +230,37 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
             }
         }
         Err(api_err) => {
-            let failure = classify_api_error(&api_err, &model);
+            let safe_msg = redact_secret(&api_err.message, api_key.as_deref());
+            let failure = if api_err.budget_exceeded {
+                Failure::Budget
+            } else {
+                classify_api_error(&safe_msg, &model)
+            };
             let pr = build_print_result(
                 &model,
                 None,
-                Some(api_err.clone()),
+                Some(safe_msg.clone()),
                 None,
-                0,
-                0,
-                0,
-                0,
+                api_err.usage.input_tokens,
+                api_err.usage.output_tokens,
+                api_err.usage.cache_read_tokens,
+                api_err.usage.cache_write_tokens,
                 None,
-                Some(1),
+                Some(api_err.usage.turns.max(1)),
                 duration_ms,
                 true,
-                "error",
+                if api_err.budget_exceeded {
+                    "error_max_budget_usd"
+                } else {
+                    "error"
+                },
                 &req.prices,
             );
             trace_lines.push(trace_result(&pr));
             RunOutcome {
                 result: Some(pr),
                 raw: format!("{}\n", trace_lines.join("\n")),
-                stderr: api_err,
+                stderr: safe_msg,
                 exit_code: Some(1),
                 duration_ms,
                 failure: Some(failure),
@@ -253,14 +271,69 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
     outcome
 }
 
-struct LoopOk {
-    text: String,
-    structured: Option<Value>,
+#[derive(Debug, Default, Clone, Copy)]
+struct LoopUsage {
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_write_tokens: u64,
     turns: u32,
+}
+
+impl LoopUsage {
+    fn over_budget(&self, model: &str, req: &RunRequest) -> bool {
+        let Some(cap) = req.max_budget_usd else {
+            return false;
+        };
+        let Some(p) = crate::usage::price_with_overrides(model, &req.prices) else {
+            return false;
+        };
+        let spent = p.cost(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+            0,
+        );
+        spent >= cap
+    }
+}
+
+struct LoopOk {
+    text: String,
+    structured: Option<Value>,
+    usage: LoopUsage,
+}
+
+struct LoopErr {
+    message: String,
+    usage: LoopUsage,
+    budget_exceeded: bool,
+}
+
+impl LoopErr {
+    fn msg(message: impl Into<String>, usage: LoopUsage) -> Self {
+        LoopErr {
+            message: message.into(),
+            usage,
+            budget_exceeded: false,
+        }
+    }
+
+    fn budget(usage: LoopUsage, cap: f64) -> Self {
+        LoopErr {
+            message: format!("exceeded per-run budget cap (${cap:.2})"),
+            usage,
+            budget_exceeded: true,
+        }
+    }
+}
+
+fn redact_secret(text: &str, secret: Option<&str>) -> String {
+    match secret {
+        Some(s) if !s.is_empty() => text.replace(s, "[REDACTED]"),
+        _ => text.to_string(),
+    }
 }
 
 fn build_system_prompt(req: &RunRequest) -> String {
@@ -319,7 +392,7 @@ fn run_openai_loop(
     schema_val: Option<&Value>,
     max_turns: u32,
     trace_lines: &mut Vec<String>,
-) -> std::result::Result<LoopOk, String> {
+) -> std::result::Result<LoopOk, LoopErr> {
     let url = format!(
         "{}/chat/completions",
         provider.base_url.trim_end_matches('/')
@@ -329,14 +402,11 @@ fn run_openai_loop(
         json!({"role": "system", "content": system_prompt}),
         json!({"role": "user", "content": req.prompt}),
     ];
-    let mut input_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut cache_read_tokens = 0u64;
-    let mut turns = 0u32;
+    let mut usage = LoopUsage::default();
     let mut repaired = false;
 
     for _ in 0..max_turns {
-        turns += 1;
+        usage.turns += 1;
         let mut body = json!({
             "model": model,
             "messages": messages,
@@ -352,31 +422,35 @@ fn run_openai_loop(
         for (hk, hv) in &provider.headers {
             call = call.header(hk, hv);
         }
-        let mut resp = call.send_json(&body).map_err(|e| e.to_string())?;
+        let mut resp = call
+            .send_json(&body)
+            .map_err(|e| LoopErr::msg(e.to_string(), usage))?;
         let status = resp.status().as_u16();
         let text_body = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| LoopErr::msg(e.to_string(), usage))?;
         if status >= 400 {
-            return Err(format!("HTTP {status}: {text_body}"));
+            return Err(LoopErr::msg(format!("HTTP {status}: {text_body}"), usage));
         }
         let v: Value = serde_json::from_str(&text_body)
-            .map_err(|e| format!("invalid JSON from {url}: {e}"))?;
+            .map_err(|e| LoopErr::msg(format!("invalid JSON from {url}: {e}"), usage))?;
         if let Some(u) = v.get("usage") {
-            input_tokens += u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
-            output_tokens += u
-                .get("completion_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            cache_read_tokens += u
+            let prompt_t = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cached_t = u
                 .pointer("/prompt_tokens_details/cached_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
+            usage.input_tokens += prompt_t.saturating_sub(cached_t);
+            usage.output_tokens += u
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            usage.cache_read_tokens += cached_t;
         }
         let msg = v
             .pointer("/choices/0/message")
-            .ok_or_else(|| "API response missing choices[0].message".to_string())?;
+            .ok_or_else(|| LoopErr::msg("API response missing choices[0].message", usage))?;
         let content = msg
             .get("content")
             .and_then(Value::as_str)
@@ -389,6 +463,9 @@ fn run_openai_loop(
         if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array)
             && !tcs.is_empty()
         {
+            if usage.over_budget(model, req) {
+                return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+            }
             messages.push(msg.clone());
             for tc in tcs {
                 let id = tc.get("id").and_then(Value::as_str).unwrap_or("call");
@@ -421,14 +498,13 @@ fn run_openai_loop(
                         return Ok(LoopOk {
                             text: content,
                             structured: Some(parsed),
-                            input_tokens,
-                            output_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens: 0,
-                            turns,
+                            usage,
                         });
                     }
-                    Err(errs) if !repaired && turns < max_turns => {
+                    Err(errs) if !repaired && usage.turns < max_turns => {
+                        if usage.over_budget(model, req) {
+                            return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+                        }
                         repaired = true;
                         messages.push(json!({"role": "assistant", "content": content}));
                         messages.push(json!({
@@ -444,15 +520,14 @@ fn run_openai_loop(
                         return Ok(LoopOk {
                             text: content,
                             structured: None,
-                            input_tokens,
-                            output_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens: 0,
-                            turns,
+                            usage,
                         });
                     }
                 },
-                None if !repaired && turns < max_turns => {
+                None if !repaired && usage.turns < max_turns => {
+                    if usage.over_budget(model, req) {
+                        return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+                    }
                     repaired = true;
                     messages.push(json!({"role": "assistant", "content": content}));
                     messages.push(json!({
@@ -468,16 +543,13 @@ fn run_openai_loop(
         return Ok(LoopOk {
             text: content,
             structured: None,
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens: 0,
-            turns,
+            usage,
         });
     }
 
-    Err(format!(
-        "exceeded {max_turns} tool-loop turns without a final answer"
+    Err(LoopErr::msg(
+        format!("exceeded {max_turns} tool-loop turns without a final answer"),
+        usage,
     ))
 }
 
@@ -494,7 +566,7 @@ fn run_anthropic_loop(
     schema_val: Option<&Value>,
     max_turns: u32,
     trace_lines: &mut Vec<String>,
-) -> std::result::Result<LoopOk, String> {
+) -> std::result::Result<LoopOk, LoopErr> {
     let base = provider.base_url.trim_end_matches('/');
     let url = if base.ends_with("/v1/messages") {
         base.to_string()
@@ -505,15 +577,11 @@ fn run_anthropic_loop(
     };
     let tools = anthropic_tools();
     let mut messages = vec![json!({"role": "user", "content": req.prompt})];
-    let mut input_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut cache_read_tokens = 0u64;
-    let mut cache_write_tokens = 0u64;
-    let mut turns = 0u32;
+    let mut usage = LoopUsage::default();
     let mut repaired = false;
 
     for _ in 0..max_turns {
-        turns += 1;
+        usage.turns += 1;
         let body = json!({
             "model": model,
             "max_tokens": 8192,
@@ -531,25 +599,27 @@ fn run_anthropic_loop(
         for (hk, hv) in &provider.headers {
             call = call.header(hk, hv);
         }
-        let mut resp = call.send_json(&body).map_err(|e| e.to_string())?;
+        let mut resp = call
+            .send_json(&body)
+            .map_err(|e| LoopErr::msg(e.to_string(), usage))?;
         let status = resp.status().as_u16();
         let text_body = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| LoopErr::msg(e.to_string(), usage))?;
         if status >= 400 {
-            return Err(format!("HTTP {status}: {text_body}"));
+            return Err(LoopErr::msg(format!("HTTP {status}: {text_body}"), usage));
         }
         let v: Value = serde_json::from_str(&text_body)
-            .map_err(|e| format!("invalid JSON from {url}: {e}"))?;
+            .map_err(|e| LoopErr::msg(format!("invalid JSON from {url}: {e}"), usage))?;
         if let Some(u) = v.get("usage") {
-            input_tokens += u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-            output_tokens += u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-            cache_read_tokens += u
+            usage.input_tokens += u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            usage.output_tokens += u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            usage.cache_read_tokens += u
                 .get("cache_read_input_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            cache_write_tokens += u
+            usage.cache_write_tokens += u
                 .get("cache_creation_input_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
@@ -590,6 +660,9 @@ fn run_anthropic_loop(
             }
         }
         if !tool_results.is_empty() {
+            if usage.over_budget(model, req) {
+                return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+            }
             messages.push(json!({"role": "assistant", "content": blocks}));
             messages.push(json!({"role": "user", "content": tool_results}));
             continue;
@@ -602,14 +675,13 @@ fn run_anthropic_loop(
                         return Ok(LoopOk {
                             text: content,
                             structured: Some(parsed),
-                            input_tokens,
-                            output_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens,
-                            turns,
+                            usage,
                         });
                     }
-                    Err(errs) if !repaired && turns < max_turns => {
+                    Err(errs) if !repaired && usage.turns < max_turns => {
+                        if usage.over_budget(model, req) {
+                            return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+                        }
                         repaired = true;
                         messages.push(json!({"role": "assistant", "content": content}));
                         messages.push(json!({
@@ -625,15 +697,14 @@ fn run_anthropic_loop(
                         return Ok(LoopOk {
                             text: content,
                             structured: None,
-                            input_tokens,
-                            output_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens,
-                            turns,
+                            usage,
                         });
                     }
                 },
-                None if !repaired && turns < max_turns => {
+                None if !repaired && usage.turns < max_turns => {
+                    if usage.over_budget(model, req) {
+                        return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+                    }
                     repaired = true;
                     messages.push(json!({"role": "assistant", "content": content}));
                     messages.push(json!({
@@ -648,15 +719,12 @@ fn run_anthropic_loop(
         return Ok(LoopOk {
             text: content,
             structured: None,
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            turns,
+            usage,
         });
     }
-    Err(format!(
-        "exceeded {max_turns} tool-loop turns without a final answer"
+    Err(LoopErr::msg(
+        format!("exceeded {max_turns} tool-loop turns without a final answer"),
+        usage,
     ))
 }
 
@@ -673,25 +741,21 @@ fn run_gemini_loop(
     schema_val: Option<&Value>,
     max_turns: u32,
     trace_lines: &mut Vec<String>,
-) -> std::result::Result<LoopOk, String> {
+) -> std::result::Result<LoopOk, LoopErr> {
     let base = provider.base_url.trim_end_matches('/');
-    let mut url = format!("{base}/v1beta/models/{model}:generateContent");
-    if let Some(k) = api_key {
-        url.push_str(&format!("?key={k}"));
-    }
+    // Never place the API key in the URL query string: send it via
+    // `x-goog-api-key` so transport/parse errors cannot leak secrets.
+    let url = format!("{base}/v1beta/models/{model}:generateContent");
     let tools = gemini_tools();
     let mut contents = vec![json!({
         "role": "user",
         "parts": [{"text": req.prompt}]
     })];
-    let mut input_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut cache_read_tokens = 0u64;
-    let mut turns = 0u32;
+    let mut usage = LoopUsage::default();
     let mut repaired = false;
 
     for _ in 0..max_turns {
-        turns += 1;
+        usage.turns += 1;
         let mut body = json!({
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
@@ -701,36 +765,43 @@ fn run_gemini_loop(
             body["generationConfig"] = json!({"responseMimeType": "application/json"});
         }
         let mut call = agent.post(&url).header("Content-Type", "application/json");
+        if let Some(k) = api_key {
+            call = call.header("x-goog-api-key", k);
+        }
         for (hk, hv) in &provider.headers {
             call = call.header(hk, hv);
         }
-        let mut resp = call.send_json(&body).map_err(|e| e.to_string())?;
+        let mut resp = call
+            .send_json(&body)
+            .map_err(|e| LoopErr::msg(e.to_string(), usage))?;
         let status = resp.status().as_u16();
         let text_body = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| LoopErr::msg(e.to_string(), usage))?;
         if status >= 400 {
-            return Err(format!("HTTP {status}: {text_body}"));
+            return Err(LoopErr::msg(format!("HTTP {status}: {text_body}"), usage));
         }
         let v: Value = serde_json::from_str(&text_body)
-            .map_err(|e| format!("invalid JSON from {url}: {e}"))?;
+            .map_err(|e| LoopErr::msg(format!("invalid JSON from {url}: {e}"), usage))?;
         if let Some(u) = v.get("usageMetadata") {
-            input_tokens += u
+            let prompt_t = u
                 .get("promptTokenCount")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            output_tokens += u
+            let cached_t = u
+                .get("cachedContentTokenCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            usage.input_tokens += prompt_t.saturating_sub(cached_t);
+            usage.output_tokens += u
                 .get("candidatesTokenCount")
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
                 + u.get("thoughtsTokenCount")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
-            cache_read_tokens += u
-                .get("cachedContentTokenCount")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+            usage.cache_read_tokens += cached_t;
         }
         let parts = v
             .pointer("/candidates/0/content/parts")
@@ -761,6 +832,9 @@ fn run_gemini_loop(
             }
         }
         if !fn_responses.is_empty() {
+            if usage.over_budget(model, req) {
+                return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+            }
             contents.push(json!({"role": "model", "parts": parts}));
             contents.push(json!({"role": "user", "parts": fn_responses}));
             continue;
@@ -773,14 +847,13 @@ fn run_gemini_loop(
                         return Ok(LoopOk {
                             text: content,
                             structured: Some(parsed),
-                            input_tokens,
-                            output_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens: 0,
-                            turns,
+                            usage,
                         });
                     }
-                    Err(errs) if !repaired && turns < max_turns => {
+                    Err(errs) if !repaired && usage.turns < max_turns => {
+                        if usage.over_budget(model, req) {
+                            return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+                        }
                         repaired = true;
                         contents.push(json!({"role": "model", "parts": [{"text": content}]}));
                         contents.push(json!({
@@ -796,15 +869,14 @@ fn run_gemini_loop(
                         return Ok(LoopOk {
                             text: content,
                             structured: None,
-                            input_tokens,
-                            output_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens: 0,
-                            turns,
+                            usage,
                         });
                     }
                 },
-                None if !repaired && turns < max_turns => {
+                None if !repaired && usage.turns < max_turns => {
+                    if usage.over_budget(model, req) {
+                        return Err(LoopErr::budget(usage, req.max_budget_usd.unwrap_or(0.0)));
+                    }
                     repaired = true;
                     contents.push(json!({"role": "model", "parts": [{"text": content}]}));
                     contents.push(json!({
@@ -819,15 +891,12 @@ fn run_gemini_loop(
         return Ok(LoopOk {
             text: content,
             structured: None,
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens: 0,
-            turns,
+            usage,
         });
     }
-    Err(format!(
-        "exceeded {max_turns} tool-loop turns without a final answer"
+    Err(LoopErr::msg(
+        format!("exceeded {max_turns} tool-loop turns without a final answer"),
+        usage,
     ))
 }
 
@@ -1038,9 +1107,18 @@ fn walk_files(base: &Path, dir: &Path, out: &mut Vec<String>, limit: usize) {
         if matches!(name, ".git" | "target" | "node_modules") {
             continue;
         }
-        if p.is_dir() {
+        // Never follow symlinks: prevents escaping the workspace and symlink cycles.
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             walk_files(base, &p, out, limit);
-        } else if let Ok(rel) = p.strip_prefix(base) {
+        } else if meta.is_file()
+            && let Ok(rel) = p.strip_prefix(base)
+        {
             out.push(crate::paths::display(rel));
         }
     }
@@ -1066,13 +1144,16 @@ fn tool_search_files(
             break;
         }
         let full = root.join(&f);
-        let Ok(meta) = fs::metadata(&full) else {
+        let Ok(confined) = confine_path(cwd, allowed_dirs, &crate::paths::display(&full)) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&confined) else {
             continue;
         };
         if meta.len() > 512_000 {
             continue;
         }
-        let Ok(body) = fs::read_to_string(&full) else {
+        let Ok(body) = fs::read_to_string(&confined) else {
             continue;
         };
         for (i, line) in body.lines().enumerate() {
@@ -1089,6 +1170,31 @@ fn tool_search_files(
     } else {
         hits.join("\n")
     })
+}
+
+fn is_forbidden_git_arg(arg: &str) -> bool {
+    let a = arg.trim();
+    matches!(
+        a,
+        "-c" | "-C"
+            | "-p"
+            | "--paginate"
+            | "--no-index"
+            | "--ext-diff"
+            | "--textconv"
+            | "--output"
+            | "--contents"
+            | "--exec-path"
+            | "--git-dir"
+            | "--work-tree"
+            | "--config-env"
+    ) || a.starts_with("--output=")
+        || a.starts_with("--contents=")
+        || a.starts_with("--exec-path=")
+        || a.starts_with("--git-dir=")
+        || a.starts_with("--work-tree=")
+        || a.starts_with("--config-env=")
+        || a.starts_with("-C")
 }
 
 fn tool_git_read(cwd: &Path, args: &Value) -> std::result::Result<String, String> {
@@ -1108,14 +1214,19 @@ fn tool_git_read(cwd: &Path, args: &Value) -> std::result::Result<String, String
             ALLOWED_GIT_READ.join(", ")
         ));
     }
-    if list
-        .iter()
-        .any(|a| a == "-c" || a.starts_with("--git-dir") || a.starts_with("--work-tree"))
-    {
-        return Err("git config/dir override flags are not allowed".into());
+    if let Some(bad) = list.iter().skip(1).find(|a| is_forbidden_git_arg(a)) {
+        return Err(format!(
+            "git flag `{bad}` is not allowed in confined read-only git_read"
+        ));
     }
+    let mut full_args = vec!["--no-pager".to_string(), sub.clone()];
+    if matches!(sub.as_str(), "diff" | "show" | "log") {
+        full_args.push("--no-ext-diff".into());
+        full_args.push("--no-textconv".into());
+    }
+    full_args.extend(list.into_iter().skip(1));
     let out = crate::process::command("git")
-        .args(&list)
+        .args(&full_args)
         .current_dir(cwd)
         .output()
         .map_err(|e| format!("git failed: {e}"))?;
@@ -1335,5 +1446,233 @@ mod tests {
             outside.path().join("secret.txt").to_str().unwrap(),
         );
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn gemini_sends_key_in_header_and_never_leaks_secret_in_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let base_url = format!("http://{addr}");
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let url = req.url().to_string();
+            let key_hdr = req
+                .headers()
+                .iter()
+                .find(|h| {
+                    h.field
+                        .as_str()
+                        .as_str()
+                        .eq_ignore_ascii_case("x-goog-api-key")
+                })
+                .map(|h| h.value.as_str().to_string());
+            let _ = req.respond(tiny_http::Response::from_string("not-valid-json"));
+            (url, key_hdr)
+        });
+
+        let secret = "AIzaSySecretKeyNeverLeak12345";
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "gsec".into(),
+            ApiProvider {
+                kind: ApiKind::Gemini,
+                base_url,
+                api_key_env: Some("HALL_TEST_GEMINI_SECRET".into()),
+                default_model: Some("gemini-2.5-pro".into()),
+                headers: BTreeMap::new(),
+                max_turns: Some(2),
+            },
+        );
+        // SAFETY: unique env var used only by this test.
+        unsafe {
+            std::env::set_var("HALL_TEST_GEMINI_SECRET", secret);
+        }
+        let req = RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            read_only: true,
+            prompt: "hi".into(),
+            cwd: dir.path().to_path_buf(),
+            providers,
+            ..Default::default()
+        };
+        let o = run(&req, "gsec");
+        unsafe {
+            std::env::remove_var("HALL_TEST_GEMINI_SECRET");
+        }
+        let (seen_url, seen_hdr) = handle.join().unwrap();
+        assert!(!seen_url.contains(secret), "secret in URL: {seen_url}");
+        assert_eq!(seen_hdr.as_deref(), Some(secret));
+        assert!(o.failure.is_some());
+        assert!(!o.raw.contains(secret), "secret in raw: {}", o.raw);
+        assert!(!o.stderr.contains(secret), "secret in stderr: {}", o.stderr);
+    }
+
+    #[test]
+    fn tool_git_read_rejects_dangerous_flags_and_allows_safe_subcommands() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [
+            json!({"args": ["commit", "-m", "x"]}),
+            json!({"args": ["show", "--output=/tmp/evil", "HEAD:a"]}),
+            json!({"args": ["blame", "--contents=/etc/passwd", "a"]}),
+            json!({"args": ["diff", "--no-index", "/etc/passwd", "/dev/null"]}),
+            json!({"args": ["diff", "--ext-diff"]}),
+            json!({"args": ["show", "--textconv", "HEAD"]}),
+            json!({"args": ["log", "--paginate"]}),
+            json!({"args": ["log", "-C", "/tmp"]}),
+        ] {
+            let (_, is_err) = exec_read_tool(dir.path(), &[], "git_read", &bad);
+            assert!(is_err, "expected rejection for {bad}");
+        }
+        let _ = crate::process::command("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .output();
+        let (_, is_err) = exec_read_tool(dir.path(), &[], "git_read", &json!({"args": ["status"]}));
+        assert!(!is_err);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_and_search_skip_symlinks_outside_workspace_and_cycles() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("keys.json"), "SECRET_TOKEN_XYZ\n").unwrap();
+        fs::write(dir.path().join("safe.txt"), "hello world\n").unwrap();
+        symlink(
+            outside.path().join("keys.json"),
+            dir.path().join("leak.json"),
+        )
+        .unwrap();
+        symlink(outside.path(), dir.path().join("ext_dir")).unwrap();
+        symlink(dir.path(), dir.path().join("self_loop")).unwrap();
+
+        let (listed, is_err) = exec_read_tool(dir.path(), &[], "list_files", &json!({}));
+        assert!(!is_err);
+        assert!(listed.contains("safe.txt"), "{listed}");
+        assert!(!listed.contains("leak.json"), "{listed}");
+        assert!(!listed.contains("ext_dir"), "{listed}");
+
+        let (searched, is_err) = exec_read_tool(
+            dir.path(),
+            &[],
+            "search_files",
+            &json!({"query": "SECRET_TOKEN_XYZ"}),
+        );
+        assert!(!is_err);
+        assert_eq!(searched, "no matches");
+    }
+
+    #[test]
+    fn cached_tokens_are_not_double_counted_and_budget_and_errors_keep_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base_url, handle) = mock_server(vec![json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "list_files", "arguments": "{}"}
+                    }]
+                }
+            }],
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "prompt_tokens_details": {"cached_tokens": 800}
+            }
+        })]);
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "bmock".into(),
+            ApiProvider {
+                kind: ApiKind::OpenaiCompatible,
+                base_url,
+                api_key_env: None,
+                default_model: Some("gpt-5".into()),
+                headers: BTreeMap::new(),
+                max_turns: Some(4),
+            },
+        );
+        let req = RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            read_only: true,
+            prompt: "review".into(),
+            max_budget_usd: Some(0.0001),
+            cwd: dir.path().to_path_buf(),
+            providers,
+            ..Default::default()
+        };
+        let o = run(&req, "bmock");
+        handle.join().unwrap();
+        assert_eq!(o.failure, Some(Failure::Budget));
+        let u = o.result.as_ref().unwrap().usage("assay", "reviewer");
+        assert_eq!(u[0].input_tokens, 200, "cached tokens subtracted");
+        assert_eq!(u[0].cache_read_tokens, 800);
+        assert_eq!(u[0].output_tokens, 100);
+    }
+
+    #[test]
+    fn engine_api_strips_first_party_provider_prefix_and_classifies_errors() {
+        assert!(matches!(
+            classify_api_error("HTTP 429: too many requests", "gpt-5"),
+            Failure::RateLimited { .. }
+        ));
+        assert!(matches!(
+            classify_api_error("HTTP 404: model_not_found for model foo", "foo"),
+            Failure::ModelUnavailable { .. }
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let base_url = format!("http://{addr}");
+        let handle = std::thread::spawn(move || {
+            let mut req = server.recv().unwrap();
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            let resp = tiny_http::Response::from_string(
+                json!({
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                })
+                .to_string(),
+            );
+            let _ = req.respond(resp);
+            parsed["model"].as_str().unwrap().to_string()
+        });
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "openai".into(),
+            ApiProvider {
+                kind: ApiKind::OpenaiCompatible,
+                base_url,
+                api_key_env: None,
+                default_model: Some("gpt-5".into()),
+                headers: BTreeMap::new(),
+                max_turns: Some(2),
+            },
+        );
+        let req = RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            engine: Some("api".into()),
+            model: Some("openai/gpt-5-mini".into()),
+            read_only: true,
+            prompt: "hi".into(),
+            cwd: dir.path().to_path_buf(),
+            providers,
+            ..Default::default()
+        };
+        let o = run(&req, "api");
+        let sent_model = handle.join().unwrap();
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+        assert_eq!(sent_model, "gpt-5-mini");
     }
 }

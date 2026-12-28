@@ -485,4 +485,33 @@ mod tests {
         assert!(a.contains(&"--conversation".to_string()));
         assert!(a.contains(&"--json-schema".to_string()));
     }
+
+    #[test]
+    fn classifies_agy_rate_limit_and_schema_mismatch() {
+        let req = RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            model: Some("gemini-4-carbon-medium".into()),
+            json_schema: Some(r#"{"type":"object","required":["verdict"]}"#.into()),
+            cwd: PathBuf::from("/tmp/repo"),
+            ..Default::default()
+        };
+        let rl = parse_stream(
+            &req,
+            r#"{"type":"result","status":"ERROR","error":"rate limit reached"}"#,
+            "",
+            Some(1),
+            100,
+        );
+        assert!(matches!(rl.failure, Some(Failure::RateLimited { .. })));
+
+        let bad = parse_stream(
+            &req,
+            r#"{"type":"result","status":"SUCCESS","response":"{\"wrong\":1}"}"#,
+            "",
+            Some(0),
+            100,
+        );
+        assert_eq!(bad.failure, Some(Failure::NoStructuredOutput));
+    }
 }

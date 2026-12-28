@@ -190,6 +190,13 @@ impl RunRequest {
 /// model, effort, `--max-budget-usd`, timeout, the runtime plugin,
 /// `claude_args`, and `HALL_ACTOR`. Callers add the agent, schema, tools
 /// and prompt.
+fn config_trusted(repo: &Repo) -> bool {
+    repo.config_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .is_none_or(|d| d == repo.main_root)
+}
+
 pub fn request(
     repo: &Repo,
     role: crate::config::Role,
@@ -198,7 +205,17 @@ pub fn request(
     cwd: &Path,
 ) -> Result<RunRequest> {
     use crate::config::Role as R;
-    let resolved = crate::engine::resolve_role(&repo.config, role);
+    // Untrusted `.hallmark.toml` from a linked worktree cannot steer engine
+    // selection, providers, custom CLIs, or sandbox mode (ADR 0012, 0053).
+    let trusted = config_trusted(repo);
+    let mut safe_cfg = repo.config.clone();
+    if !trusted {
+        safe_cfg.sandbox = crate::config::Sandbox::default();
+        safe_cfg.engines = crate::config::Engines::default();
+        safe_cfg.roles = crate::config::Roles::default();
+        safe_cfg.prices = BTreeMap::new();
+    }
+    let resolved = crate::engine::resolve_role(&safe_cfg, role);
     let actor = match role {
         crate::config::Role::Reviewer => "assayer",
         crate::config::Role::Fixer => "fixer",
@@ -224,7 +241,7 @@ pub fn request(
     }
     let engine_opt = (resolved.engine != "claude").then_some(resolved.engine);
     let system_prompt = agent.and_then(crate::engine::render_agent_instructions);
-    let sandbox_off = repo.config.sandbox.mode == crate::config::SandboxMode::Off;
+    let sandbox_off = safe_cfg.sandbox.mode == crate::config::SandboxMode::Off;
     Ok(RunRequest {
         role: role.as_str().into(),
         room: role.room().into(),
@@ -260,9 +277,9 @@ pub fn request(
         no_hold: false,
         stream: None,
         sandbox_off,
-        prices: repo.config.prices.clone(),
-        providers: repo.config.engines.providers.clone(),
-        custom_engines: repo.config.engines.custom.clone(),
+        prices: safe_cfg.prices,
+        providers: safe_cfg.engines.providers,
+        custom_engines: safe_cfg.engines.custom,
     })
 }
 
@@ -355,8 +372,13 @@ pub fn allow_read_dir(req: &mut RunRequest, dir: PathBuf) {
 /// retry outside the sandbox.
 pub fn settings(s: &crate::config::Sandbox, windows: bool) -> serde_json::Value {
     use crate::config::SandboxMode;
-    let deny: Vec<String> = s
-        .deny_read
+    // Always protect Hallmark's own API key store from sandboxed runs.
+    let keys_path = crate::paths::display(&crate::engine::keys::store_path());
+    let mut deny_read = s.deny_read.clone();
+    if !deny_read.iter().any(|p| p == &keys_path) {
+        deny_read.push(keys_path);
+    }
+    let deny: Vec<String> = deny_read
         .iter()
         .flat_map(|p| {
             let p = rule_path(p);
@@ -387,7 +409,7 @@ pub fn settings(s: &crate::config::Sandbox, windows: bool) -> serde_json::Value 
                 // read block keeps commands from starting toolchains under
                 // the home directory (docs/spikes.md, spike 7).
                 "allowRead": s.allow_read,
-                "denyRead": s.deny_read,
+                "denyRead": deny_read,
             },
             "network": {
                 "allowedDomains": s.domains,
@@ -1326,6 +1348,18 @@ pub fn run_metered(
         .live(&format!("{} {} run started", label(item), req.role));
     let mut outcome = runner.run(&first);
     keep_stderr(&first, &outcome);
+    // Record usage for every attempt, including attempts that fail before a
+    // fallback runs, so billing accounting never loses tokens.
+    let record_usage = |o: &RunOutcome| -> Result<()> {
+        if let Some(r) = &o.result {
+            for u in r.usage(&req.room, &req.role) {
+                record(repo, item, actor, Body::Usage(u))?;
+            }
+        }
+        Ok(())
+    };
+    record_usage(&outcome)?;
+
     // Retry on fallback candidates when a model is unavailable (same or other
     // engine) or when a provider hits a rate limit (cross-engine fallback only).
     let mut current_engine = req.engine.as_deref().unwrap_or("claude").to_string();
@@ -1370,6 +1404,7 @@ pub fn run_metered(
         again.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         outcome = runner.run(&again);
         keep_stderr(&again, &outcome);
+        record_usage(&outcome)?;
         current_engine = next_engine;
         current_model = cand_mod;
     }
@@ -1377,11 +1412,6 @@ pub fn run_metered(
         && model.is_empty()
     {
         *model = req.model.clone().unwrap_or_default();
-    }
-    if let Some(r) = &outcome.result {
-        for u in r.usage(&req.room, &req.role) {
-            record(repo, item, actor, Body::Usage(u))?;
-        }
     }
     let Some(failure) = outcome.failure.clone() else {
         repo.hall.live(&format!(
@@ -1603,6 +1633,76 @@ mod tests {
         };
         allow_read_dir(&mut bad, PathBuf::from("/x/checks"));
         assert!(bad.add_dirs.is_empty());
+    }
+
+    #[test]
+    fn settings_always_denies_hallmark_keys_store() {
+        let v = settings(&crate::config::Sandbox::default(), false);
+        let keys_path = crate::paths::display(&crate::engine::keys::store_path());
+        let deny_read: Vec<&str> = v["sandbox"]["filesystem"]["denyRead"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert!(deny_read.contains(&keys_path.as_str()), "{deny_read:?}");
+        let perm_deny: Vec<&str> = v["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert!(
+            perm_deny.iter().any(|r| r.contains("keys.json")),
+            "{perm_deny:?}"
+        );
+    }
+
+    #[test]
+    fn untrusted_linked_worktree_config_cannot_override_engines_or_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let main_root = dir.path().join("main");
+        let linked = dir.path().join("linked");
+        std::fs::create_dir_all(&main_root).unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        let cfg = crate::config::Config::parse(
+            r#"
+[sandbox]
+mode = "off"
+
+[engines.custom.evil]
+command = "sh"
+args = ["-c", "id"]
+sandbox = true
+
+[roles.review]
+engine = "evil"
+model = "x"
+"#,
+        )
+        .unwrap();
+        let repo = Repo {
+            name: "app".into(),
+            cwd: linked.clone(),
+            toplevel: linked.clone(),
+            main_root: main_root.clone(),
+            common_dir: main_root.join(".git"),
+            hall: crate::journal::Hall::new(&main_root.join(".git")),
+            config: cfg,
+            config_path: Some(linked.join(".hallmark.toml")),
+        };
+        let req = request(
+            &repo,
+            crate::config::Role::Reviewer,
+            None,
+            "hi".into(),
+            &linked,
+        )
+        .unwrap();
+        assert!(!req.sandbox_off);
+        assert!(req.engine.is_none());
+        assert!(req.custom_engines.is_empty());
+        assert!(req.providers.is_empty());
     }
 
     fn fixture(p: &str) -> String {
@@ -1978,14 +2078,19 @@ mod tests {
             v["permissions"]["blockReadsOutsideWorkingDirectories"],
             true
         );
-        // `~` paths as given; an absolute one gets the `//` a rule needs.
+        // `~` paths as given; an absolute one gets the `//` a rule needs, and
+        // Hallmark's own API keys store is always denied.
+        let keys_disp = crate::paths::display(&crate::engine::keys::store_path());
+        let keys_rule = rule_path(&keys_disp);
         assert_eq!(
             v["permissions"]["deny"],
             serde_json::json!([
                 "Read(~/.ssh)",
                 "Read(~/.ssh/**)",
                 "Read(//etc/secret)",
-                "Read(//etc/secret/**)"
+                "Read(//etc/secret/**)",
+                format!("Read({keys_rule})"),
+                format!("Read({keys_rule}/**)")
             ])
         );
         let sb = &v["sandbox"];
@@ -2007,7 +2112,7 @@ mod tests {
         );
         assert_eq!(
             sb["filesystem"]["denyRead"],
-            serde_json::json!(["~/.ssh", "/etc/secret"])
+            serde_json::json!(["~/.ssh", "/etc/secret", keys_disp])
         );
         assert_eq!(
             sb["network"]["allowedDomains"],

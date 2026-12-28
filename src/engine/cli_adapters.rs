@@ -7,7 +7,10 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::Value;
 
@@ -40,7 +43,14 @@ pub fn run_gemini(req: &RunRequest) -> RunOutcome {
         argv.push("-p".into());
         argv.push(String::new());
     }
-    run_cli_and_parse(req, &bin, &argv, via_stdin.then_some(&prompt), "gemini")
+    run_cli_and_parse(
+        req,
+        &bin,
+        &argv,
+        via_stdin.then_some(&prompt),
+        "gemini",
+        CustomOutputMode::Json,
+    )
 }
 
 /// Runs OpenCode CLI (`opencode run --format json`).
@@ -57,7 +67,14 @@ pub fn run_opencode(req: &RunRequest) -> RunOutcome {
     if !via_stdin {
         argv.push(prompt.clone());
     }
-    run_cli_and_parse(req, &bin, &argv, via_stdin.then_some(&prompt), "opencode")
+    run_cli_and_parse(
+        req,
+        &bin,
+        &argv,
+        via_stdin.then_some(&prompt),
+        "opencode",
+        CustomOutputMode::Json,
+    )
 }
 
 /// Runs a user-defined `[engines.custom.<name>]` subscription CLI.
@@ -90,13 +107,26 @@ pub fn run_custom(req: &RunRequest, name: &str, cfg: &CustomEngine) -> RunOutcom
     }
     let prompt = compose_prompt(req, req.json_schema.is_some());
     let tmp_dir = std::env::temp_dir();
-    let stamp = std::process::id();
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let safe_name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let schema_file = req.json_schema.as_ref().and_then(|s| {
-        let p = tmp_dir.join(format!("hallmark-custom-{name}-{stamp}-schema.json"));
+        let p = tmp_dir.join(format!(
+            "hallmark-custom-{safe_name}-{pid}-{seq}-schema.json"
+        ));
         std::fs::write(&p, s).ok().map(|()| Cleanup(p))
     });
     let system_file = req.system_prompt.as_ref().and_then(|s| {
-        let p = tmp_dir.join(format!("hallmark-custom-{name}-{stamp}-system.md"));
+        let p = tmp_dir.join(format!("hallmark-custom-{safe_name}-{pid}-{seq}-system.md"));
         std::fs::write(&p, s).ok().map(|()| Cleanup(p))
     });
 
@@ -134,16 +164,14 @@ pub fn run_custom(req: &RunRequest, name: &str, cfg: &CustomEngine) -> RunOutcom
     }
 
     let label = format!("custom:{name}");
-    let out = run_cli_and_parse(
+    run_cli_and_parse(
         req,
         &cfg.command,
         &argv,
         via_stdin.then_some(&prompt),
         &label,
-    );
-    // Custom text mode already extracts fenced JSON if json_schema is set.
-    let _ = cfg.output_mode == CustomOutputMode::Text;
-    out
+        cfg.output_mode,
+    )
 }
 
 fn run_cli_and_parse(
@@ -152,6 +180,7 @@ fn run_cli_and_parse(
     argv: &[String],
     stdin_body: Option<&String>,
     label: &str,
+    output_mode: CustomOutputMode,
 ) -> RunOutcome {
     let start = Instant::now();
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
@@ -230,7 +259,15 @@ fn run_cli_and_parse(
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let outcome = parse_generic_output(req, &stdout, &stderr, output.status.code(), elapsed, label);
+    let outcome = parse_generic_output(
+        req,
+        &stdout,
+        &stderr,
+        output.status.code(),
+        elapsed,
+        label,
+        output_mode,
+    );
     write_stream_file(req, &outcome);
     outcome
 }
@@ -244,6 +281,7 @@ pub fn parse_generic_output(
     exit_code: Option<i32>,
     duration_ms: u64,
     label: &str,
+    output_mode: CustomOutputMode,
 ) -> RunOutcome {
     let model = req.model.clone().unwrap_or_else(|| label.to_string());
     let mut session_id: Option<String> = None;
@@ -254,8 +292,9 @@ pub fn parse_generic_output(
     let mut cache_read_tokens = 0u64;
     let mut reported_cost: Option<f64> = None;
 
-    // Try single JSON object first, then JSONL stream lines.
-    if let Ok(v) = serde_json::from_str::<Value>(stdout.trim())
+    if output_mode == CustomOutputMode::Text {
+        text = stdout.trim().to_string();
+    } else if let Ok(v) = serde_json::from_str::<Value>(stdout.trim())
         && v.is_object()
     {
         absorb_json_object(
@@ -483,7 +522,15 @@ mod tests {
             ..Default::default()
         };
         let gemini_out = r#"{"session_id":"g-1","response":"```json\n{\"ok\":true}\n```","usage":{"input_tokens":500,"output_tokens":100}}"#;
-        let o = parse_generic_output(&req, gemini_out, "", Some(0), 900, "gemini");
+        let o = parse_generic_output(
+            &req,
+            gemini_out,
+            "",
+            Some(0),
+            900,
+            "gemini",
+            CustomOutputMode::Json,
+        );
         assert!(o.failure.is_none(), "{:?}", o.failure);
         assert_eq!(o.structured().unwrap()["ok"], true);
         assert_eq!(o.session_id(), Some("g-1"));
@@ -494,10 +541,51 @@ mod tests {
             r#"{"type":"step_finish","sessionID":"oc-7","cost":0.012,"usage":{"input":400,"output":80}}"#,
             "\n"
         );
-        let o2 = parse_generic_output(&req, opencode_out, "", Some(0), 700, "opencode");
+        let o2 = parse_generic_output(
+            &req,
+            opencode_out,
+            "",
+            Some(0),
+            700,
+            "opencode",
+            CustomOutputMode::Json,
+        );
         assert!(o2.failure.is_none(), "{:?}", o2.failure);
         assert_eq!(o2.structured().unwrap()["ok"], true);
         assert_eq!(o2.result.as_ref().unwrap().total_cost_usd, Some(0.012));
+
+        // Text mode preserves raw JSON output even without wrapper fields.
+        let text_req = RunRequest {
+            role: "builder".into(),
+            room: "build".into(),
+            cwd: PathBuf::from("/tmp/repo"),
+            ..Default::default()
+        };
+        let t = parse_generic_output(
+            &text_req,
+            r#"{"custom":"payload"}"#,
+            "",
+            Some(0),
+            100,
+            "custom:t",
+            CustomOutputMode::Text,
+        );
+        assert_eq!(
+            t.result.as_ref().and_then(|r| r.result.as_deref()),
+            Some(r#"{"custom":"payload"}"#)
+        );
+
+        // Rate limit and error paths.
+        let rl = parse_generic_output(
+            &req,
+            "",
+            "rate limit exceeded",
+            Some(1),
+            100,
+            "gemini",
+            CustomOutputMode::Json,
+        );
+        assert!(matches!(rl.failure, Some(Failure::RateLimited { .. })));
     }
 
     #[test]

@@ -300,7 +300,7 @@ pub fn request_for(
     sha: &str,
     replay: bool,
 ) -> Result<(RunRequest, String)> {
-    let default_effort = repo.config.budget.effort(Role::Reviewer);
+    let default_effort = crate::engine::resolve_role(&repo.config, Role::Reviewer).effort;
     let review = super::prompt::prepare_with(
         repo,
         item,

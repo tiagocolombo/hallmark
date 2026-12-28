@@ -8,7 +8,10 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::{Value, json};
 
@@ -57,14 +60,11 @@ pub fn run(req: &RunRequest) -> RunOutcome {
     let start = Instant::now();
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
 
-    // Write `--output-schema` to a temporary file that is removed when dropped.
+    // Write `--output-schema` to a unique temporary file removed on drop.
     let schema_file = req.json_schema.as_ref().and_then(|s| {
         let dir = std::env::temp_dir();
-        let name = format!(
-            "hallmark-codex-schema-{}-{}.json",
-            std::process::id(),
-            start.elapsed().as_nanos()
-        );
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!("hallmark-codex-schema-{}-{seq}.json", std::process::id());
         let p = dir.join(name);
         std::fs::write(&p, s).ok().map(|()| TempFile(p))
     });
@@ -214,12 +214,14 @@ pub fn parse_events(
             "turn.completed" => {
                 turns += 1;
                 if let Some(u) = v.get("usage") {
-                    input_tokens += u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-                    output_tokens += u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-                    cache_read_tokens += u
+                    let raw_in = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let cached = u
                         .get("cached_input_tokens")
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
+                    input_tokens += raw_in.saturating_sub(cached);
+                    output_tokens += u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    cache_read_tokens += cached;
                 }
             }
             "turn.failed" | "error" => {
@@ -368,9 +370,28 @@ mod tests {
         assert_eq!(o.session_id(), Some("thr-1"));
         assert_eq!(o.structured().unwrap()["verdict"], "approve");
         let u = o.result.as_ref().unwrap().usage("assay", "reviewer");
-        assert_eq!(u[0].input_tokens, 800);
+        assert_eq!(u[0].input_tokens, 600);
         assert_eq!(u[0].cache_read_tokens, 200);
         assert!(u[0].cost_usd > 0.0);
+
+        // Rate limit and schema mismatch are classified cleanly.
+        let rl = parse_events(
+            &req,
+            r#"{"type":"turn.failed","error":{"message":"rate limit exceeded"}}"#,
+            "",
+            Some(1),
+            100,
+        );
+        assert!(matches!(rl.failure, Some(Failure::RateLimited { .. })));
+
+        let bad_schema = parse_events(
+            &req,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"{\"wrong\":1}"}}"#,
+            "",
+            Some(0),
+            100,
+        );
+        assert_eq!(bad_schema.failure, Some(Failure::NoStructuredOutput));
     }
 
     #[test]

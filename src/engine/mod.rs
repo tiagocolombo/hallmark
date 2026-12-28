@@ -191,14 +191,24 @@ pub fn resolve_role(config: &Config, role: Role) -> ResolvedRole {
         if let Some(e) = &r.engine
             && !e.trim().is_empty()
         {
+            let prev_engine = engine.clone();
             engine = e.trim().to_ascii_lowercase();
-            // If no explicit model was set for this role and the engine is a
-            // configured API provider with a default_model, use it.
-            if r.model.is_none()
-                && let Some(prov) = lookup_provider(&engine, config)
-                && let Some(dm) = prov.default_model
-            {
-                model = dm;
+            // If no explicit model was set for this role, resolve a default
+            // matching the chosen engine (vendor tier table first, then API
+            // provider default_model) so Claude's model name never leaks into
+            // another vendor.
+            if r.model.is_none() && engine != prev_engine {
+                let effective_tier = tier.unwrap_or_else(|| default_tier(role));
+                if let Some((_, m, eff)) = vendor_tier(&engine, effective_tier) {
+                    model = m.to_string();
+                    if r.effort.is_none() && b.effort(role).is_none() {
+                        effort = eff.map(String::from);
+                    }
+                } else if let Some(prov) = lookup_provider(&engine, config)
+                    && let Some(dm) = prov.default_model
+                {
+                    model = dm;
+                }
             }
         }
         if let Some(m) = &r.model
@@ -608,6 +618,46 @@ fn now_iso() -> String {
         .to_string()
 }
 
+/// Checks whether `engine` can run right now: CLI binary found, custom CLI
+/// command found, or direct API provider has a key (or is a local endpoint).
+pub fn is_available(engine: &str, config: &Config) -> bool {
+    let lower = engine.trim().to_ascii_lowercase();
+    let has_bin = |bin: &str| {
+        let p = Path::new(bin);
+        if p.is_absolute() || p.components().count() > 1 {
+            p.is_file()
+        } else {
+            crate::gh::which(bin).is_some()
+        }
+    };
+    match lower.as_str() {
+        "" | "claude" => has_bin(&Tool::Claude.command()),
+        "antigravity" => has_bin(&Tool::Antigravity.command()),
+        "codex" => has_bin(&Tool::Codex.command()),
+        "gemini" => has_bin(&Tool::Gemini.command()),
+        "opencode" => has_bin(&Tool::OpenCode.command()),
+        other => {
+            if let Some((_, c)) = config
+                .engines
+                .custom
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(other))
+            {
+                return !c.command.trim().is_empty() && has_bin(&c.command);
+            }
+            if other == "api" {
+                return true;
+            }
+            if let Some(p) = lookup_provider(other, config) {
+                let local = p.base_url.starts_with("http://127.0.0.1")
+                    || p.base_url.starts_with("http://localhost");
+                return local || keys::resolve(other, &p).is_some() || p.api_key_env.is_none();
+            }
+            false
+        }
+    }
+}
+
 /// Checks whether a CLI tool is runnable (`--version`) and returns its version string.
 pub fn probe_cli(bin: &str) -> Option<String> {
     let out = crate::process::command(bin)
@@ -715,5 +765,20 @@ model = "claude:sonnet"
         let body = render_agent_instructions("hallmark:principal-engineer").unwrap();
         assert!(!body.starts_with("---"));
         assert!(!body.is_empty());
+    }
+
+    #[test]
+    fn role_engine_override_without_model_picks_engine_default_not_claude() {
+        let c = Config::parse("[roles.review]\nengine = \"codex\"\n").unwrap();
+        let rev = resolve_role(&c, Role::Reviewer);
+        assert_eq!(rev.engine, "codex");
+        assert_eq!(rev.model, "gpt-5");
+
+        let c2 =
+            Config::parse("[engines]\nvendor = \"google\"\n[roles.review]\nengine = \"claude\"\n")
+                .unwrap();
+        let rev2 = resolve_role(&c2, Role::Reviewer);
+        assert_eq!(rev2.engine, "claude");
+        assert_eq!(rev2.model, "opus");
     }
 }

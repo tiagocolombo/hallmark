@@ -132,20 +132,28 @@ fn decision(decision: &str, reason: String) -> Value {
 }
 
 pub fn run(event: HookEvent, cwd: &Path) -> Result<Response> {
-    match event {
-        HookEvent::GitPreCommit => {
-            crate::git_hooks::run_pre_commit(cwd)?;
-            return Ok(Response::raw(None));
-        }
-        HookEvent::GitPostCommit => {
-            crate::git_hooks::run_post_commit(cwd)?;
-            return Ok(Response::raw(None));
-        }
-        HookEvent::GitPrePush => {
-            crate::git_hooks::run_pre_push(cwd)?;
-            return Ok(Response::raw(None));
-        }
-        _ => {}
+    if event.is_git_hook() {
+        let res = match event {
+            HookEvent::GitPreCommit => crate::git_hooks::run_pre_commit(cwd),
+            HookEvent::GitPostCommit => crate::git_hooks::run_post_commit(cwd),
+            HookEvent::GitPrePush => crate::git_hooks::run_pre_push(cwd),
+            _ => Ok(()),
+        };
+        return match res {
+            Ok(()) => Ok(Response::raw(None)),
+            // Intentional policy denial blocks the git command with exit code 5.
+            Err(e) if e.code == ErrorCode::GateDenied => Err(e),
+            // Internal errors fail open and log to hook-errors.log (ADR 0005).
+            Err(e) => {
+                if let Ok(repo) = Repo::discover(cwd)
+                    && repo.initialized()
+                {
+                    repo.hall
+                        .log_hook_error(event.claude_name(), &e.to_string());
+                }
+                Ok(Response::raw(None))
+            }
+        };
     }
     // Headless runs that must leave no trace through hooks (the reviewer,
     // intake, the librarian) set this; the runner records them instead.

@@ -67,7 +67,7 @@ pub fn lease_ttl(repo: &Repo) -> SignedDuration {
 
 /// [`lease_ttl`] for a config: outlasts the reviewer and the slowest gate.
 pub fn lease_ttl_for(config: &crate::config::Config) -> SignedDuration {
-    let mut run = config.budget.timeout_secs(Role::Reviewer).max(0);
+    let mut run = crate::engine::resolve_role(config, Role::Reviewer).timeout_secs as i64;
     // The verifier runs after the reviewer, under the same lease.
     let v = config.verify.trim();
     if !v.is_empty() && !v.eq_ignore_ascii_case(verify::OFF) {
