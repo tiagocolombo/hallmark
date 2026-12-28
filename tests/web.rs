@@ -952,3 +952,75 @@ function hall([cmd]) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn floor_shows_active_models_for_each_role_and_lane() {
+    let env = Env::initialized();
+    let web = start(&env);
+    let (code, run) = web.run(&path(&env), &["hud", "--lines", "10"]);
+    assert_eq!(code, 200);
+    let roles = run["reply"]["roles"].as_array().unwrap();
+    let names: Vec<&str> = roles.iter().map(|r| r["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        vec!["intake", "builder", "reviewer", "fixer", "librarian"]
+    );
+    let lanes: Vec<&str> = roles.iter().map(|r| r["lane"].as_str().unwrap()).collect();
+    assert_eq!(
+        lanes,
+        vec!["Backlog", "Development", "Review", "Fixing", "Library"]
+    );
+
+    let js = include_str!("../src/web/assets/app.js");
+    let section = |a: &str, b: &str| js.split_once(a).unwrap().1.split_once(b).unwrap().0;
+    let script = format!(
+        "const ROLE_COLOR{}\n{}",
+        section("const ROLE_COLOR", "async function floor()"),
+        r#"
+const assert = require('node:assert/strict');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clock = () => '17:41';
+const S = {
+  data: {
+    hud: {
+      roles: [
+        { role: 'intake', lane: 'Backlog', engine: 'claude', model: 'sonnet', status: 'primary' },
+        { role: 'builder', lane: 'Development', engine: 'claude', model: 'opus', status: 'primary', active: 1 },
+        { role: 'reviewer', lane: 'Review', engine: 'antigravity', model: 'gemini-4-neon-high', primary: 'claude:opus', status: 'fallback', until: '2026-12-28T22:41:00Z' },
+        { role: 'fixer', lane: 'Fixing', engine: 'claude', model: 'sonnet', status: 'exhausted', until: '2026-12-28T22:41:00Z' },
+        { role: 'librarian', lane: 'Library', engine: 'claude', model: 'haiku', status: 'primary' },
+      ],
+    },
+  },
+};
+const bar = roleModelsHtml();
+assert(bar.includes('Models by role'));
+assert(bar.includes('claude:sonnet'));
+assert(bar.includes('antigravity:gemini-4-neon-high'));
+assert(bar.includes('model-chip warn'));
+assert(bar.includes('model-chip stop'));
+assert(bar.includes('1 running'));
+const revLane = laneModelBadge('Review');
+assert(revLane.includes('antigravity:gemini-4-neon-high') && revLane.includes('warn') && revLane.includes('fallback'));
+const fixLane = laneModelBadge('Fixing');
+assert(fixLane.includes('claude:sonnet') && fixLane.includes('stop') && fixLane.includes('limited'));
+const devRoom = laneModelBadge('Workshop');
+assert(devRoom.includes('claude:opus') && devRoom.includes('dot ok'));
+assert.equal(laneModelBadge('Checks'), '');
+"#
+    );
+    let result = std::process::Command::new("node")
+        .args(["-e", &script])
+        .output();
+    if let Err(e) = &result
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return;
+    }
+    let output = result.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

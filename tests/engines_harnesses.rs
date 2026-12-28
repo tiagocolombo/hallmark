@@ -871,3 +871,46 @@ fn init_with_git_hooks_and_dual_instruction_files_and_antigravity_merge() {
             .is_some_and(|s| s.contains("hook pre-tool-use"))
     );
 }
+
+#[test]
+fn hud_reports_active_role_models_and_live_fallbacks() {
+    let env = Env::initialized();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        r#"
+base = "main"
+gates = ["git --version"]
+
+[engines]
+fallback = ["antigravity:gemini-4-neon-high"]
+"#,
+    )
+    .unwrap();
+    git(&env.repo, &["add", ".hallmark.toml"]);
+    git(&env.repo, &["commit", "-q", "-m", "add fallback"]);
+
+    let before = env.hall(&env.repo, &["hud", "--lines", "10"]);
+    assert_eq!(before.code, 0, "{}", before.stdout);
+    let roles = before.json["roles"].as_array().unwrap();
+    assert_eq!(roles.len(), 5, "{roles:?}");
+    assert!(roles.iter().all(|r| r["status"] == "primary"));
+
+    // Simulate Claude rate-limited in engine-limits.json: HUD switches every
+    // role to the active fallback engine:model with its configured primary.
+    let limits_path = env.repo.join(".git/hallmark/engine-limits.json");
+    fs::write(
+        &limits_path,
+        r#"{"limits":{"claude":"2099-01-01T00:00:00Z"},"last":{},"exhausted":[]}"#,
+    )
+    .unwrap();
+    let during = env.hall(&env.repo, &["hud", "--lines", "10"]);
+    assert_eq!(during.code, 0, "{}", during.stdout);
+    let roles = during.json["roles"].as_array().unwrap();
+    for r in roles {
+        assert_eq!(r["status"], "fallback", "{r}");
+        assert_eq!(r["engine"], "antigravity", "{r}");
+        assert_eq!(r["model"], "gemini-4-neon-high", "{r}");
+        assert!(r["primary"].as_str().unwrap().starts_with("claude:"), "{r}");
+        assert_eq!(r["until"], "2099-01-01T00:00:00Z", "{r}");
+    }
+}

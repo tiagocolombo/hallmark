@@ -305,6 +305,69 @@ function spark(values, w = 160, h = 26) {
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
+const ROLE_COLOR = {
+  intake: 'var(--clerk)',
+  builder: 'var(--dev)',
+  reviewer: 'var(--principal)',
+  fixer: 'var(--fixer)',
+  librarian: 'var(--clerk)',
+};
+const LANE_ROLE = {
+  Backlog: 'intake',
+  backlog: 'intake',
+  'Front desk': 'intake',
+  Development: 'builder',
+  development: 'builder',
+  Workshop: 'builder',
+  Review: 'reviewer',
+  review: 'reviewer',
+  'Assay office': 'reviewer',
+  Fixing: 'fixer',
+  fixing: 'fixer',
+  'Repair shop': 'fixer',
+};
+
+function roleByName(role) {
+  return ((S.data && S.data.hud && S.data.hud.roles) || []).find((r) => r.role === role) || null;
+}
+
+function roleTip(r) {
+  const active = `${r.engine}:${r.model}`;
+  if (r.status === 'fallback') {
+    return `${r.lane} (${r.role}): ${active} — fallback from ${r.primary || 'primary'}${r.until ? ` until ${clock(r.until)}` : ''}`;
+  }
+  if (r.status === 'exhausted') {
+    return `${r.lane} (${r.role}): all engines rate-limited${r.until ? ` until ${clock(r.until)}` : ''}`;
+  }
+  return `${r.lane} (${r.role}): ${active}${r.active ? ` · ${r.active} running` : ''}`;
+}
+
+function roleModelsHtml() {
+  const roles = (S.data && S.data.hud && S.data.hud.roles) || [];
+  if (!roles.length) return '';
+  return `<section class="models-bar" aria-label="Models by role">
+    <span class="models-lbl">Models</span>
+    ${roles.map((r) => {
+      const tone = r.status === 'exhausted' ? ' stop' : r.status === 'fallback' ? ' warn' : '';
+      const state = r.status === 'exhausted' ? 'limited' : r.status === 'fallback' ? 'fallback' : '';
+      const mark = r.active
+        ? `<span class="dot ok" title="${esc(r.active)} running"></span>`
+        : `<i class="sq" style="--c:${ROLE_COLOR[r.role] || 'var(--clerk)'}"></i>`;
+      return `<a class="model-chip${tone}" href="#/settings" title="${esc(roleTip(r))}">${mark}<span class="mc-lane">${esc(r.lane)}</span><span class="mc-role">${esc(r.role)}</span><code class="mc-val">${esc(`${r.engine}:${r.model}`)}</code>${state ? `<span class="mc-st">${esc(state)}</span>` : ''}</a>`;
+    }).join('')}
+  </section>`;
+}
+
+function laneModelBadge(name) {
+  const role = LANE_ROLE[name];
+  const r = role ? roleByName(role) : null;
+  if (!r) return '';
+  const tone = r.status === 'exhausted' ? ' stop' : r.status === 'fallback' ? ' warn' : '';
+  const live = r.active ? '<span class="dot ok"></span>' : '';
+  const state = r.status === 'exhausted' ? 'limited' : r.status === 'fallback' ? 'fallback' : '';
+  return `<span class="kb-model${tone}" title="${esc(roleTip(r))}">${live}<code>${esc(`${r.engine}:${r.model}`)}</code>${state ? `<span class="mc-st">${esc(state)}</span>` : ''}</span>`;
+}
+
 async function floor() {
   await refreshShell();
   const d = S.data;
@@ -338,6 +401,7 @@ async function floor() {
     <a class="kpi" href="#/usage"><span class="l">Est. cost today</span><span class="n">${usd(today.cost_usd)}</span>${spark(rows.map((r) => r.cost_usd || 0))}<span class="s">the loop ${usd(today.loop_usd)} · 14 days</span></a>
     <a class="kpi" href="#/usage"><span class="l">Tokens today</span><span class="n">${tok(today.tokens)}</span>${spark(rows.map((r) => r.tokens || 0))}<span class="s">the loop ${tok(today.loop_tokens)}${today.daily_cap ? ' of ' + tok(today.daily_cap) : ''}</span></a>
   </section>
+  ${roleModelsHtml()}
   <div id="floor-body">${floorBody()}</div>
   <footer class="legend">
     <span><i class="sq" style="--c:var(--stop)"></i>blocker</span><span><i class="sq" style="--c:var(--fixer)"></i>major</span>
@@ -428,7 +492,8 @@ function kanbanHtml(open) {
     const list = name === 'Backlog' ? S.data.items.filter((i) => keep(i) && all.includes(i)) : all.filter(keep);
     return `<section class="kb-col" aria-label="${esc(name)}">
       <header><div class="kb-h"><i class="sq" style="--c:${c}"></i><h2>${esc(name)}</h2><span>${list.length}</span></div>
-        <div class="kb-owner">${esc(owner)}</div></header>
+        <div class="kb-owner">${esc(owner)}</div>
+        ${laneModelBadge(name)}</header>
       ${list.map(kcard).join('') || '<div class="kb-empty">Nothing here</div>'}
     </section>`;
   }).join('');
@@ -483,7 +548,7 @@ function cardsHtml() {
   }
   return [...groups].map(([k, list]) => {
     const c = S.groupBy === 'room' ? roomOf(list[0].state)[2] : roomOf(list[0].state)[2];
-    return `<div class="group-h"><i class="sq" style="--c:${c}"></i><b>${esc(k)}</b><span>${list.length}</span></div>
+    return `<div class="group-h"><i class="sq" style="--c:${c}"></i><b>${esc(k)}</b><span>${list.length}</span>${laneModelBadge(k)}</div>
       <div class="cards">${list.map(icard).join('')}</div>`;
   }).join('');
 }

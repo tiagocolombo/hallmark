@@ -114,7 +114,7 @@ fn stream_input(prompt: &str) -> String {
 fn command_rules(tool: &str) -> Vec<String> {
     let prefix = |p: &str| [format!("command({p})"), format!("command({p} *)")];
     match tool {
-        "Grep" => return prefix("grep").into(),
+        "Grep" => return [prefix("grep"), prefix("git grep")].concat(),
         "Glob" => return [prefix("ls"), prefix("git ls-files")].concat(),
         _ => {}
     }
@@ -1119,6 +1119,8 @@ mod tests {
                 [
                     "command(grep)",
                     "command(grep *)",
+                    "command(git grep)",
+                    "command(git grep *)",
                     "command(ls)",
                     "command(ls *)",
                     "command(git ls-files)",

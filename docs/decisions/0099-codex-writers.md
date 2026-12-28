@@ -27,9 +27,9 @@ rules and `write_file`/`edit_file` deny rules so those paths remain read-only.
 
 Headless `agy` denies any command that would need approval. Role
 `allowed_tools` are therefore forwarded as `--settings` `command(...)` allow
-rules: `Bash(...)` entries as they are, `Grep` as `grep`, and `Glob` as `ls`
-and `git ls-files`. `find` and `rg` are left out because `-exec` and `--pre`
-run other programs. In auto mode a writer may run other commands too, inside
+rules: `Bash(...)` entries as they are, `Grep` as `grep` and `git grep`, and
+`Glob` as `ls` and `git ls-files`. `find` and `rg` are left out because
+`-exec` and `--pre` run other programs. In auto mode a writer may run other commands too, inside
 the sandbox. Deny rules name what it may not do: write to the read-only
 grants, read `[sandbox] deny_read` (denied to every `agy` run), or use the
 commands Hall runs itself (`git add`, `git commit`, `hall fixed`,
