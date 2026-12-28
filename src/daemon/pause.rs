@@ -108,7 +108,15 @@ pub fn settle(state: &mut DaemonState, now: Timestamp) -> Result<Option<Pause>> 
 /// Ends the pause now, whatever its time (`hall daemon resume`).
 pub fn lift(state: &mut DaemonState) -> Result<Option<Pause>> {
     match state.paused.clone() {
-        Some(p) => end(state, p).map(Some),
+        Some(p) => {
+            for root in &p.journals {
+                let hall = Hall { root: root.into() };
+                if hall.exists() {
+                    crate::runner::routing::retry_all(&hall);
+                }
+            }
+            end(state, p).map(Some)
+        }
         None => Ok(None),
     }
 }

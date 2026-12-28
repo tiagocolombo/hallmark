@@ -199,6 +199,61 @@ fn a_run_from_before_the_item_moved_explains_no_changes() {
     assert_eq!(env.fake_calls().len(), 1);
 }
 
+fn codex_build() -> Value {
+    json!({"role":"builder","files":{"built":"ok\n"},"structured":{
+        "complete":true,"summary":"feat: build", "tested":"Verified built", "files":["built"], "ask":false
+    }})
+}
+
+#[test]
+fn builder_retries_on_codex_in_the_same_pass_after_a_claude_limit() {
+    let env = on();
+    set_config(&env, "roles.build.fallback", r#"["codex:gpt-6.3-astra"]"#);
+    let (id, _) = env.new_item("Retry webhooks");
+    let script = env.script(json!([
+        {"role": "builder", "fail": "rate_limit"},
+        codex_build(),
+    ]));
+    let step = pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks", "{step}");
+    assert!(events(&env, &id, "held").is_empty());
+    assert!(events(&env, &id, "run_failed").is_empty());
+    let inbox = env.hall(&env.repo, &["inbox"]);
+    assert!(
+        inbox.json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["kind"] != "paused"),
+        "{}",
+        inbox.stdout
+    );
+    let status = env.hall(&env.repo, &["daemon", "status"]);
+    assert!(
+        status.json["state"]["paused"].is_null(),
+        "{}",
+        status.stdout
+    );
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0]["engine"].is_null());
+    assert_eq!(calls[1]["engine"], "codex");
+    assert_eq!(calls[1]["model"], "gpt-6.3-astra");
+    assert_eq!(calls[0]["cwd"], calls[1]["cwd"]);
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    let notice: Value = serde_json::from_str(&log).unwrap();
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.starts_with(&format!("Engine changed: {id} builder switched from claude:sonnet to codex:gpt-6.3-astra (rate-limited until ")), "{body}");
+    let hud = env.hall(&env.repo, &["hud", "--lines", "150"]);
+    assert!(
+        hud.json["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().ends_with(body))
+    );
+}
+
 #[test]
 fn edits_made_after_the_last_run_hold_the_item() {
     let env = on();
@@ -700,4 +755,403 @@ fn no_run_starts_past_a_cap_or_a_pause() {
     assert!(what(&step).contains("budget"), "{step}");
     assert!(env.fake_calls().is_empty());
     assert_eq!(events(&env, &id, "held")[0]["kind"], "budget");
+}
+
+#[test]
+fn fallback_chain_skips_limited_engines_then_restores_the_primary() {
+    let env = on();
+    set_config(
+        &env,
+        "engines.fallback",
+        r#"["codex:first", "claude:other", "codex:second", "gemini:last"]"#,
+    );
+    let script = env.script(json!([
+        {"role":"builder", "fail":"rate_limit"},
+        {"role":"builder", "fail":"rate_limit"},
+        builds(), builds(), builds(),
+    ]));
+    for n in 1..=3 {
+        let (id, _) = env.new_item(&format!("Retry case {n}"));
+        let step = pass(&env, &script);
+        assert_eq!(state(&env, &id), "checks", "{step}");
+        if n == 2 {
+            // Simulate the reset without sleeping or changing the system clock.
+            let file = hall(&env).root.join("engine-limits.json");
+            let mut cache: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            cache["limits"]["claude"] = json!("2020-01-01T00:00:00Z");
+            std::fs::write(file, cache.to_string()).unwrap();
+        }
+    }
+    let calls = env.fake_calls();
+    let models: Vec<_> = calls.iter().map(|c| c["model"].as_str().unwrap()).collect();
+    assert_eq!(models, ["sonnet", "first", "last", "last", "sonnet"]);
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert!(log.contains("from codex:first to gemini:last"), "{log}");
+    assert_eq!(log.lines().count(), 3, "{log}");
+    assert!(log.contains("Primary restored:"), "{log}");
+    assert!(log.contains("from gemini:last to claude:sonnet"), "{log}");
+}
+
+#[test]
+fn exhausting_the_chain_pauses_until_the_earliest_reset() {
+    let env = on();
+    set_config(
+        &env,
+        "engines.fallback",
+        r#"["codex:first", "gemini:last"]"#,
+    );
+    let (id, _) = env.new_item("Every provider limited");
+    let script = env.script(json!([
+        {"role":"builder","fail":"rate_limit"},
+        {"role":"builder","fail":"rate_limit_short"},
+        {"role":"builder","fail":"rate_limit_unknown"},
+    ]));
+    let step = pass(&env, &script);
+    assert_eq!(step["progress"], "pause", "{step}");
+    let file = hall(&env).root.join("engine-limits.json");
+    let cache: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(step["until"], cache["limits"]["codex"], "{step}");
+    assert_eq!(env.fake_calls().len(), 3);
+    assert!(events(&env, &id, "held").is_empty());
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert!(log.contains("Engines exhausted:"), "{log}");
+    assert!(log.contains(cache["limits"]["codex"].as_str().unwrap()));
+    let unknown: jiff::Timestamp = cache["limits"]["gemini"].as_str().unwrap().parse().unwrap();
+    let worker_now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    assert!((1700..=1800).contains(&unknown.duration_since(worker_now).as_secs()));
+    assert_eq!(pass(&env, &script)["progress"], "pause");
+    assert_eq!(env.fake_calls().len(), 3);
+    let resume = env.hall(&env.repo, &["daemon", "resume"]);
+    assert_eq!(resume.code, 0, "{}", resume.stdout);
+    let script = env.script(json!([{"role":"builder","fail":"rate_limit"},codex_build()]));
+    let step = pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks", "{step}");
+    assert_eq!(env.fake_calls().last().unwrap()["engine"], "codex");
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert!(log.contains("Engine available:"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_builder_proposes_without_access_to_shared_git_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = on();
+    set_config(&env, "roles.build.engine", r#""codex""#);
+    let (id, _) = env.new_item("Linked Codex builder");
+    let cli = env.root.join("codex-stub");
+    let response = json!({"type":"item.completed","item":{"type":"agent_message","text":json!({"files":["built"], "complete":true,"tested":"Checked","summary":"feat: build","ask":false}).to_string()}});
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+[ "$1" = --version ] && exit 0
+case " $* " in *" --sandbox workspace-write "*) ;; *) exit 1;; esac
+case " $* " in *" --add-dir "*) exit 1;; esac
+echo ok > built
+printf '%s\n' '{}'
+"#,
+        response
+    );
+    std::fs::write(&cli, body).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_CODEX", cli)
+        .env("TEST_HALL", env!("CARGO_BIN_EXE_hall"))
+        .env("HALL_WORKER_NOW", now.to_string())
+        .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+        .args(["daemon", "run", "--once", "--only", "builder"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        state(&env, &id),
+        "checks",
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn unavailable_model_notice_is_informational_even_when_desktop_fails() {
+    for broken in [false, true] {
+        let env = on();
+        set_config(&env, "roles.build.fallback", r#"["claude:alternative"]"#);
+        let (id, _) = env.new_item("Alternate model");
+        let log = env.root.join("notify.log");
+        if broken {
+            std::fs::create_dir(&log).unwrap();
+        }
+        let script = env.script(json!([
+            {"role":"builder","print":{"type":"result","is_error":true,"subtype":"error_during_execution","terminal_reason":"api_error","modelUsage":{},"result":"[claude-code:unrecognized_model] sonnet"}},
+            builds(),
+        ]));
+        let step = pass(&env, &script);
+        assert_eq!(state(&env, &id), "checks", "{step}");
+        let notice = format!(
+            "Model changed: {id} builder switched from claude:sonnet to claude:alternative (unavailable)"
+        );
+        let hud = env.hall(&env.repo, &["hud", "--lines", "150"]);
+        assert!(hud.stdout.contains(&notice), "{}", hud.stdout);
+        if broken {
+            assert!(hud.stdout.contains("fallback notification failed"));
+        } else {
+            assert!(std::fs::read_to_string(log).unwrap().contains(&notice));
+        }
+    }
+}
+
+#[test]
+fn primary_recovery_is_announced_once_after_all_engines_were_limited() {
+    let env = on();
+    set_config(&env, "engines.fallback", r#"["codex:first"]"#);
+    let (id, _) = env.new_item("Primary recovery");
+    let script = env.script(json!([
+        {"role":"builder","fail":"rate_limit"},
+        {"role":"builder","fail":"rate_limit"},builds(),builds()
+    ]));
+    assert_eq!(pass(&env, &script)["progress"], "pause");
+    pass_at(&env, &script, 600);
+    assert_eq!(state(&env, &id), "checks");
+    env.new_item("Already recovered");
+    pass_at(&env, &script, 601);
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert_eq!(log.matches("Engine available:").count(), 1, "{log}");
+    assert!(log.contains("resumed on claude:sonnet"), "{log}");
+}
+
+#[test]
+fn unknown_rate_limit_cooldown_uses_worker_clock() {
+    let env = on();
+    set_config(&env, "engines.fallback", r#"["codex:first"]"#);
+    let (_id, _) = env.new_item("Shifted worker clock");
+    let script = env.script(json!([
+        {"role":"builder","fail":"rate_limit_unknown"},
+        {"role":"builder","fail":"rate_limit_unknown"},
+    ]));
+    let step = pass_at(&env, &script, 600);
+    assert_eq!(step["progress"], "pause", "{step}");
+    assert_eq!(env.fake_calls().len(), 2);
+    let file = hall(&env).root.join("engine-limits.json");
+    let cache: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let until: jiff::Timestamp = cache["limits"]["claude"].as_str().unwrap().parse().unwrap();
+    let shifted = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(600);
+    assert!((1700..=1800).contains(&until.duration_since(shifted).as_secs()));
+    // One minute later on the worker clock, cached limits must still hold.
+    assert_eq!(pass_at(&env, &script, 601)["progress"], "pause");
+    assert_eq!(env.fake_calls().len(), 2);
+}
+
+#[test]
+fn mediated_builder_honors_confirmation_and_rejects_changed_inputs() {
+    for case in [
+        "ask",
+        "incomplete",
+        "staged",
+        "head",
+        "branch",
+        "lease",
+        "attended",
+        "gitdir",
+    ] {
+        let env = on();
+        set_config(&env, "roles.build.engine", r#""codex""#);
+        let (id, wt) = env.new_item("Guard submission");
+        let before = git(&wt, &["rev-parse", "HEAD"]);
+        let mut build = codex_build();
+        match case {
+            "ask" => build["structured"]["ask"] = json!(true),
+            "incomplete" => build["structured"]["complete"] = json!(false),
+            "staged" => build["run"] = json!(["git add built"]),
+            "head" => build["run"] = json!(["git commit --allow-empty -qm other"]),
+            "branch" => build["run"] = json!(["git switch -c unrelated"]),
+            "lease" => {
+                // A lease that can no longer be verified must stop submission.
+                let file = hall(&env).leases_dir().join(format!("{id}.json"));
+                build["run"] = json!([format!("git --version > \"{}\"", file.display())]);
+            }
+            "attended" => {
+                // A session binding mid-run must stop unattended Builder submission.
+                let events_path = hall(&env).item_events(id.parse().unwrap());
+                let mut text = std::fs::read_to_string(&events_path).unwrap();
+                let ev = hallmark::event::Event::new(
+                    "agent",
+                    Some(id.parse().unwrap()),
+                    Body::SessionBound {},
+                );
+                text.push_str(&serde_json::to_string(&ev).unwrap());
+                text.push('\n');
+                build["files"][events_path.to_string_lossy().as_ref()] = json!(text);
+            }
+            "gitdir" => {
+                // Redirecting the linked worktree's `.git` file to a fake gitdir
+                // inside the worktree must be rejected even if commondir matches.
+                let branch = git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
+                let common = env.repo.join(".git");
+                build["files"][".evil-git/commondir"] = json!(format!("{}\n", common.display()));
+                build["files"][".evil-git/HEAD"] = json!(format!("ref: refs/heads/{branch}\n"));
+                build["files"][".git"] = json!("gitdir: .evil-git\n");
+            }
+            _ => unreachable!(),
+        }
+        let step = pass(&env, &env.script(json!([build])));
+        if case == "ask" {
+            assert_eq!(state(&env, &id), "awaiting_you", "{step}");
+            assert_eq!(events(&env, &id, "proposed_ready").len(), 1);
+            continue;
+        }
+        assert!(
+            events(&env, &id, "proposed_ready").is_empty(),
+            "{case}: {step}"
+        );
+        assert!(events(&env, &id, "commit").is_empty(), "{case}: {step}");
+        if case == "head" {
+            assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "other");
+        } else {
+            assert_eq!(git(&wt, &["rev-parse", "HEAD"]), before, "{case}: {step}");
+        }
+        if case == "staged" {
+            assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]), "built");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mediated_commit_ignores_worktree_hooks_and_rolls_back_staging_on_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = on();
+    set_config(&env, "roles.build.engine", r#""codex""#);
+    let (id, wt) = env.new_item("Safe commit");
+    git(&wt, &["config", "core.hooksPath", ".husky"]);
+    git(&wt, &["config", "commit.gpgSign", "true"]);
+    git(
+        &wt,
+        &[
+            "config",
+            "gpg.program",
+            "does-not-exist-test-signing-program",
+        ],
+    );
+    std::fs::create_dir(wt.join(".husky")).unwrap();
+    let hook = wt.join(".husky/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &wt,
+        &["-c", "core.hooksPath=/dev/null", "add", ".husky/pre-commit"],
+    );
+    git(
+        &wt,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+    let build = codex_build();
+    let script = env.script(json!([build, build]));
+    pass(&env, &script);
+    assert!(wt.join("built").exists());
+    assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]), "");
+    assert!(!wt.join("hook-ran").exists());
+    git(&wt, &["config", "commit.gpgSign", "false"]);
+    let step = pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks", "{step}");
+    assert!(!wt.join("hook-ran").exists());
+    let commits = events(&env, &id, "commit");
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0]["actor"], "builder");
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_builder_proposes_without_access_to_shared_git_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = on();
+    set_config(&env, "roles.build.engine", r#""antigravity""#);
+    let (id, _) = env.new_item("Linked Antigravity builder");
+    let cli = env.root.join("agy-stub");
+    let settings_file = env.root.join("agy-settings.json");
+    let report = json!({
+        "files": ["built"],
+        "complete": true,
+        "tested": "Checked",
+        "summary": "feat: build",
+        "ask": false
+    });
+    let response = json!({
+        "event": "result",
+        "result": {
+            "conversation_id": "conv-build",
+            "status": "SUCCESS",
+            "response": report.to_string(),
+            "structured_output": report,
+            "num_turns": 1,
+            "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 0, "cache_read_tokens": 0}
+        }
+    });
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+[ "${{1:-}}" = --version ] && exit 0
+case " $* " in *" --sandbox "*) ;; *) exit 1;; esac
+case " $* " in *" --mode accept-edits "*) ;; *) exit 1;; esac
+case " $* " in *" --json-schema "*) ;; *) exit 1;; esac
+case " $* " in *" --add-dir "*) exit 1;; esac
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --settings ]; then printf '%s' "$2" > '{}'; break; fi
+  shift
+done
+echo ok > built
+printf '%s\n' '{}'
+"#,
+        settings_file.display(),
+        response
+    );
+    std::fs::write(&cli, body).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_ANTIGRAVITY", cli)
+        .env("TEST_HALL", env!("CARGO_BIN_EXE_hall"))
+        .env("HALL_WORKER_NOW", now.to_string())
+        .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+        .args(["daemon", "run", "--once", "--only", "builder"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        state(&env, &id),
+        "checks",
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let commits = events(&env, &id, "commit");
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0]["actor"], "builder");
+    let raw_settings = std::fs::read_to_string(&settings_file).unwrap();
+    let settings: Value = serde_json::from_str(&raw_settings).unwrap();
+    let allow: Vec<&str> = settings["permissions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(allow.contains(&"command(git status)"), "{allow:?}");
+    assert!(allow.contains(&"command(git diff *)"), "{allow:?}");
+    for forbidden in [
+        "command(git add",
+        "command(git commit",
+        "command(hall fixed",
+        "command(hall propose-ready",
+    ] {
+        assert!(
+            !allow.iter().any(|rule| rule.starts_with(forbidden)),
+            "{forbidden} unexpectedly allowed in {allow:?}"
+        );
+    }
 }

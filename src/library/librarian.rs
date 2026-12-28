@@ -493,6 +493,10 @@ pub fn distill(repo: &Repo, runner: &dyn Runner, id: ItemId) -> Result<Distill> 
         text,
         &repo.main_root,
     )?;
+    let learnings_dir = store.dir();
+    if learnings_dir.is_dir() {
+        runner::allow_read_dir(&mut req, learnings_dir);
+    }
     req.json_schema = Some(crate::plugin::file("schemas/learnings.json").to_string());
     // The agent's `tools:` list must name StructuredOutput too, or a
     // `--json-schema` run never returns structured_output.

@@ -21,6 +21,7 @@ const S = {
   daemon: null,
   costs: new Map(),
   ticks: 0,
+  shellSeq: 0,
   lastTick: 0,
   refresh: 5,
   theme: 'system',
@@ -1254,13 +1255,15 @@ const SUB = {
 async function refreshShell() {
   if (!S.token || !S.repo || S.locked) return;
   const repo = S.repo;
+  const seq = ++S.shellSeq;
   const [st, h] = await Promise.all([hall(['status', '--open']), hall(['hud', '--lines', '150'])]);
   if (S.ticks++ % 3 === 0 || !S.daemon) {
     const dm = await hall(['daemon', 'status']);
     S.daemon = dm.reply || {};
   }
-  if (repo !== S.repo) return;
+  if (repo !== S.repo || seq !== S.shellSeq) return;
   const hud = h.reply || {};
+  if (Array.isArray(hud.live)) showFallbacks(repo, hud.live);
   const needs = new Set((hud.needs_you || []).map((x) => (typeof x === 'string' ? x : x.item || x.id)).filter(Boolean));
   S.data = {
     error: errorOf(st) ? st : null,
@@ -1307,6 +1310,21 @@ function rail() {
 }
 
 // One line of the daemon's log: "2026-10-18T18:00:54Z H-0086 checks 2/3: …".
+const fallbackLine = /^\S+ ((Engine|Model) changed|Primary restored|Engine available|Engines exhausted): /;
+const fallbackHistory = new Map();
+
+// Seed each repo from its first snapshot so opening the page doesn't replay old alerts.
+function showFallbacks(repo, lines) {
+  const previous = fallbackHistory.get(repo);
+  const seen = new Set(lines.filter((line) => fallbackLine.test(line)));
+  fallbackHistory.set(repo, seen);
+  if (previous) {
+    for (const line of seen) {
+      if (!previous.has(line)) toast(line.slice(line.indexOf(' ') + 1));
+    }
+  }
+}
+
 function feedLine(l) {
   const [t, ...rest] = l.split(' ');
   let text = rest.join(' ');
@@ -1321,6 +1339,7 @@ function feedLine(l) {
         : /checks|gate/i.test(text) ? 'var(--info)'
           : /notif|librar|distill/i.test(who + text) ? 'var(--clerk)' : 'var(--dev)';
   const tone = /\bfail|\bred\b|\bblocker|\bconflict/i.test(text) ? 'stop' : /\bescalat|\bheld\b|\bhold\b|\bstuck\b|\bwaiting\b/i.test(text) ? 'warn' : '';
+  if (fallbackLine.test(l)) return { t, id, text, c: 'var(--warn)', tone: 'warn' };
   return { t, id, text, c, tone };
 }
 

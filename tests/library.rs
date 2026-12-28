@@ -799,6 +799,69 @@ fn a_worktrees_own_config_cant_loosen_an_agent_run() {
 }
 
 #[test]
+fn librarian_distill_grants_read_only_access_to_learnings_dir() {
+    // When .git/hallmark/library/learnings does not exist yet, --add-dir is omitted.
+    let fresh_env = Env::initialized();
+    let fresh_learnings = fresh_env.repo.join(".git/hallmark/library/learnings");
+    assert!(!fresh_learnings.exists());
+    let fresh_id = closed_item(&fresh_env, "Distill without learnings dir");
+    let fresh_script = fresh_env.script(json!([librarian_step(json!([]), json!([]))]));
+    let r = fresh_env.hall_fake(
+        &fresh_env.repo,
+        &fresh_script,
+        &["library", "distill", &fresh_id],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let fresh_calls = fresh_env.fake_calls();
+    assert_eq!(fresh_calls.len(), 1);
+    let fresh_argv: Vec<&str> = fresh_calls[0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(!fresh_argv.contains(&"--add-dir"), "{fresh_argv:?}");
+
+    // When .git/hallmark/library/learnings exists, it is granted read-only via --add-dir.
+    let env = Env::initialized();
+    let id = closed_item(&env, "Distill with learnings dir");
+    let learnings = env.repo.join(".git/hallmark/library/learnings");
+    std::fs::create_dir_all(&learnings).unwrap();
+    let script = env.script(json!([librarian_step(json!([]), json!([]))]));
+    let r = env.hall_fake(&env.repo, &script, &["library", "distill", &id]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 1);
+    let expected = hallmark::paths::display(&hallmark::paths::normalize(&learnings));
+    let argv: Vec<&str> = calls[0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        argv.windows(2).any(|w| {
+            w[0] == "--add-dir"
+                && hallmark::paths::display(&hallmark::paths::normalize(Path::new(w[1])))
+                    == expected
+        }),
+        "{argv:?}"
+    );
+    let s = crate::common::run_settings(&calls[0]);
+    let deny: Vec<&str> = s["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        deny.iter()
+            .any(|r| r.starts_with("Write(") && r.contains(&expected)),
+        "{deny:?}"
+    );
+}
+
+#[test]
 fn a_failed_librarian_run_is_recorded_and_not_distilled() {
     let env = Env::initialized();
     let id = closed_item(&env, "Flaky");

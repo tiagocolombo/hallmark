@@ -183,7 +183,10 @@ pub fn run(
             ..
         } => {
             return Ok(Ran::Stop(Progress::Pause {
-                reason: format!("{} security pass: Claude's plan limit", item.id),
+                reason: format!(
+                    "{} security pass: configured engines reached their limits",
+                    item.id
+                ),
                 until,
             }));
         }

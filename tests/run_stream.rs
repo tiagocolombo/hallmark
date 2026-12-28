@@ -96,7 +96,11 @@ fn the_fallback_retry_streams_into_a_file_of_its_own() {
         }},
         {"role": "reviewer", "session_id": "second", "result": "fine"}
     ]));
-    let repo = Repo::discover(&env.repo).unwrap();
+    let mut repo = Repo::discover(&env.repo).unwrap();
+    repo.config
+        .notify
+        .get_or_insert_with(Default::default)
+        .desktop = false;
     let item: ItemId = id.parse().unwrap();
     let mut req = reviewer(&wt);
     req.model = Some("claude-x".into());

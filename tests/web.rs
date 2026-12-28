@@ -905,3 +905,50 @@ fn the_page_may_run_accept() {
         assert!(js.contains(needle), "app.js lost `{needle}`");
     }
 }
+
+#[test]
+fn web_announces_each_new_fallback_once_and_ignores_stale_refreshes() {
+    let js = include_str!("../src/web/assets/app.js");
+    let section = |a: &str, b: &str| js.split_once(a).unwrap().1.split_once(b).unwrap().0;
+    let script = format!(
+        "async function refreshShell(){}\nconst fallbackLine{}\n{}",
+        section("async function refreshShell()", "const sidebar ="),
+        section("const fallbackLine", "function feed()"),
+        r#"
+const assert = require('node:assert/strict');
+const S={token:true,repo:'a',shellSeq:0,ticks:1,daemon:{}};
+const alerts=[], toast=t=>alerts.push(t), drawShell=()=>{}, errorOf=()=>null;
+const pending=[];
+function hall([cmd]) {
+  if(cmd!=='hud') return Promise.resolve({reply:{}});
+  return new Promise(resolve=>pending.push(live=>resolve({reply:{live}})));
+}
+(async()=>{
+  const lines=['Engine changed','Model changed','Primary restored','Engine available','Engines exhausted']
+      .map(x=>'2026-01-01T00:00:00Z '+x+': H-0001 builder');
+  const seed=refreshShell(); pending.shift()([lines[0]]); await seed;
+  assert.equal(alerts.length,0);
+  const old=refreshShell(), newer=refreshShell();
+  pending.pop()(lines); await newer;
+  pending.shift()([]); await old;
+  showFallbacks('a',lines); showFallbacks('b',lines);
+  assert.deepEqual(alerts,lines.slice(1).map(s=>s.slice(21)));
+  for(const l of lines) assert.equal(feedLine(l).tone,'warn');
+})().catch(e=>{console.error(e);process.exitCode=1});
+"#
+    );
+    let result = std::process::Command::new("node")
+        .args(["-e", &script])
+        .output();
+    if let Err(e) = &result
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return;
+    }
+    let output = result.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

@@ -272,33 +272,51 @@ pub fn run_post_commit(cwd: &Path) -> Result<()> {
     let Some(item) = repo.item_at(&items, cwd) else {
         return Ok(());
     };
-    let Ok(sha) = git::head(cwd) else {
-        return Ok(());
-    };
+    let actor = std::env::var("HALL_ACTOR").unwrap_or_else(|_| crate::repo::actor());
+    let _ = record_commit_for(&repo, item.id, cwd, &actor);
+    Ok(())
+}
+
+/// Records `Body::Commit` for `HEAD` in `cwd` under `actor`, deduplicating by SHA.
+pub(crate) fn record_commit_for(
+    repo: &Repo,
+    id: crate::item::ItemId,
+    cwd: &Path,
+    actor: &str,
+) -> Result<()> {
+    let sha = git::head(cwd)?;
     // Deduplicate: do not double-record if a Claude PostToolUse hook already logged this SHA.
-    if let Ok(events) = repo.hall.read_item(item.id)
+    if let Ok(events) = repo.hall.read_item(id)
         && events
             .iter()
             .any(|e| matches!(&e.body, Body::Commit { sha: s, .. } if s == &sha))
     {
         return Ok(());
     }
-    let subject = git::run(cwd, &["log", "-1", "--pretty=%s", &sha])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let actor = std::env::var("HALL_ACTOR").unwrap_or_else(|_| crate::repo::actor());
+    let subject = git::run(
+        cwd,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "log",
+            "-1",
+            "--pretty=%s",
+            &sha,
+        ],
+    )
+    .unwrap_or_default()
+    .trim()
+    .to_string();
     let ev = Event::new(
-        actor,
-        Some(item.id),
+        actor.to_string(),
+        Some(id),
         Body::Commit {
             sha,
             subject,
             fixes: Vec::new(),
         },
     );
-    let _ = repo.hall.append_item(item.id, &ev);
-    Ok(())
+    repo.hall.append_item(id, &ev)
 }
 
 /// `hall hook git-pre-push`: verifies that any commit pushed from an item's

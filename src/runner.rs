@@ -16,6 +16,9 @@
 //! Tests never spend model usage: `HALL_RUNNER=fake:<script.json>` swaps in
 //! [`FakeRunner`], which replays scripted results and side effects.
 
+pub(crate) mod routing;
+mod writer;
+
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -439,7 +442,7 @@ pub enum Failure {
     Budget,
     /// The model isn't available to this account; nothing was spent.
     ModelUnavailable { model: String },
-    /// Claude's plan limit: the daemon pauses until `until`.
+    /// Provider limit. Try other engines before pausing until `until`.
     RateLimited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<Timestamp>,
@@ -947,6 +950,18 @@ pub fn rate_limit_at(text: &str, now: &Zoned) -> Option<Option<Timestamp>> {
         "hit your limit",
         "session limit",
         "weekly limit",
+        "insufficient_quota",
+        "exceeded your current quota",
+        "credit limit reached",
+        "no credits remaining",
+        "too many requests",
+        "insufficient credits",
+        "out of credits",
+        "credit balance is too low",
+        "quota exceeded",
+        "quota exhausted",
+        "credits exhausted",
+        "usage_limit_reached",
         "limit reached",
     ]
     .iter()
@@ -983,24 +998,41 @@ fn clock_word(word: &str) -> Option<Time> {
     Time::new(h, m, 0, 0).ok()
 }
 
-/// What follows "resets" (lower-cased): a clock time ("11:10pm", "3pm",
-/// "23:10"), a date ("Oct 30", "Oct 30, 9am", "Oct 30 at 9am") or a weekday
-/// ("Mon 9am"): the next such instant in `now`'s zone, plus a minute of
-/// slack. A date or weekday without a time means the start of that day.
-/// None when the text gives none of these.
+/// What follows "resets" or "try again" (lower-cased): a clock time
+/// ("11:10pm", "6:01 pm", "3pm", "23:10"), a date ("Oct 30", "Oct 30, 9am",
+/// "Oct 30 at 9:00 am") or a weekday ("Mon 9am"): the next such instant in
+/// `now`'s zone, plus a minute of slack. A date or weekday without a time
+/// means the start of that day. None when the text gives none of these.
 fn resets_at(lower: &str, now: &Zoned) -> Option<Timestamp> {
     const MONTHS: [&str; 12] = [
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     ];
     const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-    let rest = lower.split("resets").nth(1)?;
+    let rest = lower
+        .split("resets")
+        .nth(1)
+        .or_else(|| lower.split("try again").nth(1))?;
     let rest = rest.split('(').next().unwrap_or("");
-    let words: Vec<&str> = rest
+    let raw_words: Vec<&str> = rest
         .split(|c: char| c.is_whitespace() || c == ',' || c == '·')
+        .map(|w| w.trim_end_matches(['.', ';', '!']))
         .filter(|w| !w.is_empty() && !matches!(*w, "at" | "on"))
         .collect();
-    let first = *words.first()?;
-    let time_in = |ws: &[&str]| ws.iter().find_map(|w| clock_word(w));
+    let mut words: Vec<String> = Vec::with_capacity(raw_words.len());
+    let mut i = 0;
+    while i < raw_words.len() {
+        if let Some(&next) = raw_words.get(i + 1)
+            && matches!(next, "am" | "pm")
+        {
+            words.push(format!("{}{next}", raw_words[i]));
+            i += 2;
+        } else {
+            words.push(raw_words[i].to_string());
+            i += 1;
+        }
+    }
+    let first = words.first()?.as_str();
+    let time_in = |ws: &[String]| ws.iter().find_map(|w| clock_word(w));
     let midnight = Time::MIN;
     let prefix = first.get(..3).unwrap_or("");
     let now_dt = now.datetime();
@@ -1220,6 +1252,10 @@ impl Runner for FakeRunner {
         let failure = match step.fail.as_deref() {
             Some("timeout") => Some(Failure::Timeout),
             Some("budget") => Some(Failure::Budget),
+            Some("rate_limit_unknown") => Some(Failure::RateLimited { until: None }),
+            Some("rate_limit_short") => Some(Failure::RateLimited {
+                until: Some(Timestamp::now() + SignedDuration::from_mins(10)),
+            }),
             Some("rate_limit") => Some(Failure::RateLimited {
                 until: Some(Timestamp::now() + SignedDuration::from_hours(1)),
             }),
@@ -1387,13 +1423,8 @@ pub fn run_metered(
         }
         None => None,
     };
-    let mut first = req.clone();
-    first.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
     repo.hall
         .live(&format!("{} {} run started", label(item), req.role));
-    let mut outcome = runner.run(&first);
-    keep_stderr(&first, &outcome);
-    say_left_running(repo, item, &first, &outcome);
     // Record usage for every attempt, including attempts that fail before a
     // fallback runs, so billing accounting never loses tokens.
     let record_usage = |o: &RunOutcome| -> Result<()> {
@@ -1408,68 +1439,25 @@ pub fn run_metered(
         }
         Ok(())
     };
-    record_usage(&outcome)?;
-
-    // Retry on fallback candidates when a model is unavailable (same or other
-    // engine) or when a provider hits a rate limit (cross-engine fallback only).
-    let mut current_engine = req.engine.as_deref().unwrap_or("claude").to_string();
-    let mut current_model = req.model.clone().unwrap_or_default();
-    let mut candidates: Vec<String> = req.fallbacks.clone();
-    if let Some(fb) = &req.fallback_model
-        && !candidates.contains(fb)
-    {
-        candidates.push(fb.clone());
-    }
-    for cand in candidates {
-        let rate_limited = matches!(outcome.failure, Some(Failure::RateLimited { .. }));
-        let unavailable = matches!(outcome.failure, Some(Failure::ModelUnavailable { .. }));
-        if !rate_limited && !unavailable {
-            break;
+    let outcome = routing::run(repo, item, req, |candidate| {
+        let mut run = candidate.clone();
+        run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
+        let writer = writer::Writer::prepare(repo, item, &mut run)?;
+        let mut result = runner.run(&run);
+        keep_stderr(&run, &result);
+        say_left_running(repo, item, &run, &result);
+        record_usage(&result)?;
+        if result.failure.is_none()
+            && let Some(writer) = writer
+            && let Some(report) = result.structured()
+            && let Err(e) = writer.finish(repo, &run, report)
+        {
+            result.failure = Some(Failure::Error {
+                message: e.to_string(),
+            });
         }
-        // A take-over between the attempts: no run starts in the session's
-        // worktree.
-        if req.lease.as_ref().is_some_and(|l| l.lost()) {
-            outcome.failure = Some(Failure::TakenOver);
-            break;
-        }
-        let (cand_eng, cand_mod) = crate::engine::parse_model_spec(&cand, &repo.config);
-        let next_engine = cand_eng.unwrap_or_else(|| current_engine.clone());
-        if next_engine == current_engine && cand_mod == current_model {
-            continue;
-        }
-        // Only fall back across different engines on a rate limit: retrying
-        // the same exhausted subscription would hit the same limit.
-        if rate_limited && next_engine == current_engine {
-            continue;
-        }
-        repo.hall.live(&format!(
-            "{} {} {current_engine}:{current_model} {}; retrying with {next_engine}:{cand_mod}",
-            label(item),
-            req.role,
-            if rate_limited {
-                "rate-limited"
-            } else {
-                "unavailable"
-            }
-        ));
-        let mut again = req.clone();
-        again.engine = (next_engine != "claude").then_some(next_engine.clone());
-        again.model = Some(cand_mod.clone());
-        again.fallback_model = None;
-        again.fallbacks = Vec::new();
-        again.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
-        outcome = runner.run(&again);
-        keep_stderr(&again, &outcome);
-        say_left_running(repo, item, &again, &outcome);
-        record_usage(&outcome)?;
-        current_engine = next_engine;
-        current_model = cand_mod;
-    }
-    if let Some(Failure::ModelUnavailable { model }) = &mut outcome.failure
-        && model.is_empty()
-    {
-        *model = req.model.clone().unwrap_or_default();
-    }
+        Ok(result)
+    })?;
     let Some(failure) = outcome.failure.clone() else {
         repo.hall.live(&format!(
             "{} {} run finished in {}s",
@@ -1813,6 +1801,19 @@ model = "x"
     }
 
     #[test]
+    fn depleted_credits_trigger_the_same_chain_as_a_rate_limit() {
+        for message in [
+            "insufficient_quota",
+            "You're out of credits",
+            "Credit balance is too low",
+            "Quota exceeded",
+            "usage_limit_reached",
+        ] {
+            assert_eq!(rate_limit(message), Some(None), "{message}");
+        }
+    }
+
+    #[test]
     fn a_completed_run_that_mentions_rate_limits_is_no_rate_limit() {
         // H-0007's review (live, 2026-10-10): it succeeded, and its verdict
         // discussed the daemon's rate-limit pauses.
@@ -1924,6 +1925,30 @@ model = "x"
         );
         assert_eq!(
             rate_limit_at("weekly limit · resets Fri 9am", &morning),
+            Some(Some(local(2026, 10, 30, 9)))
+        );
+        // Codex's usage-limit wording ("try again at 6:01 PM.") has a space
+        // before the meridiem and a trailing period.
+        assert_eq!(
+            rate_limit_at(
+                "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), \
+                 visit https://chatgpt.com/settings/usage to purchase more credits or try again at 6:01 PM.",
+                &morning
+            ),
+            Some(Some(
+                jiff::civil::date(2026, 10, 30)
+                    .at(18, 1, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::system())
+                    .unwrap()
+                    .timestamp()
+                    + slack
+            ))
+        );
+        assert_eq!(
+            rate_limit_at(
+                "Usage limit reached, try again on Oct 30 at 9:00 AM.",
+                &morning
+            ),
             Some(Some(local(2026, 10, 30, 9)))
         );
     }

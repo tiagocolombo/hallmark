@@ -347,7 +347,7 @@ fn resolve(
         } => {
             abort(wt);
             Ok(Progress::Pause {
-                reason: "Claude's plan limit".into(),
+                reason: "configured engines reached their limits".into(),
                 until,
             })
         }
@@ -763,7 +763,7 @@ fn dev_run(
             ..
         } => {
             return Ok(Progress::Pause {
-                reason: "Claude's plan limit".into(),
+                reason: "configured engines reached their limits".into(),
                 until,
             });
         }

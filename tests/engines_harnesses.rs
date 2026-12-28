@@ -351,6 +351,9 @@ fn cross_provider_fallback_retries_on_another_engine_when_rate_limited() {
 base = "main"
 gates = ["git --version"]
 
+[notify]
+desktop = false
+
 [engines]
 fallback = ["antigravity:gemini-4-carbon-high"]
 "#,
@@ -400,6 +403,16 @@ fallback = ["antigravity:gemini-4-carbon-high"]
     let status = env.hall(&env.repo, &["status", &id]);
     assert_eq!(status.code, 0, "{}", status.stdout);
     assert_eq!(status.json["state"], "hallmarked", "{}", status.stdout);
+
+    assert!(!env.root.join("notify.log").exists());
+    let hud = env.hall(&env.repo, &["hud", "--lines", "150"]);
+    assert!(
+        hud.json["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| { line.as_str().unwrap().contains("Engine changed:") })
+    );
 
     // Inspect recorded runner calls: first on claude (engine omitted), second on antigravity.
     let calls = fs::read_to_string(script.with_extension("calls.jsonl")).unwrap();
@@ -460,6 +473,11 @@ fallback = ["claude:sonnet"]
             &["daemon", "run", "--once", "--only", "assayer"],
         );
     }
+    let log = fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert!(
+        log.contains("Engines exhausted:") && !log.contains("changed:"),
+        "{log}"
+    );
     let calls = fs::read_to_string(script.with_extension("calls.jsonl")).unwrap();
     let reqs: Vec<serde_json::Value> = calls
         .lines()

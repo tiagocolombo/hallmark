@@ -460,7 +460,7 @@ a merge the merger couldn't do (`merge_failed`), a ready PR that touches a
 when the rest arrive on GitHub, ADR 0063), CI that still fails after the Delivery office's
 two fixes, CI that never started (one `ci_down` entry), or a base whose own
 CI failed, which stops its merge queue (`base_red`), or a loop paused by
-Claude's session or weekly limit (`paused`; `hall daemon resume` retries at
+a provider limit with no remaining fallback (`paused`; `hall daemon resume` retries at
 once), or a daemon that stopped without being told to (`daemon_stopped`;
 its `daemon.log` usually holds the reason, though a killed process writes nothing, [ADR 0073](decisions/0073-the-daemon-survives-a-file-handle-burst.md)), or a merged PR that was reverted on its base (`reverted`: the loop
 missed something, and the entry asks which layer should have caught it;
@@ -492,3 +492,12 @@ development session ([ADR 0044](decisions/0044-your-reasons-reach-the-next-agent
 When an agent asks a question, its session ID is saved. When you answer
 (`hall answer`, the terminal app, the web app, or just telling Claude), the daemon resumes
 that session with your answer, so the agent keeps its context.
+
+
+### When an engine runs out of credits
+
+Hall tries the role's fallbacks and then the repository's fallbacks in order.
+A successful switch is informational. The item continues without a hold,
+a pause or an inbox task. The web Activity feed and desktop notifications
+show switches, recovery and exhaustion. A role returns to its preferred
+engine on the first successful run after its reset.

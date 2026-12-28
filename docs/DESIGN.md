@@ -610,7 +610,7 @@ intake and the librarian run with `--setting-sources user`,
 `--agent` run doesn't preload skills.
 
 **Confinement** (ADR 0053, `[sandbox]`). Isolation keeps a run on its task;
-confinement keeps it off the host. Every headless run, the resume included,
+confinement keeps it off the host. Every Claude Code run, the resume included,
 gets `--settings` from `runner::confinement`:
 
 - its file tools read only inside the run's directories, and never the
@@ -622,9 +622,20 @@ gets `--settings` from `runner::confinement`:
   writable, never overlapping `deny_read`). They reach only the repo's `domains` and
   `unix_sockets`, can't skip `--allowedTools`, and can't retry unsandboxed.
 
-The widenings: `allow_read` above, and (ADR 0071) a fixer run after failed checks also reads the
-item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`). `Edit` and
-`Write` deny rules keep it read-only, and without a deny list to extend it
+Codex uses `read-only` for review and `workspace-write` for the Builder
+and fixer; Antigravity (`agy`) uses `--sandbox` (with `--mode accept-edits`
+for the Builder and fixer, and `--settings` `command(...)` rules translated
+from the role's `allowed_tools`). Hall grants neither engine extra writable
+directories. Hall checks the lease, worktree, Git directory, branch, HEAD
+and reported paths before it commits the worktree changes and records a
+proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
+
+The widenings: `allow_read` above, (ADR 0071) a fixer run after failed checks
+reading the item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`),
+and a librarian run reading `.git/hallmark/library/learnings` (`--add-dir`,
+when present). `Edit` and `Write` deny rules (for Antigravity, `read_file`
+allow rules paired with `write_file`/`edit_file` deny rules in `--settings`)
+keep both directories read-only, and without a deny list to extend a grant
 isn't added.
 
 Every run also drops WebFetch, WebSearch and the credentials in `remove_env`.
@@ -707,7 +718,7 @@ system prompt.
 | Per item | `per_item` | The item goes to Your Office, marked "budget". |
 | Per room per day | `[budget.review] daily`, … | The room closes for the day. Items wait in order. |
 | Daily total | `daily` | The daemon pauses. Your session isn't blocked. |
-| Plan limit (usage, session, weekly) | Claude | The daemon pauses until the limit resets and retries by itself; `hall daemon resume` retries now. |
+| Provider limit (usage, session, weekly) | Configured engines | Try the remaining providers, then pause until the earliest reset and retry automatically. `hall daemon resume` retries now. |
 
 **Views.** `hall usage` totals by item, room, role, model or day. Planning
 runs come before their item, so their `usage` stays in the repo's journal; the
@@ -732,7 +743,7 @@ changes (ADR 0030).
 | budget, run_failed, checks, ship_failed, conflict, feedback, ci_failed | a hold: a per-item cap, two failed runs in a row, `max_check_failures` failed checks in a row, a failed ship, a rebase the Delivery office couldn't finish, PR comments or failing CI its dev run didn't act on | that item, until `hall retry` (which, for a budget hold, grants the item more tokens); a `ci_failed` hold also clears when a re-run of the PR's checks passes (ADR 0047) |
 | dirty_base | a hold: shipping on this machine, and the base's checkout has uncommitted changes, which it names (ADR 0083) | that item, until you commit or stash them; it then merges by itself |
 | merge_failed, lit | a hold on a shipped item: the merger's merge command failed, or the PR is ready but touches a `[merge] lit` path (ADR 0048) | that item, until `hall retry` (try again; for `lit`, merge this head, or count as one person's approval when the hold waits for approvals by tier, which the merger lifts once enough arrive, ADR 0063) or the PR merges or closes |
-| paused | the daemon paused its model workers: a run hit Claude's usage or session limit, or the loop spent its daily budget (ADR 0016) | every model run, until the reset (the time Claude names, read in this machine's zone; 30 minutes when it names none) or `hall daemon resume`; no item is held |
+| paused | the daemon paused its model workers: a run exhausted its provider chain, or the loop spent its daily budget (ADR 0016) | every model run, until the reset (the earliest provider reset, using 30 minutes for an unknown reset) or `hall daemon resume`; no item is held |
 | ci_failed | an open PR's CI still fails after the Delivery office's fixes | a follow-up item |
 | reverted | a merged PR was reverted on its base within 30 days (ADR 0061); the librarian distils it again, asking which layer should have caught it | a follow-up item, or `hall inbox --dismiss` |
 | base_red | a failed check on a base's tip (ADR 0051) | that base's merge queue, until its CI is green; a PR that fixes it is merged by hand |
@@ -954,7 +965,7 @@ registered repo; every repo, worker and slot is scheduled on its own (ADR
 0026): watchman, resume, planner, autopilot, assayer, fixer, builder, shipper, delivery, delivery-watch,
 merger, ci, sweeper, reverts, librarian, notify. Leases
 keep one worker per item and count per phase against `[parallel]` (checks,
-review, fix, ship), not one assayer per repo. A rate limit or the daily budget
+review, fix, ship), not one assayer per repo. Exhausting the provider chain or the daily budget
 pauses the model workers until the reset, recorded as `paused`. Stopping is a
 flag in the state file, so it works the same on every OS. On Windows a
 daemon started by `hall daemon start` has no console (the `--at-login` task

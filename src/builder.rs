@@ -118,7 +118,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
             ..
         } => {
             return Ok(Progress::Pause {
-                reason: "Claude's plan limit".into(),
+                reason: "configured engines reached their limits".into(),
                 until: *until,
             });
         }
@@ -235,7 +235,7 @@ fn hold(repo: &Repo, item: &Item, reason: String) -> Result<Progress> {
 }
 
 /// The fixer's tools, with `hall propose-ready` in place of its commands.
-fn tools(commands: &[String]) -> Vec<String> {
+pub(crate) fn tools(commands: &[String]) -> Vec<String> {
     let mut t = crate::fixer::tools(commands);
     t.retain(|r| r != "Bash(hall findings:*)" && r != "Bash(hall fixed:*)");
     t.push("Bash(hall propose-ready:*)".into());

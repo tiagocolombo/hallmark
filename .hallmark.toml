@@ -105,7 +105,6 @@ check_invariants = true
 locked           = ["specs/**", "tests/e2e/**"]
 require_approval = "one_approval"
 
-[roles]
-
-[roles.review]
-fallback = ["codex:gpt-6.3-astra"]
+# Keep every model worker running when Claude reaches its plan limit.
+[engines]
+fallback = ["antigravity:gemini-4-neon-high", "codex:gpt-6.3-astra"]
