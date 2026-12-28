@@ -124,6 +124,50 @@ pub fn release(hall: &Hall, id: ItemId, holder: &str) -> Result<bool> {
     })
 }
 
+/// Ends the Builder's lease on `id`: a person's session took the item over
+/// (ADR 0084), and the run stops when it sees that ([`Watch`]). Other roles
+/// keep theirs.
+pub fn take_over(hall: &Hall, id: ItemId) -> Result<()> {
+    let builds = || current(hall, id).is_some_and(|l| l.role == crate::builder::ACTOR);
+    if !builds() {
+        return Ok(());
+    }
+    hall.with_repo_lock(|| {
+        if builds() {
+            fs::remove_file(path(hall, id))?;
+        }
+        Ok(())
+    })
+}
+
+/// A lease that a run needs for as long as it goes on.
+#[derive(Debug, Clone)]
+pub struct Watch {
+    path: std::path::PathBuf,
+    role: String,
+    holder: String,
+}
+
+impl Watch {
+    pub fn new(hall: &Hall, l: &Lease) -> Watch {
+        Watch {
+            path: path(hall, l.item),
+            role: l.role.clone(),
+            holder: l.holder.clone(),
+        }
+    }
+
+    /// Whether the lease is gone, or someone else's. One small file; what
+    /// can't be read now is asked again later.
+    pub fn lost(&self) -> bool {
+        match fs::read_to_string(&self.path) {
+            Ok(s) => serde_json::from_str::<Lease>(&s)
+                .is_ok_and(|l| l.role != self.role || l.holder != self.holder),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+}
+
 /// The items a role may work on now, best first.
 ///
 /// - assayer: checks or review, oldest ticket first.

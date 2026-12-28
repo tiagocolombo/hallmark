@@ -122,7 +122,14 @@ pub struct RunRequest {
     /// Configured `[engines.custom]` from `.hallmark.toml`.
     #[serde(skip)]
     pub custom_engines: BTreeMap<String, crate::config::CustomEngine>,
+    /// The lease the run needs: once it is lost, the run is stopped
+    /// ([`Failure::TakenOver`]).
+    #[serde(skip)]
+    pub lease: Option<crate::lease::Watch>,
 }
+
+/// How often a run's [`RunRequest::lease`] is looked at.
+pub(crate) const LEASE_POLL: Duration = Duration::from_secs(2);
 
 impl RunRequest {
     /// The `claude` arguments, prompt last after `--` (unless it goes
@@ -280,6 +287,7 @@ pub fn request(
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
+        lease: None,
     })
 }
 
@@ -436,6 +444,9 @@ pub enum Failure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<Timestamp>,
     },
+    /// A session took the item over (ADR 0084), and the run was stopped.
+    /// Not a failure of the run: it isn't recorded as one.
+    TakenOver,
     /// A schema run without `structured_output` (docs/spikes.md, spike 2).
     NoStructuredOutput,
     /// Anything else: a crash, an error result, unreadable output.
@@ -455,6 +466,7 @@ impl Failure {
                 )
             }
             Failure::RateLimited { until: None } => "rate limited".into(),
+            Failure::TakenOver => "stopped: a session took the item over".into(),
             Failure::NoStructuredOutput => {
                 "no structured_output: the result did not match the schema".into()
             }
@@ -473,6 +485,9 @@ pub struct RunOutcome {
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
     pub failure: Option<Failure>,
+    /// The pid of a stopped CLI engine that left something running which the
+    /// stop couldn't reach.
+    pub left_running: Option<u32>,
 }
 
 impl RunOutcome {
@@ -519,6 +534,7 @@ impl RunOutcome {
             exit_code: None,
             duration_ms: ms,
             failure: Some(failure),
+            left_running: None,
         }
     }
 }
@@ -607,14 +623,40 @@ impl ClaudeRunner {
         let err = child.stderr.take().map(|e| tee(e, None));
         // The limit counts from `start`, as the run's duration does, so a
         // run that timed out lasted at least its limit.
-        let waited = if req.timeout_secs == 0 {
-            child.wait().map(Some)
-        } else {
-            use wait_timeout::ChildExt;
-            let deadline = start + Duration::from_secs(req.timeout_secs);
-            wait_until(deadline, |left| child.wait_timeout(left))
+        use wait_timeout::ChildExt;
+        let deadline =
+            (req.timeout_secs > 0).then(|| start + Duration::from_secs(req.timeout_secs));
+        let mut taken = false;
+        let waited = match (&req.lease, deadline) {
+            (None, None) => child.wait().map(Some),
+            (None, Some(d)) => wait_until(d, |left| child.wait_timeout(left)),
+            (Some(lease), _) => loop {
+                let look = Instant::now() + LEASE_POLL;
+                let until = deadline.map_or(look, |d| d.min(look));
+                match wait_until(until, |left| child.wait_timeout(left)) {
+                    Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                        // A take-over in the last poll is still a take-over.
+                        taken = lease.lost();
+                        break Ok(None);
+                    }
+                    Ok(None) if lease.lost() => {
+                        taken = true;
+                        break Ok(None);
+                    }
+                    Ok(None) => {}
+                    // A run that ends just after the take-over was still
+                    // taken over.
+                    ended => {
+                        taken = lease.lost();
+                        break ended;
+                    }
+                }
+            },
         };
-        let status = settle(waited, &self.bin);
+        let status = match settle(waited, &self.bin) {
+            _ if taken => Err(Failure::TakenOver),
+            s => s,
+        };
         if status.is_err() {
             let _ = child.kill();
             let _ = child.wait();
@@ -637,6 +679,7 @@ impl ClaudeRunner {
             exit_code: status.code(),
             duration_ms: ms(start),
             failure,
+            left_running: None,
         };
         (o, stream)
     }
@@ -1184,6 +1227,7 @@ impl Runner for FakeRunner {
             Some(other) => Some(Failure::Error {
                 message: format!("fake failure: {other}"),
             }),
+            None if req.lease.as_ref().is_some_and(|l| l.lost()) => Some(Failure::TakenOver),
             None => None,
         };
         let result = PrintResult::parse(&raw).ok();
@@ -1197,6 +1241,7 @@ impl Runner for FakeRunner {
             exit_code: Some(0),
             duration_ms: 1200,
             failure,
+            left_running: None,
         };
         if let Some(f) = stream {
             end_stream(f, &o);
@@ -1348,13 +1393,18 @@ pub fn run_metered(
         .live(&format!("{} {} run started", label(item), req.role));
     let mut outcome = runner.run(&first);
     keep_stderr(&first, &outcome);
+    say_left_running(repo, item, &first, &outcome);
     // Record usage for every attempt, including attempts that fail before a
     // fallback runs, so billing accounting never loses tokens.
     let record_usage = |o: &RunOutcome| -> Result<()> {
-        if let Some(r) = &o.result {
-            for u in r.usage(&req.room, &req.role) {
-                record(repo, item, actor, Body::Usage(u))?;
-            }
+        // A run stopped before its result line (taken over, timed out) still
+        // spent what its assistant events show.
+        let spent = match &o.result {
+            Some(r) => r.usage(&req.room, &req.role),
+            None => crate::usage::stream_usage(&o.raw, &req.room, &req.role),
+        };
+        for u in spent {
+            record(repo, item, actor, Body::Usage(u))?;
         }
         Ok(())
     };
@@ -1374,6 +1424,12 @@ pub fn run_metered(
         let rate_limited = matches!(outcome.failure, Some(Failure::RateLimited { .. }));
         let unavailable = matches!(outcome.failure, Some(Failure::ModelUnavailable { .. }));
         if !rate_limited && !unavailable {
+            break;
+        }
+        // A take-over between the attempts: no run starts in the session's
+        // worktree.
+        if req.lease.as_ref().is_some_and(|l| l.lost()) {
+            outcome.failure = Some(Failure::TakenOver);
             break;
         }
         let (cand_eng, cand_mod) = crate::engine::parse_model_spec(&cand, &repo.config);
@@ -1404,6 +1460,7 @@ pub fn run_metered(
         again.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         outcome = runner.run(&again);
         keep_stderr(&again, &outcome);
+        say_left_running(repo, item, &again, &outcome);
         record_usage(&outcome)?;
         current_engine = next_engine;
         current_model = cand_mod;
@@ -1428,8 +1485,9 @@ pub fn run_metered(
         req.role,
         failure.describe()
     ));
-    // A rate limit isn't the item's fault: the daemon pauses instead.
-    if matches!(failure, Failure::RateLimited { .. }) {
+    // Neither is the item's fault: for a rate limit the daemon pauses, and
+    // an item a session took over is the session's.
+    if matches!(failure, Failure::RateLimited { .. } | Failure::TakenOver) {
         return Ok(Metered::Failed {
             outcome,
             failure,
@@ -1506,6 +1564,20 @@ fn keep_stderr(req: &RunRequest, o: &RunOutcome) {
         && !o.stderr.trim().is_empty()
     {
         let _ = std::fs::write(p.with_extension("stderr"), &o.stderr);
+    }
+}
+
+/// Says that a stopped engine left something running, so a person can find it
+/// and stop it.
+fn say_left_running(repo: &Repo, item: Option<ItemId>, req: &RunRequest, o: &RunOutcome) {
+    if let Some(pid) = o.left_running {
+        repo.hall.live(&format!(
+            "{} {} run was stopped, but something {} (pid {pid}) started is still running in {}",
+            label(item),
+            req.role,
+            req.engine.as_deref().unwrap_or("claude"),
+            crate::paths::display(&req.cwd)
+        ));
     }
 }
 
@@ -2349,6 +2421,292 @@ model = "x"
         );
         let (_, info) = crate::trace::read(&stream).unwrap();
         assert!(info.ended && info.failure.is_some());
+    }
+
+    /// The Builder's run ends when a session takes its item over, long before
+    /// its time limit, and only then.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_stops_when_its_lease_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let ttl = SignedDuration::from_mins(5);
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        // With the lease, it goes on past a look at it.
+        let mut req = streaming(dir.path(), 60);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let ok = claude(dir.path(), "sleep 3; cat \"$FIX\"").run(&req);
+        assert_eq!(ok.failure, None);
+
+        let c = claude(dir.path(), "exec sleep 50");
+        let run = std::thread::spawn(move || c.run(&req));
+        crate::lease::take_over(&hall, id).unwrap();
+        let o = run.join().unwrap();
+        assert_eq!(o.failure, Some(Failure::TakenOver));
+        assert!(o.duration_ms < 30_000, "{}", o.duration_ms);
+
+        // Only the Builder gives way.
+        crate::lease::claim(&hall, id, "fixer", "d", ttl).unwrap();
+        crate::lease::take_over(&hall, id).unwrap();
+        assert!(crate::lease::current(&hall, id).is_some());
+    }
+
+    /// The wait every CLI engine (codex, antigravity, gemini, opencode,
+    /// custom) shares ends when the lease is lost, and only then.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_engine_wait_stops_when_its_lease_is_taken_over() {
+        use crate::engine::antigravity::{spawn_group, wait_output};
+        let spawn = |script: &str| {
+            let mut c = crate::process::command("sh");
+            c.args(["-c", script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            spawn_group(&mut c).unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let ttl = SignedDuration::from_mins(5);
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            role: "builder".into(),
+            timeout_secs: 3600,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..Default::default()
+        };
+        let child = spawn("echo partial; exec sleep 50");
+        let r = req.clone();
+        let run = std::thread::spawn(move || {
+            let t = Instant::now();
+            (wait_output(child, &r).unwrap(), t.elapsed())
+        });
+        crate::lease::take_over(&hall, id).unwrap();
+        let (w, took) = run.join().unwrap();
+        assert_eq!(w.stopped, Some(Failure::TakenOver));
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        // The output so far is kept, so its spend can be charged.
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
+
+        // A child that ends on its own after the take-over is taken over too.
+        let w = wait_output(spawn("exit 0"), &req).unwrap();
+        assert_eq!(w.stopped, Some(Failure::TakenOver));
+
+        // Its time limit is still a timeout.
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            timeout_secs: 1,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..req
+        };
+        let w = wait_output(spawn("exec sleep 50"), &req).unwrap();
+        assert_eq!(w.stopped, Some(Failure::Timeout));
+        // A child that ends on its own is not stopped.
+        let w = wait_output(spawn("exit 0"), &req).unwrap();
+        assert_eq!(w.stopped, None);
+    }
+
+    /// A launcher that starts the real tool as a child (npm's codex, a
+    /// sandboxed gemini, a wrapper script) is stopped whole: the stop does not
+    /// wait for the grandchild that still holds the pipes, and the output so
+    /// far is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_engine_stop_reaches_what_the_launcher_started() {
+        use crate::engine::antigravity::{spawn_group, wait_output};
+        let dir = tempfile::tempdir().unwrap();
+        // The launcher writes down the process it started.
+        let spawn = |pid: &str, before: &str| {
+            let pid = dir.path().join(pid);
+            let script = format!(
+                "echo partial; {before} sleep 50 & echo $! > '{0}.new'; mv '{0}.new' '{0}'; wait",
+                pid.display()
+            );
+            let mut c = crate::process::command("sh");
+            c.args(["-c", &script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let child = spawn_group(&mut c).unwrap();
+            let start = Instant::now();
+            while !pid.exists() {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                crate::daemon::nap(Duration::from_millis(10));
+            }
+            let started = std::fs::read_to_string(&pid).unwrap();
+            (child, started.trim().parse::<libc::pid_t>().unwrap())
+        };
+        let alive = |pid: libc::pid_t| {
+            // SAFETY: signal 0 only asks whether the process exists.
+            unsafe { libc::kill(pid, 0) == 0 }
+        };
+        // Its parent is gone, so the system reaps it: that takes a moment.
+        let dies = |pid: libc::pid_t| {
+            let start = Instant::now();
+            while alive(pid) && start.elapsed() < Duration::from_secs(10) {
+                crate::daemon::nap(Duration::from_millis(10));
+            }
+            !alive(pid)
+        };
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let ttl = SignedDuration::from_mins(5);
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            role: "builder".into(),
+            timeout_secs: 3600,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..Default::default()
+        };
+        let (child, tool) = spawn("a", "");
+        let r = req.clone();
+        let run = std::thread::spawn(move || {
+            let t = Instant::now();
+            (wait_output(child, &r).unwrap(), t.elapsed())
+        });
+        crate::lease::take_over(&hall, id).unwrap();
+        let (w, took) = run.join().unwrap();
+        assert_eq!(w.stopped, Some(Failure::TakenOver));
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        assert!(dies(tool), "the launcher's child goes on working");
+        assert_eq!(w.left_running, None);
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
+
+        // The time limit reaches it too.
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            timeout_secs: 1,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..req
+        };
+        let (child, tool) = spawn("b", "");
+        let t = Instant::now();
+        let w = wait_output(child, &req).unwrap();
+        assert_eq!(w.stopped, Some(Failure::Timeout));
+        assert!(t.elapsed() < Duration::from_secs(30));
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
+        assert!(dies(tool), "the launcher's child goes on working");
+        assert_eq!(w.left_running, None);
+
+        // One that left the group keeps the pipes, but not the wait.
+        let (child, tool) = spawn("c", "perl -e 'setpgrp(0, 0); exec @ARGV'");
+        let t = Instant::now();
+        let w = wait_output(child, &req).unwrap();
+        let took = t.elapsed();
+        let left = alive(tool);
+        // SAFETY: a plain signal to the process this test started.
+        unsafe { libc::kill(tool, libc::SIGKILL) };
+        assert!(left, "it was meant to outlive the stop");
+        assert!(w.left_running.is_some());
+        assert_eq!(w.stopped, Some(Failure::Timeout));
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
+    }
+
+    /// A Builder on a custom CLI engine, run through `MultiRunner`: a
+    /// take-over stops it and the run is recorded as taken over.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_engine_builder_run_stops_when_the_item_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
+        let mut req = streaming(dir.path(), 3600);
+        req.role = "builder".into();
+        req.engine = Some("slow".into());
+        req.custom_engines.insert(
+            "slow".into(),
+            crate::config::CustomEngine {
+                command: "sh".into(),
+                args: vec!["-c".into(), "exec sleep 50".into(), "{prompt}".into()],
+                prompt_mode: crate::config::CustomPromptMode::Arg,
+                output_mode: crate::config::CustomOutputMode::Text,
+                sandbox: true,
+            },
+        );
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let r = req.clone();
+        let run = std::thread::spawn(move || {
+            let t = Instant::now();
+            (crate::engine::MultiRunner.run(&r), t.elapsed())
+        });
+        crate::lease::take_over(&hall, id).unwrap();
+        let (o, took) = run.join().unwrap();
+        assert_eq!(o.failure, Some(Failure::TakenOver));
+        assert!(took < Duration::from_secs(30), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_with_a_lease_still_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
+        let mut req = streaming(dir.path(), 1);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let runner = claude(dir.path(), "exec sleep 50");
+        let o = runner.run(&req);
+        assert_eq!(o.failure, Some(Failure::Timeout));
+        assert!(o.duration_ms < 30_000, "{}", o.duration_ms);
+        assert!(crate::lease::current(&hall, id).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_take_over_before_the_time_limit_is_not_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
+        crate::lease::take_over(&hall, id).unwrap();
+        let mut req = streaming(dir.path(), 1);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let o = claude(dir.path(), "exec sleep 50").run(&req);
+        assert_eq!(o.failure, Some(Failure::TakenOver));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_ends_after_the_take_over_was_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l =
+            crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5)).unwrap();
+        crate::lease::take_over(&hall, id).unwrap();
+        let mut req = streaming(dir.path(), 60);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        // It exits at once, before the first look at the lease.
+        let o = claude(dir.path(), "cat \"$FIX\"").run(&req);
+        assert_eq!(o.failure, Some(Failure::TakenOver));
+    }
+
+    #[test]
+    fn a_stopped_run_is_priced_from_its_assistant_events() {
+        let text = concat!(
+            r#"{"type":"assistant","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":1000000,"output_tokens":0}}}"#,
+            "\n",
+            r#"{"type":"assistant","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":1000000,"output_tokens":0}}}"#,
+            "\n"
+        );
+        let u = crate::usage::stream_usage(text, "workshop", "builder");
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].source, "headless");
+        assert_eq!(u[0].role, "builder");
+        assert_eq!(u[0].requests, 1);
+        assert!((u[0].cost_usd - 2.0).abs() < 1e-9, "{}", u[0].cost_usd);
     }
 
     #[cfg(unix)]

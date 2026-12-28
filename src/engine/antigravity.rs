@@ -68,7 +68,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         cmd.env(k, v);
     }
 
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_group(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             return failed_with_stream(
@@ -83,31 +83,18 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         }
     };
 
-    if via_stdin && let Some(mut stdin) = child.stdin.take() {
+    if via_stdin && let Some(mut stdin) = child.stdin() {
         let body = prompt.clone();
         std::thread::spawn(move || {
             let _ = stdin.write_all(body.as_bytes());
         });
     }
 
-    let waited = if req.timeout_secs == 0 {
-        child.wait_with_output().map(Some)
-    } else {
-        wait_output(child, Duration::from_secs(req.timeout_secs))
-    };
+    let waited = wait_output(child, req);
 
     let elapsed = ms(start);
-    let output = match waited {
-        Ok(Some(o)) => o,
-        Ok(None) => {
-            return failed_with_stream(
-                req,
-                Failure::Timeout,
-                String::new(),
-                String::new(),
-                elapsed,
-            );
-        }
+    let waited = match waited {
+        Ok(w) => w,
         Err(e) => {
             return failed_with_stream(
                 req,
@@ -121,9 +108,15 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         }
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let outcome = parse_stream(req, &stdout, &stderr, output.status.code(), elapsed);
+    let stdout = String::from_utf8_lossy(&waited.output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&waited.output.stderr).into_owned();
+    let outcome = waited.mark(parse_stream(
+        req,
+        &stdout,
+        &stderr,
+        waited.output.status.code(),
+        elapsed,
+    ));
     write_stream_file(req, &outcome);
     outcome
 }
@@ -286,6 +279,7 @@ pub fn parse_stream(
             exit_code,
             duration_ms,
             failure: Some(Failure::RateLimited { until }),
+            left_running: None,
         };
     }
 
@@ -355,46 +349,167 @@ pub fn parse_stream(
         exit_code,
         duration_ms,
         failure,
+        left_running: None,
     }
 }
 
-pub(crate) fn wait_output(
-    mut child: std::process::Child,
-    timeout: Duration,
-) -> std::io::Result<Option<std::process::Output>> {
+/// What a CLI engine's child left behind: its output (partial when it was
+/// stopped), and why it was stopped, if it was.
+pub(crate) struct Waited {
+    pub output: std::process::Output,
+    /// `TakenOver` when the lease was lost (even if the child ended on its
+    /// own just after), `Timeout` when the time limit killed it.
+    pub stopped: Option<Failure>,
+    /// The stopped child's pid, when something it started left its group and
+    /// still held its output after the stop.
+    pub left_running: Option<u32>,
+}
+
+impl Waited {
+    /// Sets the stop reason on the parsed outcome, so spend from the partial
+    /// output is still charged and a taken-over run is never a failed one.
+    pub(crate) fn mark(&self, mut outcome: RunOutcome) -> RunOutcome {
+        if let Some(f) = &self.stopped {
+            outcome.failure = Some(f.clone());
+        }
+        outcome.left_running = self.left_running;
+        outcome
+    }
+}
+
+/// A CLI engine's child, in its own process group. Only [`spawn_group`] makes
+/// one and [`wait_output`] takes nothing else, so no engine can skip it.
+pub(crate) struct Group(std::process::Child);
+
+impl Group {
+    pub(crate) fn stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.0.stdin.take()
+    }
+}
+
+/// Starts a CLI engine in its own process group, so a stop reaches what the
+/// launcher started (npm's codex, a sandboxed gemini, a wrapper script).
+pub(crate) fn spawn_group(cmd: &mut std::process::Command) -> std::io::Result<Group> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map(Group)
+}
+
+/// Kills the child and everything it started.
+fn kill_group(child: &std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: plain signal to the group `spawn_group` made; a pid that is not a
+    // group leader just fails.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = crate::process::command("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Waits for the child and collects its output, for every CLI engine. A child
+/// that outlives its time limit or its lease is killed; the lease is looked
+/// at every few seconds, and once more when the child ends.
+pub(crate) fn wait_output(Group(mut child): Group, req: &RunRequest) -> std::io::Result<Waited> {
     use std::io::Read;
     use wait_timeout::ChildExt;
+    let start = Instant::now();
+    let limit = (req.timeout_secs > 0).then(|| Duration::from_secs(req.timeout_secs));
 
-    let out_h = child.stdout.take().map(|mut o| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = o.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_h = child.stderr.take().map(|mut e| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = e.read_to_end(&mut buf);
-            buf
-        })
-    });
+    // The readers fill shared buffers, so a descendant that still holds the
+    // pipes after a stop cannot hold the wait: what was read is taken.
+    type Shared = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+    fn reader(mut p: impl Read + Send + 'static) -> (Shared, std::thread::JoinHandle<()>) {
+        let buf: Shared = Default::default();
+        let b = buf.clone();
+        let h = std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = p.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut g) = b.lock() {
+                    g.extend_from_slice(&chunk[..n]);
+                }
+            }
+        });
+        (buf, h)
+    }
+    let out_h = child.stdout.take().map(reader);
+    let err_h = child.stderr.take().map(reader);
 
-    let status = match child.wait_timeout(timeout)? {
-        Some(s) => s,
-        None => {
+    let lost = || req.lease.as_ref().is_some_and(|l| l.lost());
+    let mut stopped = None;
+    let status = loop {
+        let left = match limit {
+            Some(l) => match l.checked_sub(start.elapsed()) {
+                Some(left) if !left.is_zero() => left,
+                _ => Duration::ZERO,
+            },
+            None => crate::runner::LEASE_POLL,
+        };
+        // Without a lease and without a limit, wait as long as it takes.
+        let slice = if req.lease.is_some() {
+            left.min(crate::runner::LEASE_POLL)
+        } else {
+            left
+        };
+        let waited = if limit.is_none() && req.lease.is_none() {
+            child.wait().map(Some)?
+        } else {
+            child.wait_timeout(slice)?
+        };
+        if let Some(s) = waited {
+            if lost() {
+                stopped = Some(Failure::TakenOver);
+            }
+            break s;
+        }
+        let gone = lost();
+        if gone || limit.is_some_and(|l| start.elapsed() >= l) {
+            stopped = Some(if gone {
+                Failure::TakenOver
+            } else {
+                Failure::Timeout
+            });
+            kill_group(&child);
             let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
+            break child.wait()?;
         }
     };
-    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    Ok(Some(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    }))
+    // After a stop, give the readers a moment, then take what they have.
+    let grace = Instant::now() + Duration::from_secs(2);
+    let mut left_running = None;
+    let mut take = |h: Option<(Shared, std::thread::JoinHandle<()>)>| {
+        let Some((buf, h)) = h else {
+            return Vec::new();
+        };
+        while !h.is_finished() && (stopped.is_none() || Instant::now() < grace) {
+            crate::daemon::nap(Duration::from_millis(10));
+        }
+        if !h.is_finished() {
+            left_running = Some(child.id());
+        }
+        buf.lock().map(|g| g.clone()).unwrap_or_default()
+    };
+    let stdout = take(out_h);
+    let stderr = take(err_h);
+    Ok(Waited {
+        output: std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        stopped,
+        left_running,
+    })
 }
 
 pub(crate) fn write_stream_file(req: &RunRequest, outcome: &RunOutcome) {
@@ -420,6 +535,7 @@ pub(crate) fn failed_with_stream(
         exit_code: None,
         duration_ms,
         failure: Some(failure),
+        left_running: None,
     };
     write_stream_file(req, &outcome);
     outcome

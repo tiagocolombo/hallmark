@@ -504,3 +504,32 @@ fn config_shows_and_changes_the_autopilot() {
     let unset = ["config", "unset", "autopilot"];
     assert_eq!(entry(&unset), is("autopilot", "default", true));
 }
+
+/// Only a project hall made builds its backlog by itself (ADR 0084).
+#[test]
+fn the_builder_is_on_in_new_projects_only() {
+    let env = env();
+    let get = |dir: &std::path::Path, key: &str| {
+        let r = env.hall(dir, &["config", "get", key]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        r.json["entries"][0]["value"].clone()
+    };
+    let r = env.hall(&env.root, &["project", "new", "fresh"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let fresh = std::path::PathBuf::from(r.json["project"]["path"].as_str().unwrap());
+    assert_eq!(get(&fresh, "builder"), true);
+    assert_eq!(get(&fresh, "budget.per_item"), "2M");
+    // It is in the first commit, for every clone.
+    let config = git(&fresh, &["show", "HEAD:.hallmark.toml"]);
+    assert!(config.contains("builder = true"), "{config}");
+
+    for (name, args) in [("one", vec!["init"]), ("two", vec!["project", "add", "."])] {
+        let dir = env.root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let r = env.hall(&dir, &args);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        assert_eq!(get(&dir, "builder"), false, "{name}");
+    }
+}

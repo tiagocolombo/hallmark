@@ -20,6 +20,7 @@ use crate::output::{Mode, Render, Response};
 use crate::paths;
 use crate::plans::{self, Plan};
 use crate::repo::{Repo, actor};
+use crate::settings::Scope;
 
 use super::init::{Autopilot, MemoryPlace, Origin, RegisteredRepo, Registry, Target};
 
@@ -387,6 +388,13 @@ fn new(
         Mode::Json,
         false,
     )?;
+    // A project hall made builds its own backlog (ADR 0084). A build can
+    // spend the default cap before its first review, so an item gets more.
+    let config = dir.join(crate::config::FILE_NAME);
+    for (key, value) in [("builder", true.into()), ("budget.per_item", "2M".into())] {
+        let value: toml_edit::Value = value;
+        super::config::write(Scope::Repo, &config, key, Some(value))?;
+    }
     let repo = Repo::discover(&dir)?;
     if let Some(b) = &brief {
         let path = repo.hall.root.join(BRIEF);

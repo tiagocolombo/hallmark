@@ -431,6 +431,173 @@ fn retry_says_when_the_item_is_no_longer_the_builders() {
     assert!(r.stdout.contains("Builder won't build it"), "{}", r.stdout);
 }
 
+/// A session that opens the item while the Builder works on it stops the
+/// run. `env -u`: it must not look like the run's own session.
+#[cfg(unix)]
+#[test]
+fn a_session_takes_the_item_over_from_a_running_builder() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let before = git(&wt, &["rev-parse", "HEAD"]);
+    let input = env.repo.join(".git/joins.json");
+    let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+    std::fs::write(&input, session.to_string()).unwrap();
+    let joins = format!(
+        "env -u HALL_HEADLESS -u HALL_ACTOR {{hall}} hook session-start < \"{}\"",
+        input.display()
+    );
+    let run = json!({
+        "role": "builder",
+        "files": {"retry.rs": "fn retry() {}\n"},
+        "run": ["git add -A", "git commit -qm \"feat: retry\"", joins],
+    });
+    let script = env.script(json!([run]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("a session took it over"), "{step}");
+
+    // Its commit stays, it is no failure, and the lease is gone.
+    let log = git(&wt, &["log", "--format=%s", &format!("{before}..HEAD")]);
+    assert_eq!(log, "feat: retry");
+    assert_eq!(state(&env, &id), "development");
+    assert!(events(&env, &id, "run_failed").is_empty());
+    assert!(events(&env, &id, "held").is_empty());
+    assert!(
+        !env.repo
+            .join(format!(".git/hallmark/leases/{id}.json"))
+            .exists()
+    );
+
+    // The item is the session's: no other run starts.
+    assert_eq!(pass(&env, &script)["progress"], "idle");
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn no_fallback_runs_once_a_session_took_the_item_over() {
+    let env = on();
+    set_config(&env, "engines.fallback", "[\"codex:gpt-5\"]");
+    let (id, wt) = env.new_item("Retry webhooks");
+    let input = env.repo.join(".git/joins.json");
+    let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+    std::fs::write(&input, session.to_string()).unwrap();
+    let joins = format!(
+        "env -u HALL_HEADLESS -u HALL_ACTOR {{hall}} hook session-start < \"{}\"",
+        input.display()
+    );
+    // The session joins, and then the run reaches the plan limit.
+    let script = env.script(json!([
+        {"role": "builder", "run": [joins], "fail": "rate_limit"},
+        builds(),
+    ]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("a session took it over"), "{step}");
+    let calls = env.fake_calls();
+    assert_eq!(calls[0]["fallbacks"], json!(["codex:gpt-5"]));
+    assert_eq!(calls.len(), 1, "no run starts in the session's worktree");
+    assert!(!wt.join("retry.rs").exists());
+    assert!(events(&env, &id, "run_failed").is_empty());
+}
+
+/// The real adapters, each with a launcher for its CLI: it starts a tool in
+/// its group and one that leaves it, and a session joins while they run.
+#[cfg(unix)]
+#[test]
+fn a_session_takes_the_item_over_from_codex_and_antigravity() {
+    use std::os::unix::fs::PermissionsExt;
+    for (engine, var) in [("codex", "HALL_CODEX"), ("antigravity", "HALL_ANTIGRAVITY")] {
+        let env = on();
+        set_config(&env, "roles.build.engine", &format!("\"{engine}\""));
+        let (id, wt) = env.new_item("Retry webhooks");
+        let input = env.root.join("joins.json");
+        let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+        std::fs::write(&input, session.to_string()).unwrap();
+        let ran = env.root.join("ran");
+        let (tool, stray) = (env.root.join("tool"), env.root.join("stray"));
+        let cli = env.root.join("fake-cli");
+        let body = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho ran >> \"{}\"\n\
+             sleep 50 &\necho $! > \"{}\"\n\
+             perl -e 'setpgrp(0, 0); exec @ARGV' sleep 50 &\necho $! > \"{}\"\n\
+             env -u HALL_HEADLESS -u HALL_ACTOR \"{}\" hook session-start < \"{}\"\nwait\n",
+            ran.display(),
+            tool.display(),
+            stray.display(),
+            env!("CARGO_BIN_EXE_hall"),
+            input.display()
+        );
+        std::fs::write(&cli, body).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+        let out = env
+            .cmd(&env.repo)
+            .env(var, &cli)
+            .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+            .env("HALL_WORKER_NOW", now.to_string())
+            .args(["daemon", "run", "--once", "--only", "builder"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let signal = |sig: &str, pid: &Path| {
+            let pid = std::fs::read_to_string(pid).unwrap();
+            let mut kill = std::process::Command::new("kill");
+            kill.args([sig, pid.trim()])
+                .stderr(std::process::Stdio::null());
+            kill.status().unwrap().success()
+        };
+        // Stopped here, whatever the test finds.
+        let strayed = signal("-KILL", &stray);
+        let start = std::time::Instant::now();
+        while signal("-0", &tool) && start.elapsed() < Duration::from_secs(10) {
+            hallmark::daemon::nap(Duration::from_millis(20));
+        }
+        assert!(!signal("-0", &tool), "{engine}: its tool goes on working");
+        assert!(strayed, "{engine}: it was meant to outlive the stop");
+        let live = std::fs::read_to_string(env.repo.join(".git/hallmark/live.log")).unwrap();
+        let line = format!("{id} builder run was stopped, but something {engine} (pid ");
+        assert!(live.contains(&line), "{engine}: {live}");
+        assert_eq!(
+            std::fs::read_to_string(&ran).unwrap_or_default(),
+            "ran\n",
+            "{engine}: {said}"
+        );
+        assert!(said.contains("a session took it over"), "{engine}: {said}");
+        assert_eq!(events(&env, &id, "session_bound").len(), 1, "{engine}");
+        assert!(events(&env, &id, "run_failed").is_empty(), "{engine}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_proposed_before_a_session_took_over_still_counts_as_built() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    append(
+        &env,
+        &id,
+        "you",
+        Body::PulledBack {
+            reason: Some("rename the flag to --cap".into()),
+        },
+    );
+    let input = env.repo.join(".git/joins.json");
+    let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+    std::fs::write(&input, session.to_string()).unwrap();
+    let joins = format!(
+        "env -u HALL_HEADLESS -u HALL_ACTOR {{hall}} hook session-start < \"{}\"",
+        input.display()
+    );
+    let mut run = builds();
+    run["run"].as_array_mut().unwrap().push(json!(joins));
+    let script = env.script(json!([run]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("built"), "{step}");
+    assert!(!what(&step).contains("took it over"), "{step}");
+    assert_eq!(events(&env, &id, "session_bound").len(), 1);
+    assert_eq!(state(&env, &id), "checks");
+    assert_words_given(&env, &id);
+}
+
 #[test]
 fn never_two_runs_on_one_item() {
     let env = on();

@@ -409,7 +409,15 @@ request, its acceptance criteria and the Lead's advice. The run commits as it
 goes and ends with `hall propose-ready`, and the review loop takes it from
 there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
 
-- **Off by default.** It spends model usage with nobody watching.
+- **Off by default**, since it spends model usage with nobody watching.
+  `hall project new` turns it on in the project it makes, with
+  `per_item = "2M"`; `hall init` and `hall project add` leave it off.
+- **You can take over:** open a Claude Code session in the item's worktree
+  while the Builder works on it, and its run stops within seconds. Its commits
+  stay on the branch, and what it hadn't committed stays in the worktree. It
+  doesn't count as a failed run, and the item is the session's from then on.
+  If something another engine started is still running after the stop, the live
+  log says so, with the engine's pid.
 - **What it leaves alone:** an item any Claude Code session has worked on, one
   you or your session pulled back without a reason (`p` in the terminal app
   gives none) or reopened, an adopted branch, the parallel parts of a split
@@ -421,7 +429,7 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   `.hallmark/skills/hallmark/SKILL.md`, as your session does.
 - **Budget:** a build counts toward the item's `per_item`. One over about $2
   can spend the default `800k` before the first review, which holds the item:
-  set `per_item = "2M"` when you turn the Builder on.
+  set `per_item = "2M"` when you turn the Builder on yourself.
 - **One item at a time** in each repo.
 - **The same limits as the fixer:** its sandbox, `dev_commands`, the budgets
   and the pauses. A run may cost $5 and take 60 minutes; `[budget.build]`

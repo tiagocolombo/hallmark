@@ -8,14 +8,14 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::Value;
 
 use crate::config::{CustomEngine, CustomOutputMode, CustomPromptMode, Tool};
-use crate::engine::antigravity::{failed_with_stream, wait_output, write_stream_file};
+use crate::engine::antigravity::{failed_with_stream, spawn_group, wait_output, write_stream_file};
 use crate::engine::{
     build_print_result, compose_prompt, schema, trace_init, trace_result, trace_text,
 };
@@ -202,7 +202,7 @@ fn run_cli_and_parse(
         cmd.env(k, v);
     }
 
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_group(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             return failed_with_stream(
@@ -218,7 +218,7 @@ fn run_cli_and_parse(
     };
 
     if let Some(body) = stdin_body
-        && let Some(mut stdin) = child.stdin.take()
+        && let Some(mut stdin) = child.stdin()
     {
         let owned = body.clone();
         std::thread::spawn(move || {
@@ -226,24 +226,11 @@ fn run_cli_and_parse(
         });
     }
 
-    let waited = if req.timeout_secs == 0 {
-        child.wait_with_output().map(Some)
-    } else {
-        wait_output(child, Duration::from_secs(req.timeout_secs))
-    };
+    let waited = wait_output(child, req);
 
     let elapsed = ms(start);
-    let output = match waited {
-        Ok(Some(o)) => o,
-        Ok(None) => {
-            return failed_with_stream(
-                req,
-                Failure::Timeout,
-                String::new(),
-                String::new(),
-                elapsed,
-            );
-        }
+    let waited = match waited {
+        Ok(w) => w,
         Err(e) => {
             return failed_with_stream(
                 req,
@@ -257,17 +244,17 @@ fn run_cli_and_parse(
         }
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let outcome = parse_generic_output(
+    let stdout = String::from_utf8_lossy(&waited.output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&waited.output.stderr).into_owned();
+    let outcome = waited.mark(parse_generic_output(
         req,
         &stdout,
         &stderr,
-        output.status.code(),
+        waited.output.status.code(),
         elapsed,
         label,
         output_mode,
-    );
+    ));
     write_stream_file(req, &outcome);
     outcome
 }
@@ -365,6 +352,7 @@ pub fn parse_generic_output(
             exit_code,
             duration_ms,
             failure: Some(Failure::RateLimited { until }),
+            left_running: None,
         };
     }
 
@@ -426,6 +414,7 @@ pub fn parse_generic_output(
         exit_code,
         duration_ms,
         failure,
+        left_running: None,
     }
 }
 

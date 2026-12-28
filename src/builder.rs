@@ -51,12 +51,12 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     }
     let ttl =
         SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Builder).max(60) + 600);
-    let Some((item, _)) = lease::claim_next(repo, ACTOR, &ctx.holder, ttl, None)? else {
+    let Some((item, held)) = lease::claim_next(repo, ACTOR, &ctx.holder, ttl, None)? else {
         return Ok(Progress::Idle);
     };
     // Folded fresh under the lease: a session may have joined since.
     let r = if buildable(&item, &[], crate::worker::now()) {
-        work(ctx, &item)
+        work(ctx, &item, &held)
     } else {
         Ok(Progress::Idle)
     };
@@ -64,7 +64,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     r
 }
 
-fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
+fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
     let wt = PathBuf::from(&item.worktree);
@@ -109,6 +109,7 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     req.permission_mode = Some("acceptEdits".into());
     req.allowed_tools = tools(&repo.config.run_commands());
     req.env.extend(crate::fixer::path_with_hall());
+    req.lease = Some(lease::Watch::new(&repo.hall, held));
     let run = runner::run_metered(repo, ctx.runner, Some(id), &req)?;
     match &run {
         Metered::Blocked(stop) => return Ok(stop.progress()),
@@ -123,6 +124,13 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         }
         _ => {}
     }
+    let taken = matches!(
+        &run,
+        Metered::Failed {
+            failure: Failure::TakenOver,
+            ..
+        }
+    );
     // The item moving is what counts, even when the run then failed.
     let now = repo.hall.load_item(id)?;
     let proposed = now.state != State::Development;
@@ -136,6 +144,11 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             Some(sha) => format!("{id} built and sent to review at {}", short(sha)),
             None => format!("{id} built; it waits for your call"),
         }));
+    }
+    if taken {
+        return Ok(Progress::worked(format!(
+            "{id}: a session took it over, so the Builder stopped"
+        )));
     }
     match run {
         // `run_metered` recorded it, and held the item on the second.

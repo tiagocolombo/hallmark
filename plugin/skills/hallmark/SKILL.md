@@ -113,7 +113,11 @@ that item first). It has no worktree, so there is nothing to edit yet.
 
 On a project whose level is `autopilot` (`hall project new` makes them so),
 the daemon starts backlog items by itself within `[plan] wip`, so one may be
-started soon; a session still has to build it in its worktree.
+started soon. Where the Builder is on (`hall config get builder`; `hall project
+new` turns it on), it builds a started item that no session works on, and
+opening a session in that item's worktree takes it over and stops the
+Builder's run, so do that only when the human wants to build it themselves.
+Where the Builder is off, a session still has to build it.
 `hall config get autopilot` shows the level; say so when you add to the
 backlog there. `hall config set autopilot assisted` keeps items
 waiting: run it only when the human asks.

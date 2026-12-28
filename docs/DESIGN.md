@@ -642,14 +642,18 @@ non-`claude` fixer engine are not confined.
 - can dispute a finding with a reason;
 - can never approve.
 
-**The Builder** (ADR 0084, off unless `builder = true`). `agents/builder.md`:
+**The Builder** (ADR 0084, off unless `builder = true`, which `hall project
+new` writes). `agents/builder.md`:
 
 - develops an item in development that no session has worked on, one at a
   time, in the item's worktree;
 - gets the request, the criteria and the Lead's advice;
 - commits as it goes and ends with `hall propose-ready`. A run that ends
   without it failed, and the second failure in a row holds the item;
-- can never approve, and runs under the fixer's sandbox rules.
+- can never approve, and runs under the fixer's sandbox rules;
+- gives way to a session: binding one ends the Builder's lease
+  (`lease::take_over`), and the runner, which looks at that file every two
+  seconds, stops the run. No `run_failed` is recorded.
 
 An item records that a session joined it, or that you took it back (a
 pull-back without a reason, a reopen), as `attended`, so an idle tick reads
@@ -670,6 +674,11 @@ write), turns, duration and list-price cost.
   - `modelUsage` is the source of truth; the top-level `usage` can be zero or
     partial.
   - `num_turns`, `duration_ms` and `session_id` come from the top level.
+  - A run stopped before its result line (taken over by a session, timed
+    out, crashed) is charged from its stream's assistant events instead: one
+    count per message id, priced from the list-price table. It counts toward
+    `per_item` and the daily cap. Output tokens in those events are partial,
+    so the figure is a floor.
 - **Interactive sessions.**
   - The `Stop` hook reads the new `message.usage` entries from the session
     transcript.
