@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::init::{Autopilot, Registry};
+use super::init::{Autopilot, RegisteredRepo, Registry, Target};
 use crate::cli::{ConfigAction, ConfigArgs};
 use crate::config::{self, Tool, UserConfig};
 use crate::error::{ErrorCode, HallError, Result};
@@ -334,12 +334,9 @@ fn list(cwd: &Path, prefix: Option<&str>, user: bool) -> Result<Response> {
             .collect();
         out.extend(entries(&f, Scope::Repo, &keys));
     }
-    if let Some(r) = f
-        .repo
-        .as_ref()
-        .filter(|_| repo_scope && matches(&autopilot_key()))
-    {
-        out.push(autopilot_entry(r));
+    if let Some(r) = f.repo.as_ref().filter(|_| repo_scope) {
+        let keys = project_keys().into_iter().filter(matches);
+        out.extend(keys.map(|k| project_entry(r, k)));
     }
     let keys: Vec<Key> = settings::keys(Scope::User)
         .into_iter()
@@ -363,33 +360,59 @@ fn list(cwd: &Path, prefix: Option<&str>, user: bool) -> Result<Response> {
     Ok(Response::new(f.out("list", false, out), next))
 }
 
-/// The project's autopilot level is a setting too, but it lives in the
-/// project registry (ADR 0080), not in a file someone else's clone reads.
+/// Settings of the project rather than of its code: they live in the project
+/// registry (ADR 0080), not in a file someone else's clone reads.
 const AUTOPILOT: &str = "autopilot";
+const TARGET: &str = "target";
 
-fn autopilot_key() -> Key {
-    Key {
-        key: AUTOPILOT.into(),
+fn project_keys() -> [Key; 2] {
+    let key = |key: &str, help: &str, values: &[&str]| Key {
+        key: key.into(),
         kind: Kind::Choice,
-        help: Some(
+        help: Some(help.into()),
+        values: values.iter().map(|v| v.to_string()).collect(),
+    };
+    [
+        key(
+            AUTOPILOT,
             "Who starts backlog items: on autopilot the daemon does, within plan.wip; on \
-             assisted and manual you do (ADR 0084)"
-                .into(),
+             assisted and manual you do (ADR 0084)",
+            &["manual", "assisted", "autopilot"],
         ),
-        values: ["manual", "assisted", "autopilot"].map(String::from).into(),
-    }
+        key(
+            TARGET,
+            "Where finished work goes: github, a pull request made by the ship command; \
+             local, merged into the base on this machine, for a project without an \
+             `origin` remote (ADR 0083)",
+            &["local", "github"],
+        ),
+    ]
 }
 
-fn autopilot_entry(repo: &Repo) -> Entry {
-    let k = autopilot_key();
-    let level = crate::autopilot::level(repo);
-    let chosen = Registry::load()
-        .by_path(&repo.main_root)
-        .is_some_and(|r| r.autopilot != r.origin.autopilot());
+fn project_key(name: &str) -> Option<Key> {
+    project_keys().into_iter().find(|k| k.key == name.trim())
+}
+
+fn project_entry(repo: &Repo, k: Key) -> Entry {
+    let reg = Registry::load();
+    let r = reg.by_path(&repo.main_root);
+    let (value, chosen) = if k.key == TARGET {
+        // What the project does, not what was stored: an inferred `local`
+        // still ships with the ship command.
+        let target = match r {
+            None => Target::Github,
+            Some(_) if reg.ships_locally(&repo.main_root) => Target::Local,
+            Some(_) => Target::Github,
+        };
+        (json!(target), r.is_some_and(|r| r.target_chosen))
+    } else {
+        let chosen = r.is_some_and(|r| r.autopilot != r.origin.autopilot());
+        (json!(crate::autopilot::level(repo)), chosen)
+    };
     Entry {
         key: k.key,
         scope: Scope::Repo,
-        value: serde_json::to_value(level).unwrap_or_default(),
+        value,
         source: if chosen { "project" } else { "default" }.into(),
         kind: k.kind,
         help: k.help,
@@ -397,38 +420,68 @@ fn autopilot_entry(repo: &Repo) -> Entry {
     }
 }
 
-/// `hall config get|set|unset autopilot`; `value` as in [`set`].
-fn autopilot(cwd: &Path, action: &str, value: Option<&[String]>) -> Result<Response> {
+/// `hall config get|set|unset` of a project's setting; `value` as in [`set`].
+fn project_setting(
+    cwd: &Path,
+    action: &str,
+    key: Key,
+    value: Option<&[String]>,
+) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
+    let root = &repo.main_root;
     let mut changed = false;
     if action != "get" {
         repo.require_init()?;
-        let level = value
-            .map(|v| settings::parse(&autopilot_key(), v))
+        let see = format!("hall config get {}", key.key);
+        let value = value
+            .map(|v| settings::parse(&key, v))
             .transpose()
-            .map_err(|e| HallError::usage(e).next(["hall config get autopilot"]))?
-            .and_then(|v| v.as_str().map(str::to_string))
-            .and_then(|s| serde_json::from_value::<Autopilot>(s.into()).ok());
-        changed = Registry::update(&repo.main_root, |r| {
-            r.autopilot = level.unwrap_or(r.origin.autopilot());
-        })?
-        .ok_or_else(|| {
+            .map_err(|e| HallError::usage(e).next([see.as_str()]))?
+            .and_then(|v| Some(json!(v.as_str()?)));
+        let change: Box<dyn FnOnce(&mut RegisteredRepo)> = if key.key == TARGET {
+            let target: Option<Target> = value.and_then(|v| serde_json::from_value(v).ok());
+            if target == Some(Target::Local) && crate::git::has_github_remote(root) {
+                return Err(HallError::usage(
+                    "this project has a GitHub remote, so its work ships there as pull \
+                     requests; `local` is for a project without one",
+                )
+                .next([see.as_str(), "git remote -v"]));
+            }
+            if target == Some(Target::Local)
+                && crate::git::ok(root, &["remote", "get-url", "origin"])
+            {
+                return Err(HallError::usage(
+                    "this project has an `origin` remote, which new work starts from; \
+                     `local` is for a project without one",
+                )
+                .next([see.as_str(), "git remote -v"]));
+            }
+            Box::new(move |r| {
+                r.target = target.unwrap_or_else(|| Target::inferred(root));
+                r.target_chosen = target.is_some();
+            })
+        } else {
+            let level: Option<Autopilot> = value.and_then(|v| serde_json::from_value(v).ok());
+            Box::new(move |r| r.autopilot = level.unwrap_or(r.origin.autopilot()))
+        };
+        changed = Registry::update(root, change)?.ok_or_else(|| {
             HallError::usage("this repository isn't a registered project").next([format!(
                 "hall project add {}",
-                super::new::shell_quote(&paths::display(&repo.main_root))
+                super::new::shell_quote(&paths::display(root))
             )])
         })?;
     }
-    let e = vec![autopilot_entry(&repo)];
+    let next = format!("hall config set {} <{}>", key.key, key.values.join("|"));
+    let e = vec![project_entry(&repo, key)];
     Ok(Response::new(
         Files::load(cwd).out(action, changed, e),
-        vec!["hall config set autopilot <level>".to_string()],
+        vec![next],
     ))
 }
 
 fn get(cwd: &Path, name: &str, user: bool) -> Result<Response> {
-    if name.trim() == AUTOPILOT && !user {
-        return autopilot(cwd, "get", None);
+    if let Some(key) = project_key(name).filter(|_| !user) {
+        return project_setting(cwd, "get", key, None);
     }
     let (scope, key) = route(cwd, name, user)?;
     let f = Files::load(cwd);
@@ -458,8 +511,8 @@ fn set(cwd: &Path, name: &str, value: Option<&[String]>, user: bool) -> Result<R
         )
         .next(["hall config list"]));
     }
-    if name.trim() == AUTOPILOT && !user {
-        return autopilot(cwd, action, value);
+    if let Some(key) = project_key(name).filter(|_| !user) {
+        return project_setting(cwd, action, key, value);
     }
     let (scope, key) = route(cwd, name, user)?;
     let parsed = value

@@ -167,6 +167,7 @@ expression: keys
   "repo verify_exec bool",
   "repo worktree string",
   "repo autopilot choice",
+  "repo target choice",
   "user projects.root string",
   "user tools.antigravity string",
   "user tools.cargo string",

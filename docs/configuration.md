@@ -44,12 +44,20 @@ defaults, along with keys only it has, such as `tools.*`. In Claude Code, ask
 Claude to "set up Hallmark" and the
 `hallmark-setup` skill walks you through the same questions.
 
-`autopilot` is the one key kept in neither file: who starts backlog items
-(`manual`, `assisted` or `autopilot`) belongs to the project on your machine,
-so `hall config set autopilot <level>` writes it to the project registry
-([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)). On
-`autopilot` the daemon starts them, within `[plan] wip`; on the other two,
-you do.
+Two keys are kept in neither file, because they belong to the project on your
+machine. `hall config` writes them to the project registry:
+
+- `autopilot`: who starts backlog items (`manual`, `assisted` or `autopilot`,
+  [ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)). On
+  `autopilot` the daemon starts them, within `[plan] wip`; on the other two,
+  you do.
+- `target`: where finished work goes
+  ([ADR 0083](decisions/0083-shipping-targets.md)). `github` ships with the
+  `ship` command; `local` merges it into the base on this machine, and is
+  refused while the repository has an `origin` remote. A repository you added
+  ships with its `ship` command until you set `target` to `local`; adding an
+  `origin` later sends its work to the `ship` command again; `hall
+  config unset target` goes back to that.
 
 ## Defaults
 

@@ -30,11 +30,15 @@ and `hall web` read (ADR 0080).
   kept (`memory`), and whether it was `created` or `added`. Projects
   registered before 0.4 read as added, `github`, `assisted` and `local`.
 - A project `hall project new` made, with no `origin` remote, ships on your
-  machine: once an item is hallmarked, its base is fast-forwarded to it and
-  the item is merged. It needs no `gh` and no setup. If the base moved
-  meanwhile, or is checked out with uncommitted changes, the item is held with
-  the reason and nothing is touched. Repositories you added ship with their
-  `ship` command, whatever their target says
+  machine: once an item is hallmarked, it is merged into its base, with a
+  merge commit when the base moved meanwhile. It needs no `gh` and no setup.
+  The checks don't run again on a merge commit. A conflict holds the item and
+  leaves the base as it was. While the base is checked out with uncommitted
+  changes the item waits: your inbox names the files, and it merges by itself
+  once you commit or stash them. A repository you added ships with its `ship`
+  command, unless it has no `origin` remote and you choose this with
+  `hall config set target local` (adding an `origin` later sends its work to
+  the `ship` command again)
   ([ADR 0083](decisions/0083-shipping-targets.md)).
 - `hall project list`, `remove` (it never deletes files) and `rename` keep
   the registry.
@@ -54,7 +58,7 @@ and `hall web` read (ADR 0080).
 | Assay Office | The checks, then the principal engineer's review; a change on a `security_review` path gets a second, security-only pass whose findings join the verdict; with `verify` set to a model, a verifier then tries to refute the review's blocking findings, and drops the ones it can show are not real | the assayer, the verifier |
 | Repair Shop | A fixer addresses failing checks and findings | the fixer |
 | Stamping Room | The approved commit gets its hallmark, a git note | the assayer |
-| Dispatch Dock | In a project `hall project new` made with no remote, fast-forwards the base on your machine (ADR 0083). Otherwise rebases onto the latest base, then the ship command opens the PR with a What, Why, How, Testing, How to revert and Risk description (ADR 0057, 0063) (or `update` updates an adopted one), posts the review as a PR comment, and the item closes | the shipper |
+| Dispatch Dock | In a project that ships on your machine, merges the item into its base there (ADR 0083). Otherwise rebases onto the latest base, then the ship command opens the PR with a What, Why, How, Testing, How to revert and Risk description (ADR 0057, 0063) (or `update` updates an adopted one), posts the review as a PR comment, and the item closes | the shipper |
 | Delivery Office | Watches each PR until it merges. A conflict or new review comments send it back to development, where a headless dev run rebases it or addresses them and sends it to review; a rebase that leaves the approved change as it was keeps its approval, with no review. With the merger on, it merges each ready PR itself, one at a time, in dependency order, and brings each PR up to date only at its turn. Once the PR merges or closes, the item's worktree is removed; its branch and journal stay, or with `sweep_branches` the branch moves to `refs/hallmark/items/<id>`. For 30 days after a merge, the base is watched for a revert of the PR (not one merged with GitHub's "Rebase and merge", whose commits can't be matched, ADR 0061): one is recorded on the item, lands in your inbox, counts in `hall stats` and sends the item back to the librarian as a miss | the delivery and delivery-watch workers, the merger, the CI watch, the sweeper, the reverts worker |
 
 ## An item's states
