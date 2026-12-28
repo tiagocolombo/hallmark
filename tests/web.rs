@@ -596,6 +596,26 @@ fn an_open_diff_is_not_redrawn_by_the_timer() {
     assert!(js.contains("(tab === 'gazette' || tab === 'diff')) return refreshShell();"));
 }
 
+/// Pinned the same way: a refresh changes the page, the rail and the feed in
+/// place. Setting innerHTML would throw away every scroll position in them.
+#[test]
+fn a_refresh_changes_the_page_in_place() {
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        "if (S.hash === location.hash) patch($('#main'), html, !auto);",
+        "patch($('#rail'),",
+        "patch($('#feed'),",
+        "if (fb) patch(fb, floorBody());",
+        "patch(c, cardsHtml());",
+        "draw(true);",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+    for gone in ["$('#rail').innerHTML", "$('#feed').innerHTML"] {
+        assert!(!js.contains(gone), "app.js redraws with `{gone}`");
+    }
+}
+
 /// The floor's loop card counts this repo's items, so its caption is about
 /// them too, not every worker the daemon has in every repo.
 #[test]
