@@ -998,24 +998,41 @@ fn clock_word(word: &str) -> Option<Time> {
     Time::new(h, m, 0, 0).ok()
 }
 
-/// What follows "resets" (lower-cased): a clock time ("11:10pm", "3pm",
-/// "23:10"), a date ("Oct 30", "Oct 30, 9am", "Oct 30 at 9am") or a weekday
-/// ("Mon 9am"): the next such instant in `now`'s zone, plus a minute of
-/// slack. A date or weekday without a time means the start of that day.
-/// None when the text gives none of these.
+/// What follows "resets" or "try again" (lower-cased): a clock time
+/// ("11:10pm", "6:01 pm", "3pm", "23:10"), a date ("Oct 30", "Oct 30, 9am",
+/// "Oct 30 at 9:00 am") or a weekday ("Mon 9am"): the next such instant in
+/// `now`'s zone, plus a minute of slack. A date or weekday without a time
+/// means the start of that day. None when the text gives none of these.
 fn resets_at(lower: &str, now: &Zoned) -> Option<Timestamp> {
     const MONTHS: [&str; 12] = [
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     ];
     const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-    let rest = lower.split("resets").nth(1)?;
+    let rest = lower
+        .split("resets")
+        .nth(1)
+        .or_else(|| lower.split("try again").nth(1))?;
     let rest = rest.split('(').next().unwrap_or("");
-    let words: Vec<&str> = rest
+    let raw_words: Vec<&str> = rest
         .split(|c: char| c.is_whitespace() || c == ',' || c == '·')
+        .map(|w| w.trim_end_matches(['.', ';', '!']))
         .filter(|w| !w.is_empty() && !matches!(*w, "at" | "on"))
         .collect();
-    let first = *words.first()?;
-    let time_in = |ws: &[&str]| ws.iter().find_map(|w| clock_word(w));
+    let mut words: Vec<String> = Vec::with_capacity(raw_words.len());
+    let mut i = 0;
+    while i < raw_words.len() {
+        if let Some(&next) = raw_words.get(i + 1)
+            && matches!(next, "am" | "pm")
+        {
+            words.push(format!("{}{next}", raw_words[i]));
+            i += 2;
+        } else {
+            words.push(raw_words[i].to_string());
+            i += 1;
+        }
+    }
+    let first = words.first()?.as_str();
+    let time_in = |ws: &[String]| ws.iter().find_map(|w| clock_word(w));
     let midnight = Time::MIN;
     let prefix = first.get(..3).unwrap_or("");
     let now_dt = now.datetime();
@@ -1908,6 +1925,30 @@ model = "x"
         );
         assert_eq!(
             rate_limit_at("weekly limit · resets Fri 9am", &morning),
+            Some(Some(local(2026, 10, 30, 9)))
+        );
+        // Codex's usage-limit wording ("try again at 6:01 PM.") has a space
+        // before the meridiem and a trailing period.
+        assert_eq!(
+            rate_limit_at(
+                "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), \
+                 visit https://chatgpt.com/settings/usage to purchase more credits or try again at 6:01 PM.",
+                &morning
+            ),
+            Some(Some(
+                jiff::civil::date(2026, 10, 30)
+                    .at(18, 1, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::system())
+                    .unwrap()
+                    .timestamp()
+                    + slack
+            ))
+        );
+        assert_eq!(
+            rate_limit_at(
+                "Usage limit reached, try again on Oct 30 at 9:00 AM.",
+                &morning
+            ),
             Some(Some(local(2026, 10, 30, 9)))
         );
     }

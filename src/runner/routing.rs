@@ -125,7 +125,7 @@ pub(super) fn run(
         let mut result = attempt(&next)?;
         match &mut result.failure {
             Some(Failure::RateLimited { until }) => {
-                let now = Timestamp::now();
+                let now = crate::worker::now();
                 let reset = until.filter(|u| *u > now).unwrap_or_else(|| {
                     now + SignedDuration::from_mins(crate::daemon::pause::DEFAULT_PAUSE_MINS)
                 });

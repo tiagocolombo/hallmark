@@ -6,7 +6,23 @@ use serde_json::json;
 pub(super) struct Writer {
     id: ItemId,
     head: String,
+    git_dir: PathBuf,
     lease: lease::Lease,
+}
+
+fn git_dir(wt: &Path) -> Result<PathBuf> {
+    let dot_git = wt.join(".git");
+    if std::fs::symlink_metadata(&dot_git)
+        .ok()
+        .is_some_and(|m| m.file_type().is_symlink())
+    {
+        return Err(HallError::usage("worktree .git must not be a symlink"));
+    }
+    let raw = git::run(
+        wt,
+        &["-c", "core.fsmonitor=false", "rev-parse", "--git-dir"],
+    )?;
+    Ok(crate::paths::normalize(&wt.join(raw.trim_end())))
 }
 
 impl Writer {
@@ -42,6 +58,7 @@ impl Writer {
         Ok(Some(Self {
             id,
             head: git::head(&run.cwd)?,
+            git_dir: git_dir(&run.cwd)?,
             lease: held,
         }))
     }
@@ -78,6 +95,7 @@ impl Writer {
                 || item.hold.is_some()
                 || (builder && item.attended)
                 || Path::new(&item.worktree) != wt
+                || git_dir(wt)? != self.git_dir
                 || git::place(wt)?.common_dir != repo.common_dir
                 || git::current_branch(wt).as_deref() != Some(item.branch.as_str())
                 || git::head(wt)? != self.head
@@ -127,7 +145,7 @@ impl Writer {
                     }
                     return Err(error);
                 }
-                crate::git_hooks::run_post_commit(wt)?;
+                crate::git_hooks::record_commit_for(repo, self.id, wt, &run.role)?;
             }
             if builder {
                 crate::commands::flow::propose_as(

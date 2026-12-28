@@ -9,7 +9,7 @@ change other items or branches.
 Hall runs the Codex Builder and fixer in workspace-write mode with no
 additional writable roots. The existing explicit sandbox-off setting still
 applies. The writer returns its summary, completion flag and exact file list.
-Hall checks its current lease, item, worktree, branch, HEAD and clean index.
+Hall checks its current lease, item, worktree, Git directory, branch, HEAD and clean index.
 It requires the reported paths to match the changed files and stages those
 literal paths only. Hall commits and uses its normal proposal or fix flow.
 Incomplete reports and mismatches leave the work for inspection or retry.

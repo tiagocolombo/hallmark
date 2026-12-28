@@ -817,7 +817,8 @@ fn exhausting_the_chain_pauses_until_the_earliest_reset() {
     assert!(log.contains("Engines exhausted:"), "{log}");
     assert!(log.contains(cache["limits"]["codex"].as_str().unwrap()));
     let unknown: jiff::Timestamp = cache["limits"]["gemini"].as_str().unwrap().parse().unwrap();
-    assert!((1700..=1800).contains(&unknown.duration_since(jiff::Timestamp::now()).as_secs()));
+    let worker_now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    assert!((1700..=1800).contains(&unknown.duration_since(worker_now).as_secs()));
     assert_eq!(pass(&env, &script)["progress"], "pause");
     assert_eq!(env.fake_calls().len(), 3);
     let resume = env.hall(&env.repo, &["daemon", "resume"]);
@@ -919,8 +920,39 @@ fn primary_recovery_is_announced_once_after_all_engines_were_limited() {
 }
 
 #[test]
+fn unknown_rate_limit_cooldown_uses_worker_clock() {
+    let env = on();
+    set_config(&env, "engines.fallback", r#"["codex:first"]"#);
+    let (_id, _) = env.new_item("Shifted worker clock");
+    let script = env.script(json!([
+        {"role":"builder","fail":"rate_limit_unknown"},
+        {"role":"builder","fail":"rate_limit_unknown"},
+    ]));
+    let step = pass_at(&env, &script, 600);
+    assert_eq!(step["progress"], "pause", "{step}");
+    assert_eq!(env.fake_calls().len(), 2);
+    let file = hall(&env).root.join("engine-limits.json");
+    let cache: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let until: jiff::Timestamp = cache["limits"]["claude"].as_str().unwrap().parse().unwrap();
+    let shifted = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(600);
+    assert!((1700..=1800).contains(&until.duration_since(shifted).as_secs()));
+    // One minute later on the worker clock, cached limits must still hold.
+    assert_eq!(pass_at(&env, &script, 601)["progress"], "pause");
+    assert_eq!(env.fake_calls().len(), 2);
+}
+
+#[test]
 fn mediated_builder_honors_confirmation_and_rejects_changed_inputs() {
-    for case in ["ask", "incomplete", "staged", "head", "branch", "lease"] {
+    for case in [
+        "ask",
+        "incomplete",
+        "staged",
+        "head",
+        "branch",
+        "lease",
+        "attended",
+        "gitdir",
+    ] {
         let env = on();
         set_config(&env, "roles.build.engine", r#""codex""#);
         let (id, wt) = env.new_item("Guard submission");
@@ -936,6 +968,28 @@ fn mediated_builder_honors_confirmation_and_rejects_changed_inputs() {
                 // A lease that can no longer be verified must stop submission.
                 let file = hall(&env).leases_dir().join(format!("{id}.json"));
                 build["run"] = json!([format!("git --version > \"{}\"", file.display())]);
+            }
+            "attended" => {
+                // A session binding mid-run must stop unattended Builder submission.
+                let events_path = hall(&env).item_events(id.parse().unwrap());
+                let mut text = std::fs::read_to_string(&events_path).unwrap();
+                let ev = hallmark::event::Event::new(
+                    "agent",
+                    Some(id.parse().unwrap()),
+                    Body::SessionBound {},
+                );
+                text.push_str(&serde_json::to_string(&ev).unwrap());
+                text.push('\n');
+                build["files"][events_path.to_string_lossy().as_ref()] = json!(text);
+            }
+            "gitdir" => {
+                // Redirecting the linked worktree's `.git` file to a fake gitdir
+                // inside the worktree must be rejected even if commondir matches.
+                let branch = git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
+                let common = env.repo.join(".git");
+                build["files"][".evil-git/commondir"] = json!(format!("{}\n", common.display()));
+                build["files"][".evil-git/HEAD"] = json!(format!("ref: refs/heads/{branch}\n"));
+                build["files"][".git"] = json!("gitdir: .evil-git\n");
             }
             _ => unreachable!(),
         }
@@ -1008,5 +1062,7 @@ fn mediated_commit_ignores_worktree_hooks_and_rolls_back_staging_on_failure() {
     let step = pass(&env, &script);
     assert_eq!(state(&env, &id), "checks", "{step}");
     assert!(!wt.join("hook-ran").exists());
-    assert_eq!(events(&env, &id, "commit").len(), 1);
+    let commits = events(&env, &id, "commit");
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0]["actor"], "builder");
 }
