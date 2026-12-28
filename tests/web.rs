@@ -888,7 +888,7 @@ fn an_items_page_shows_each_dependencys_state() {
 /// ADR 0084: the item's page offers Accept while a merged item isn't
 /// accepted, and shows that it was.
 #[test]
-fn an_items_page_accepts_a_merged_story() {
+fn the_page_may_run_accept() {
     let env = Env::initialized();
     let (id, _) = env.new_item("Retry webhooks");
     let web = start(&env);

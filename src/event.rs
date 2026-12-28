@@ -1064,7 +1064,7 @@ impl Body {
             }
             Body::Delivered { pr_url, outcome } => format!("PR {outcome} · {pr_url}"),
             Body::Accepted { note } => match note {
-                Some(n) => format!("accepted: \"{}\"", crate::output::clip(n, 80)),
+                Some(n) => format!("accepted: \"{}\"", c(n, 80)),
                 None => "accepted".into(),
             },
             Body::Reverted {

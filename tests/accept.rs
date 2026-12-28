@@ -113,6 +113,19 @@ fn an_item_merged_on_github_is_accepted_without_a_note() {
     assert!(accepted(&env, &id).get("note").is_none());
     let text = view(&env, &id).render();
     assert!(text.contains("accepted  yes"), "{text}");
+
+    let list = StatusList {
+        repo: "fresh".into(),
+        items: vec![view(&env, &id)],
+        inbox: 0,
+    }
+    .render();
+    let row = list
+        .lines()
+        .find(|l| l.contains(&id))
+        .unwrap_or_else(|| panic!("no row for {id}: {list}"));
+    assert!(row.ends_with(" · accepted"), "{list}");
+    assert!(!row.contains("accepted:"), "{list}");
 }
 
 #[test]
