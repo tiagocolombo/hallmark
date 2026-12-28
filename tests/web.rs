@@ -644,7 +644,10 @@ fn the_patch_keeps_what_the_reader_has_changed() {
     ] {
         assert!(js.contains(needle), "app.js lost `{needle}`");
     }
-    assert!(!js.contains("el.innerHTML = html"), "patch rewrites with innerHTML");
+    assert!(
+        !js.contains("el.innerHTML = html"),
+        "patch rewrites with innerHTML"
+    );
 }
 
 /// The floor's loop card counts this repo's items, so its caption is about
