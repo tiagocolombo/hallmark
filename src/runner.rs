@@ -2438,12 +2438,12 @@ model = "x"
     fn a_cli_engine_wait_stops_when_its_lease_is_taken_over() {
         use crate::engine::antigravity::wait_output;
         let spawn = |script: &str| {
-            crate::process::command("sh")
-                .args(["-c", script])
+            let mut c = crate::process::command("sh");
+            c.args(["-c", script])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
+                .stderr(Stdio::piped());
+            crate::engine::antigravity::own_group(&mut c);
+            c.spawn().unwrap()
         };
         let dir = tempfile::tempdir().unwrap();
         let hall = crate::journal::Hall::new(&dir.path().join("hall"));
@@ -2486,6 +2486,101 @@ model = "x"
         // A child that ends on its own is not stopped.
         let w = wait_output(spawn("exit 0"), &req).unwrap();
         assert_eq!(w.stopped, None);
+    }
+
+    /// A launcher that starts the real tool as a child (npm's codex, a
+    /// sandboxed gemini, a wrapper script) is stopped whole: the stop does not
+    /// wait for the grandchild that still holds the pipes, and the output so
+    /// far is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_engine_stop_reaches_what_the_launcher_started() {
+        use crate::engine::antigravity::wait_output;
+        let dir = tempfile::tempdir().unwrap();
+        // The launcher writes down the process it started.
+        let spawn = |pid: &str, before: &str| {
+            let pid = dir.path().join(pid);
+            let script = format!(
+                "echo partial; {before} sleep 50 & echo $! > '{0}.new'; mv '{0}.new' '{0}'; wait",
+                pid.display()
+            );
+            let mut c = crate::process::command("sh");
+            c.args(["-c", &script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            crate::engine::antigravity::own_group(&mut c);
+            let child = c.spawn().unwrap();
+            let start = Instant::now();
+            while !pid.exists() {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                crate::daemon::nap(Duration::from_millis(10));
+            }
+            let started = std::fs::read_to_string(&pid).unwrap();
+            (child, started.trim().parse::<libc::pid_t>().unwrap())
+        };
+        let alive = |pid: libc::pid_t| {
+            // SAFETY: signal 0 only asks whether the process exists.
+            unsafe { libc::kill(pid, 0) == 0 }
+        };
+        // Its parent is gone, so the system reaps it: that takes a moment.
+        let dies = |pid: libc::pid_t| {
+            let start = Instant::now();
+            while alive(pid) && start.elapsed() < Duration::from_secs(10) {
+                crate::daemon::nap(Duration::from_millis(10));
+            }
+            !alive(pid)
+        };
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let ttl = SignedDuration::from_mins(5);
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            role: "builder".into(),
+            timeout_secs: 3600,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..Default::default()
+        };
+        let (child, tool) = spawn("a", "");
+        let r = req.clone();
+        let run = std::thread::spawn(move || {
+            let t = Instant::now();
+            (wait_output(child, &r).unwrap(), t.elapsed())
+        });
+        crate::lease::take_over(&hall, id).unwrap();
+        let (w, took) = run.join().unwrap();
+        assert_eq!(w.stopped, Some(Failure::TakenOver));
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        assert!(dies(tool), "the launcher's child goes on working");
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
+
+        // The time limit reaches it too.
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        let req = RunRequest {
+            timeout_secs: 1,
+            lease: Some(crate::lease::Watch::new(&hall, &l)),
+            ..req
+        };
+        let (child, tool) = spawn("b", "");
+        let t = Instant::now();
+        let w = wait_output(child, &req).unwrap();
+        assert_eq!(w.stopped, Some(Failure::Timeout));
+        assert!(t.elapsed() < Duration::from_secs(30));
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
+        assert!(dies(tool), "the launcher's child goes on working");
+
+        // One that left the group keeps the pipes, but not the wait.
+        let (child, tool) = spawn("c", "perl -e 'setpgrp(0, 0); exec @ARGV'");
+        let t = Instant::now();
+        let w = wait_output(child, &req).unwrap();
+        let took = t.elapsed();
+        let left = alive(tool);
+        // SAFETY: a plain signal to the process this test started.
+        unsafe { libc::kill(tool, libc::SIGKILL) };
+        assert!(left, "it was meant to outlive the stop");
+        assert_eq!(w.stopped, Some(Failure::Timeout));
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        assert!(String::from_utf8_lossy(&w.output.stdout).contains("partial"));
     }
 
     /// A Builder on a custom CLI engine, run through `MultiRunner`: a

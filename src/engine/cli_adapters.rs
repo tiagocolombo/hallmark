@@ -202,6 +202,7 @@ fn run_cli_and_parse(
         cmd.env(k, v);
     }
 
+    crate::engine::antigravity::own_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {

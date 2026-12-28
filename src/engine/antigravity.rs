@@ -68,6 +68,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         cmd.env(k, v);
     }
 
+    own_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -371,6 +372,34 @@ impl Waited {
     }
 }
 
+/// Puts a CLI engine in its own process group, so a stop reaches what the
+/// launcher started (npm's codex, a sandboxed gemini, a wrapper script).
+pub(crate) fn own_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// Kills the child and everything it started.
+fn kill_group(child: &std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: plain signal to the group `own_group` made; a pid that is not a
+    // group leader just fails.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = crate::process::command("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// Waits for `child` and collects its output, for every CLI engine. A child
 /// that outlives its time limit or its lease is killed; the lease is looked
 /// at every few seconds, and once more when the child ends.
@@ -383,20 +412,27 @@ pub(crate) fn wait_output(
     let start = Instant::now();
     let limit = (req.timeout_secs > 0).then(|| Duration::from_secs(req.timeout_secs));
 
-    let out_h = child.stdout.take().map(|mut o| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = o.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_h = child.stderr.take().map(|mut e| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = e.read_to_end(&mut buf);
-            buf
-        })
-    });
+    // The readers fill shared buffers, so a descendant that still holds the
+    // pipes after a stop cannot hold the wait: what was read is taken.
+    type Shared = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+    fn reader(mut p: impl Read + Send + 'static) -> (Shared, std::thread::JoinHandle<()>) {
+        let buf: Shared = Default::default();
+        let b = buf.clone();
+        let h = std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = p.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut g) = b.lock() {
+                    g.extend_from_slice(&chunk[..n]);
+                }
+            }
+        });
+        (buf, h)
+    }
+    let out_h = child.stdout.take().map(reader);
+    let err_h = child.stderr.take().map(reader);
 
     let lost = || req.lease.as_ref().is_some_and(|l| l.lost());
     let mut stopped = None;
@@ -432,12 +468,24 @@ pub(crate) fn wait_output(
             } else {
                 Failure::Timeout
             });
+            kill_group(&child);
             let _ = child.kill();
             break child.wait()?;
         }
     };
-    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    // After a stop, give the readers a moment, then take what they have.
+    let grace = Instant::now() + Duration::from_secs(2);
+    let take = |h: Option<(Shared, std::thread::JoinHandle<()>)>| {
+        let Some((buf, h)) = h else {
+            return Vec::new();
+        };
+        while !h.is_finished() && (stopped.is_none() || Instant::now() < grace) {
+            crate::daemon::nap(Duration::from_millis(10));
+        }
+        buf.lock().map(|g| g.clone()).unwrap_or_default()
+    };
+    let stdout = take(out_h);
+    let stderr = take(err_h);
     Ok(Waited {
         output: std::process::Output {
             status,

@@ -474,6 +474,78 @@ fn a_session_takes_the_item_over_from_a_running_builder() {
 
 #[cfg(unix)]
 #[test]
+fn no_fallback_runs_once_a_session_took_the_item_over() {
+    let env = on();
+    set_config(&env, "engines.fallback", "[\"codex:gpt-5\"]");
+    let (id, wt) = env.new_item("Retry webhooks");
+    let input = env.repo.join(".git/joins.json");
+    let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+    std::fs::write(&input, session.to_string()).unwrap();
+    let joins = format!(
+        "env -u HALL_HEADLESS -u HALL_ACTOR {{hall}} hook session-start < \"{}\"",
+        input.display()
+    );
+    // The session joins, and then the run reaches the plan limit.
+    let script = env.script(json!([
+        {"role": "builder", "run": [joins], "fail": "rate_limit"},
+        builds(),
+    ]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("a session took it over"), "{step}");
+    let calls = env.fake_calls();
+    assert_eq!(calls[0]["fallbacks"], json!(["codex:gpt-5"]));
+    assert_eq!(calls.len(), 1, "no run starts in the session's worktree");
+    assert!(!wt.join("retry.rs").exists());
+    assert!(events(&env, &id, "run_failed").is_empty());
+}
+
+/// The real adapters, each with a script for its CLI: a session joins while
+/// it runs, and then it ends without proposing.
+#[cfg(unix)]
+#[test]
+fn a_session_takes_the_item_over_from_codex_and_antigravity() {
+    use std::os::unix::fs::PermissionsExt;
+    for (engine, var) in [("codex", "HALL_CODEX"), ("antigravity", "HALL_ANTIGRAVITY")] {
+        let env = on();
+        set_config(&env, "roles.build.engine", &format!("\"{engine}\""));
+        let (id, wt) = env.new_item("Retry webhooks");
+        let input = env.root.join("joins.json");
+        let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+        std::fs::write(&input, session.to_string()).unwrap();
+        let ran = env.root.join("ran");
+        let cli = env.root.join("fake-cli");
+        let body = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho ran >> \"{}\"\n\
+             env -u HALL_HEADLESS -u HALL_ACTOR \"{}\" hook session-start < \"{}\"\nexit 1\n",
+            ran.display(),
+            env!("CARGO_BIN_EXE_hall"),
+            input.display()
+        );
+        std::fs::write(&cli, body).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+        let out = env
+            .cmd(&env.repo)
+            .env(var, &cli)
+            .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+            .env("HALL_WORKER_NOW", now.to_string())
+            .args(["daemon", "run", "--once", "--only", "builder"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            std::fs::read_to_string(&ran).unwrap_or_default(),
+            "ran\n",
+            "{engine}: {said}"
+        );
+        assert!(said.contains("a session took it over"), "{engine}: {said}");
+        assert_eq!(events(&env, &id, "session_bound").len(), 1, "{engine}");
+        assert!(events(&env, &id, "run_failed").is_empty(), "{engine}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_run_that_proposed_before_a_session_took_over_still_counts_as_built() {
     let env = on();
     let (id, wt) = env.new_item("Retry webhooks");

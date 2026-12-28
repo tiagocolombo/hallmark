@@ -87,6 +87,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         cmd.env(k, v);
     }
 
+    crate::engine::antigravity::own_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
