@@ -555,7 +555,27 @@ pub fn transcript_usage(path: &Path, offset: u64, seen: Option<&str>) -> Result<
     f.read_to_end(&mut buf)?;
     let end = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     let text = String::from_utf8_lossy(&buf[..end]);
+    let (records, last) = lines_usage(&text, seen);
+    Ok(TranscriptUsage {
+        records,
+        consumed: start + end as u64,
+        last_request: last,
+    })
+}
 
+/// What a run that was stopped before its result line spent, summed from the
+/// assistant events of its stream, one record per model.
+pub fn stream_usage(text: &str, room: &str, role: &str) -> Vec<Usage> {
+    let (mut records, _) = lines_usage(text, None);
+    for r in &mut records {
+        r.source = "headless".into();
+        r.room = room.into();
+        r.role = role.into();
+    }
+    records
+}
+
+fn lines_usage(text: &str, seen: Option<&str>) -> (Vec<Usage>, Option<String>) {
     let mut counted: HashSet<String> = HashSet::new();
     if let Some(s) = seen {
         counted.insert(s.to_string());
@@ -613,11 +633,7 @@ pub fn transcript_usage(path: &Path, offset: u64, seen: Option<&str>) -> Result<
             duration_ms: None,
         })
         .collect();
-    Ok(TranscriptUsage {
-        records,
-        consumed: start + end as u64,
-        last_request: last,
-    })
+    (records, last)
 }
 
 #[cfg(test)]

@@ -29,6 +29,10 @@ and `hall web` read (ADR 0080).
   (`autopilot`: `manual`, `assisted` or `autopilot`), where its memory is
   kept (`memory`), and whether it was `created` or `added`. Projects
   registered before 0.4 read as added, `github`, `assisted` and `local`.
+- A project `hall project new` makes has the Builder on: it builds started
+  items that no session works on
+  ([The Builder](configuration.md#the-builder)). `hall init` and
+  `hall project add` leave it off.
 - A project `hall project new` made, with no `origin` remote, ships on your
   machine: once an item is hallmarked, it is merged into its base, with a
   merge commit when the base moved meanwhile. It needs no `gh` and no setup.

@@ -636,12 +636,18 @@ impl ClaudeRunner {
                         break Ok(None);
                     }
                     Ok(None) => {}
-                    ended => break ended,
+                    // A run that ends just after the take-over was still
+                    // taken over.
+                    ended => {
+                        taken = lease.lost();
+                        break ended;
+                    }
                 }
             },
         };
         let status = match settle(waited, &self.bin) {
             Err(_) if taken => Err(Failure::TakenOver),
+            Ok(_) if taken => Err(Failure::TakenOver),
             s => s,
         };
         if status.is_err() {
@@ -1381,10 +1387,14 @@ pub fn run_metered(
     // Record usage for every attempt, including attempts that fail before a
     // fallback runs, so billing accounting never loses tokens.
     let record_usage = |o: &RunOutcome| -> Result<()> {
-        if let Some(r) = &o.result {
-            for u in r.usage(&req.room, &req.role) {
-                record(repo, item, actor, Body::Usage(u))?;
-            }
+        // A run stopped before its result line (taken over, timed out) still
+        // spent what its assistant events show.
+        let spent = match &o.result {
+            Some(r) => r.usage(&req.room, &req.role),
+            None => crate::usage::stream_usage(&o.raw, &req.room, &req.role),
+        };
+        for u in spent {
+            record(repo, item, actor, Body::Usage(u))?;
         }
         Ok(())
     };
@@ -2410,6 +2420,57 @@ model = "x"
         crate::lease::claim(&hall, id, "fixer", "d", ttl).unwrap();
         crate::lease::take_over(&hall, id).unwrap();
         assert!(crate::lease::current(&hall, id).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_with_a_lease_still_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l = crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5))
+            .unwrap();
+        let mut req = streaming(dir.path(), 1);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let runner = claude(dir.path(), "exec sleep 50");
+        let o = runner.run(&req);
+        assert_eq!(o.failure, Some(Failure::Timeout));
+        assert!(o.duration_ms < 30_000, "{}", o.duration_ms);
+        assert!(crate::lease::current(&hall, id).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_ends_after_the_take_over_was_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let l = crate::lease::claim(&hall, id, "builder", "d", SignedDuration::from_mins(5))
+            .unwrap();
+        crate::lease::take_over(&hall, id).unwrap();
+        let mut req = streaming(dir.path(), 60);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        // It exits at once, before the first look at the lease.
+        let o = claude(dir.path(), "cat \"$FIX\"").run(&req);
+        assert_eq!(o.failure, Some(Failure::TakenOver));
+    }
+
+    #[test]
+    fn a_stopped_run_is_priced_from_its_assistant_events() {
+        let text = concat!(
+            r#"{"type":"assistant","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":1000000,"output_tokens":0}}}"#,
+            "\n",
+            r#"{"type":"assistant","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":1000000,"output_tokens":0}}}"#,
+            "\n"
+        );
+        let u = crate::usage::stream_usage(text, "workshop", "builder");
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].source, "headless");
+        assert_eq!(u[0].role, "builder");
+        assert_eq!(u[0].requests, 1);
+        assert!((u[0].cost_usd - 2.0).abs() < 1e-9, "{}", u[0].cost_usd);
     }
 
     #[cfg(unix)]

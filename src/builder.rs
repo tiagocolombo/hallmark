@@ -122,16 +122,15 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
                 until: *until,
             });
         }
+        _ => {}
+    }
+    let taken = matches!(
+        &run,
         Metered::Failed {
             failure: Failure::TakenOver,
             ..
-        } => {
-            return Ok(Progress::worked(format!(
-                "{id}: a session took it over, so the Builder stopped"
-            )));
         }
-        _ => {}
-    }
+    );
     // The item moving is what counts, even when the run then failed.
     let now = repo.hall.load_item(id)?;
     let proposed = now.state != State::Development;
@@ -145,6 +144,11 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
             Some(sha) => format!("{id} built and sent to review at {}", short(sha)),
             None => format!("{id} built; it waits for your call"),
         }));
+    }
+    if taken {
+        return Ok(Progress::worked(format!(
+            "{id}: a session took it over, so the Builder stopped"
+        )));
     }
     match run {
         // `run_metered` recorded it, and held the item on the second.
