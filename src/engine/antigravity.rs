@@ -142,20 +142,36 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     if !req.sandbox_off {
         a.push("--sandbox".into());
     }
-    if !req.add_dirs.is_empty() {
-        let mut allow = Vec::new();
-        let mut deny = Vec::new();
-        for dir in &req.add_dirs {
-            let d = crate::paths::display(dir);
-            a.extend(["--add-dir".into(), d.clone()]);
-            let base = d.trim_end_matches('/');
-            allow.push(format!("read_file({base}/)"));
-            allow.push(format!("read_file({base}/*)"));
-            for tool in ["write_file", "edit_file"] {
-                deny.push(format!("{tool}({base}/)"));
-                deny.push(format!("{tool}({base}/*)"));
+    let mut allow = Vec::new();
+    let mut deny = Vec::new();
+    for dir in &req.add_dirs {
+        let d = crate::paths::display(dir);
+        a.extend(["--add-dir".into(), d.clone()]);
+        let base = d.trim_end_matches('/');
+        allow.push(format!("read_file({base}/)"));
+        allow.push(format!("read_file({base}/*)"));
+        for tool in ["write_file", "edit_file"] {
+            deny.push(format!("{tool}({base}/)"));
+            deny.push(format!("{tool}({base}/*)"));
+        }
+    }
+    for tool in &req.allowed_tools {
+        if let Some(spec) = tool.strip_prefix("Bash(").and_then(|s| s.strip_suffix(')')) {
+            if let Some(prefix) = spec.strip_suffix(":*") {
+                let prefix = prefix.trim();
+                if !prefix.is_empty() {
+                    allow.push(format!("command({prefix})"));
+                    allow.push(format!("command({prefix} *)"));
+                }
+            } else {
+                let exact = spec.trim();
+                if !exact.is_empty() {
+                    allow.push(format!("command({exact})"));
+                }
             }
         }
+    }
+    if !allow.is_empty() || !deny.is_empty() {
         a.extend([
             "--settings".into(),
             json!({
@@ -987,8 +1003,37 @@ mod tests {
             .collect();
         assert!(allow.contains(&"read_file(/repo/.git/hallmark/library/learnings/)"));
         assert!(allow.contains(&"read_file(/repo/.git/hallmark/library/learnings/*)"));
+        assert!(deny.contains(&"write_file(/repo/.git/hallmark/library/learnings/)"));
         assert!(deny.contains(&"write_file(/repo/.git/hallmark/library/learnings/*)"));
+        assert!(deny.contains(&"edit_file(/repo/.git/hallmark/library/learnings/)"));
         assert!(deny.contains(&"edit_file(/repo/.git/hallmark/library/learnings/*)"));
+
+        let cmd_req = RunRequest {
+            allowed_tools: vec![
+                "Read".into(),
+                "StructuredOutput".into(),
+                "Bash(git diff:*)".into(),
+                "Bash(cargo fmt --check)".into(),
+            ],
+            ..req.clone()
+        };
+        let cmd_args = args(&cmd_req, "check", None);
+        let cmd_settings_idx = cmd_args.iter().position(|x| x == "--settings").unwrap();
+        let cmd_settings: Value = serde_json::from_str(&cmd_args[cmd_settings_idx + 1]).unwrap();
+        let cmd_allow: Vec<&str> = cmd_settings["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            cmd_allow,
+            vec![
+                "command(git diff)",
+                "command(git diff *)",
+                "command(cargo fmt --check)"
+            ]
+        );
 
         let long_prompt = "x".repeat(ARG_PROMPT_MAX + 1);
         let long = args(&req, &long_prompt, Some(Path::new("/tmp/schema.json")));

@@ -1,6 +1,6 @@
 # 0099. Hall commits sandboxed writers’ changes
 
-Accepted. Amends ADR 0053 and ADR 0078.
+Accepted. Amends ADR 0053, ADR 0071 and ADR 0078.
 
 A linked worktree keeps its Git index, branch refs and Hall journal outside
 the checkout. Sharing those directories with a writer would let one item
@@ -24,3 +24,5 @@ For read-only directory grants (`allow_read_dir`, such as the fixer's
 `checks/` log directory and the librarian's `library/learnings/` directory),
 Antigravity receives `--add-dir` paired with `--settings` `read_file` allow
 rules and `write_file`/`edit_file` deny rules so those paths remain read-only.
+Role `allowed_tools` `Bash(...)` entries are forwarded as `--settings`
+`command(...)` allow rules inside `--sandbox`.

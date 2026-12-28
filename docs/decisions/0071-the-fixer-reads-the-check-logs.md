@@ -1,6 +1,6 @@
 # 0071. The fixer reads the check logs, read-only
 
-Status: Accepted, 2026-11-25. Amends 0053.
+Status: Accepted, 2026-11-25. Amends 0053. Amended in part by [0099](0099-codex-writers.md).
 
 ## Context
 

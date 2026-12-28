@@ -624,7 +624,8 @@ gets `--settings` from `runner::confinement`:
 
 Codex uses `read-only` for review and `workspace-write` for the Builder
 and fixer; Antigravity (`agy`) uses `--sandbox` (with `--mode accept-edits`
-for the Builder and fixer). Hall grants neither engine extra writable
+for the Builder and fixer, and `--settings` `command(...)` rules translated
+from the role's `allowed_tools`). Hall grants neither engine extra writable
 directories. Hall checks the lease, worktree, Git directory, branch, HEAD
 and reported paths before it commits the worktree changes and records a
 proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
