@@ -46,7 +46,7 @@ const S = {
 const WEB = new Set(['status', 'log', 'inbox', 'ready', 'pull-back', 'drop', 'retry', 'continue',
   'answer', 'usage', 'reindex', 'config', 'findings', 'merge', 'history', 'stats', 'queue',
   'export', 'budget', 'notify', 'library', 'extensions', 'hud', 'doctor', 'new', 'adopt',
-  'trace', 'daemon', 'update', 'gazette', 'threads', 'start', 'plan']);
+  'trace', 'daemon', 'update', 'gazette', 'threads', 'start', 'plan', 'accept']);
 // Readers: offered as links to the view that shows them, not as buttons.
 const READERS = new Set(['status', 'log', 'findings', 'trace', 'history', 'stats', 'queue',
   'usage', 'hud', 'inbox', 'watch', 'threads']);
@@ -543,6 +543,7 @@ async function item(id, asked, arg) {
   const terminal = i.state === 'closed' || i.state === 'dropped';
   const extra = [];
   if (!terminal) extra.push({ command: `hall drop ${id} --reason "<why>"`, does: 'drop it' });
+  if (i.delivered === 'merged' && !i.accepted) extra.push({ command: `hall accept ${id}`, does: 'accept' });
   extra.push({ command: `hall export ${id}`, does: 'export its record' });
   const tabs = ['story', 'journal', 'threads', 'findings', 'diff', 'runs', 'usage', 'gazette'].map((t) =>
     `<a href="#/item/${esc(id)}/${t}" class="${t === tab ? 'on' : ''}">${cap(t)}</a>`).join('');
@@ -555,6 +556,7 @@ async function item(id, asked, arg) {
       ${i.priority ? `<span>priority ${esc(i.priority)}</span>` : ''}${i.estimate_lines ? `<span>~${esc(i.estimate_lines)} lines</span>` : ''}
       ${(i.after || []).length ? `<span>after ${i.after.map((x) => `<a href="#/item/${esc(x)}">${esc(x)}</a>`).join(', ')}</span>` : ''}
       ${i.sha ? `<span>${esc(short(i.sha))}</span>` : ''}<span>${esc(i.worktree)}</span>
+      ${i.accepted ? `<span>accepted${i.accepted.note ? `: “${esc(i.accepted.note)}”` : ''}</span>` : ''}
       ${i.rejects ? `<span>${i.rejects} rejection${i.rejects > 1 ? 's' : ''}</span>` : ''}
       ${i.pr_url ? `<a href="${esc(i.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(i.pr_url.replace(/^https:\/\/github.com\//, ''))}</a>` : ''}</div>
   </div></header>

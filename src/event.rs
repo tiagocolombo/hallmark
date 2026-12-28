@@ -203,6 +203,12 @@ pub enum Body {
         /// Where the work happens now.
         worktree: String,
     },
+    /// A person tried the merged item and accepts it (`hall accept`, ADR
+    /// 0084). State doesn't change, and nothing waits for it.
+    Accepted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     /// A prompt typed in a Claude Code session.
     Prompt {
         text: String,
@@ -717,6 +723,7 @@ impl Body {
             Body::MergedLocally { .. } => "merged_locally",
             Body::Retargeted { .. } => "retargeted",
             Body::Delivered { .. } => "delivered",
+            Body::Accepted { .. } => "accepted",
             Body::Reverted { .. } => "reverted",
             Body::WorktreeRemoved { .. } => "worktree_removed",
             Body::BranchSwept { .. } => "branch_swept",
@@ -1056,6 +1063,10 @@ impl Body {
                 format!("moved onto {base}: the PR it was stacked on merged")
             }
             Body::Delivered { pr_url, outcome } => format!("PR {outcome} · {pr_url}"),
+            Body::Accepted { note } => match note {
+                Some(n) => format!("accepted: \"{}\"", crate::output::clip(n, 80)),
+                None => "accepted".into(),
+            },
             Body::Reverted {
                 base,
                 sha,
@@ -1247,6 +1258,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         ci_declined: None,
         delivered: None,
         delivered_at: None,
+        accepted: None,
         merged: None,
         merge_approved: None,
         reverted: None,
@@ -1474,6 +1486,12 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             Body::Delivered { outcome, .. } => {
                 item.delivered = Some(outcome.clone());
                 item.delivered_at = Some(e.t);
+            }
+            Body::Accepted { note } => {
+                item.accepted = Some(crate::item::Accepted {
+                    at: e.t,
+                    note: note.clone(),
+                })
             }
             Body::Reverted {
                 base,

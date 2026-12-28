@@ -290,6 +290,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "ready",
     "pull-back",
     "drop",
+    "accept",
     "retry",
     "continue",
     "propose-ready",
@@ -360,7 +361,7 @@ pub fn schema_value(name: &str) -> Option<serde_json::Value> {
         "trace" => schema_for!(Out<super::trace::TraceOut>),
         // The steps `hall trace` prints before its reply.
         "trace-line" => schema_for!(crate::trace::Step),
-        "ready" | "pull-back" | "drop" | "retry" | "propose-ready" | "continue" => {
+        "ready" | "pull-back" | "drop" | "accept" | "retry" | "propose-ready" | "continue" => {
             schema_for!(Out<FlowOut>)
         }
         "ask" => schema_for!(Out<AskOut>),

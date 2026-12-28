@@ -385,6 +385,7 @@ $ echo $?
 | `hall ready [<id>] [--note]` | Freezes HEAD and queues the item. A dirty worktree is refused, and so is a branch the Delivery office was asked to rebase that isn't on its base yet (`WRONG_STATE`, ADR 0043). |
 | `hall pull-back [<id>] [--reason]` | Returns the item to development. |
 | `hall drop [<id>] --reason [--keep-worktree]` | Abandons the item. The branch and journal stay. |
+| `hall accept [<id>] [--note]` | Records that a person tried a merged item and accepts it (`accepted` in the journal, ADR 0084). A field on the item, not a state: nothing waits for it. Refused (`WRONG_STATE`) until the item is merged. |
 | `hall retry [<id>] --reason [--tokens <n>]` | Allows an escalated item one more round, or releases a held item. A budget hold also grants that item another `per_item` (or `--tokens`); the budget is unchanged. |
 | `hall propose-ready [<id>] --summary [--why] [--how] [--tested] [--revert] [--ask]` | The agent says the work is done: straight to review when nothing is left to confirm, else (or with `--ask`) it waits for you. The flags are the PR description's What, Why, How, Testing and How to revert (ADR 0039, 0057). An item with acceptance criteria is refused (`USAGE`, exit 2) until `--tested` says how each is met (ADR 0068). Refused like `ready` while a rebase is pending and the branch isn't on its base (ADR 0043). |
 | `hall ask <q> [--item] [--options] [--default] [--wait] [--session]` | Records a question. |

@@ -6,6 +6,7 @@
 mod c_support;
 mod common;
 
+mod accept;
 #[cfg(unix)]
 mod adopt;
 mod assayer;

@@ -1,6 +1,6 @@
-//! Decisions: `ready`, `pull-back`, `drop`, `retry`, `propose-ready`.
-//! Each runs inside a journal transaction, so the state check and the
-//! append are atomic, and each is safe to repeat.
+//! Decisions: `ready`, `pull-back`, `drop`, `accept`, `retry`,
+//! `propose-ready`. Each runs inside a journal transaction, so the state
+//! check and the append are atomic, and each is safe to repeat.
 
 use std::path::Path;
 
@@ -9,7 +9,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::{ItemView, next_for};
-use crate::cli::{ContinueArgs, DropArgs, ProposeReadyArgs, PullBackArgs, ReadyArgs, RetryArgs};
+use crate::cli::{
+    AcceptArgs, ContinueArgs, DropArgs, ProposeReadyArgs, PullBackArgs, ReadyArgs, RetryArgs,
+};
 use crate::config::parse_tokens;
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{Body, short};
@@ -323,6 +325,41 @@ pub fn pull_back(cwd: &Path, a: PullBackArgs) -> Result<Response> {
         "Already in development."
     };
     Ok(reply(&item, changed, Some(note.into())))
+}
+
+/// Records that a person accepts a merged item (ADR 0084). Only a field of
+/// the item changes, so nothing in the loop waits for it.
+pub fn accept(cwd: &Path, a: AcceptArgs) -> Result<Response> {
+    let repo = Repo::discover(cwd)?;
+    let item = repo.resolve(a.id.as_deref())?;
+    crate::repo::deny_worker("accept", item.id)?;
+    let note = a
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(String::from);
+    let actor = actor();
+    let (item, changed) = repo.hall.transact(item.id, |item, _| {
+        if item.accepted.is_some() {
+            return Ok((vec![], false));
+        }
+        // Merged on GitHub or on this machine: both say so here.
+        if item.delivered.as_deref() != Some("merged") {
+            return Err(wrong_state(
+                item,
+                "it isn't merged, so it can't be accepted",
+            ));
+        }
+        let body = Body::Accepted { note: note.clone() };
+        Ok((vec![ev(&actor, Some(item.id), body)], true))
+    })?;
+    let said = if changed {
+        "Accepted."
+    } else {
+        "Already accepted; nothing new was recorded."
+    };
+    Ok(reply(&item, changed, Some(said.into())))
 }
 
 pub fn drop(cwd: &Path, a: DropArgs) -> Result<Response> {

@@ -96,6 +96,11 @@ stateDiagram-v2
     dropped --> [*]
 ```
 
+Once an item is merged, on GitHub or on this machine, you can try it and record
+that you accept it with `hall accept`, or with the Accept button on its page in
+`hall web`. It adds no state, and nothing waits for it
+([ADR 0084](decisions/0084-builder-autopilot-and-previews.md)).
+
 Any live item can be dropped with a reason. Closing ends an item's life: later
 PR feedback starts a new item. The exception is a PR that needs a rebase or a
 conflict fix while it is still open: `hall adopt` brings its item back to

@@ -68,6 +68,9 @@ pub enum Cmd {
     PullBack(PullBackArgs),
     /// Abandon an item, keeping its journal and branch.
     Drop(DropArgs),
+    /// Record that you tried a merged item and accept it. Nothing waits for
+    /// it.
+    Accept(AcceptArgs),
     /// Allow another fix round for an escalated item, or release a held
     /// one. A budget hold also grants the item more tokens; the budget
     /// itself is unchanged.
@@ -441,6 +444,14 @@ pub struct DropArgs {
     /// Keep the worktree on disk.
     #[arg(long)]
     pub keep_worktree: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AcceptArgs {
+    pub id: Option<String>,
+    /// What you have to say about it, kept with the acceptance.
+    #[arg(long)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1479,6 +1490,7 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Ready(_)
             | Cmd::PullBack(_)
             | Cmd::Drop(_)
+            | Cmd::Accept(_)
             | Cmd::Retry(_)
             | Cmd::Continue(_)
             | Cmd::Answer(_)
@@ -1543,6 +1555,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Ready(a)) => flow::ready(cwd, a),
         Some(Cmd::PullBack(a)) => flow::pull_back(cwd, a),
         Some(Cmd::Drop(a)) => flow::drop(cwd, a),
+        Some(Cmd::Accept(a)) => flow::accept(cwd, a),
         Some(Cmd::Retry(a)) => flow::retry(cwd, a),
         Some(Cmd::Continue(a)) => flow::continue_item(cwd, a, mode),
         Some(Cmd::ProposeReady(a)) => flow::propose_ready(cwd, a),

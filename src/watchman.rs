@@ -117,6 +117,7 @@ mod tests {
             ci_declined: None,
             delivered: None,
             delivered_at: None,
+            accepted: None,
             merged: None,
             merge_approved: None,
             reverted: None,
