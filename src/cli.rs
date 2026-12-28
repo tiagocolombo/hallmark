@@ -1221,7 +1221,8 @@ pub enum ProjectAction {
         /// The name to register it under. Default: its folder's name.
         #[arg(long)]
         name: Option<String>,
-        /// Default: assisted.
+        /// Who starts items, says "ready" and merges. Default: autopilot, or
+        /// the level it has when it is already registered.
         #[arg(long, value_enum)]
         autopilot: Option<crate::commands::init::Autopilot>,
         /// Default: local.

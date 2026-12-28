@@ -173,7 +173,7 @@ fn add_registers_a_repository_you_have() {
     assert_eq!(r.json["project"]["name"], "app");
     assert_eq!(r.json["project"]["origin"], "added");
     assert_eq!(r.json["project"]["target"], "github");
-    assert_eq!(r.json["project"]["autopilot"], "assisted");
+    assert_eq!(r.json["project"]["autopilot"], "autopilot");
     assert_eq!(entry(&env, "app")["target"], "github");
     // Twice: nothing changes.
     let again = env.hall(&env.root, &["project", "add", &p(&env.repo)]);
@@ -503,6 +503,44 @@ fn config_shows_and_changes_the_autopilot() {
     // Back to what a project hall made starts with.
     let unset = ["config", "unset", "autopilot"];
     assert_eq!(entry(&unset), is("autopilot", "default", true));
+}
+
+/// An added project starts on autopilot; one registered before that was the
+/// default keeps its level until someone changes it (ADR 0101).
+#[test]
+fn an_added_project_defaults_to_autopilot_and_a_registered_one_keeps_its_level() {
+    let env = env();
+    let config = |action: &str| {
+        let r = env.hall(&env.repo, &["config", action, "autopilot"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        let e = &r.json["entries"][0];
+        json!([e["value"], e["source"], r.json["changed"]])
+    };
+    assert_eq!(env.hall(&env.repo, &["init"]).code, 0);
+    assert_eq!(config("get"), json!(["autopilot", "default", false]));
+    assert_eq!(config("unset"), json!(["autopilot", "default", false]));
+
+    // What earlier versions stored: a bare `assisted`, or no level at all.
+    let path = env.home.join("repos.json");
+    let app = p(&env.repo);
+    for old in [
+        json!({"repos": [{"name": "app", "path": app, "autopilot": "assisted"}]}),
+        json!({"repos": [{"name": "app", "path": app}]}),
+    ] {
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(config("get"), json!(["assisted", "project", false]));
+        // Registering it again keeps it.
+        assert_eq!(env.hall(&env.repo, &["init"]).code, 0);
+        let r = env.hall(&env.repo, &["project", "add", "."]);
+        assert_eq!(r.json["project"]["autopilot"], "assisted", "{}", r.stdout);
+        assert_eq!(config("get"), json!(["assisted", "project", false]));
+        assert_eq!(config("unset"), json!(["autopilot", "default", true]));
+        assert_eq!(config("unset"), json!(["autopilot", "default", false]));
+    }
+
+    // Nothing starts by itself in a repository that isn't registered.
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(config("get")[0], "assisted");
 }
 
 /// Only a project hall made builds its backlog by itself (ADR 0084).

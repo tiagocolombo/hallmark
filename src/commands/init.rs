@@ -325,7 +325,7 @@ pub struct RegisteredRepo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub target_chosen: bool,
     /// Who starts items, says "ready" and merges (ADR 0084).
-    #[serde(default)]
+    #[serde(default = "Autopilot::unrecorded")]
     pub autopilot: Autopilot,
     /// Where the project memory is kept (ADR 0077).
     #[serde(default)]
@@ -363,11 +363,20 @@ pub enum Autopilot {
     /// You do all three.
     Manual,
     /// You start items; the agent says "ready"; you or the merger merge.
-    #[default]
     Assisted,
     /// The backlog starts within the WIP limit; the agent says "ready"; the
-    /// merger merges.
+    /// merger merges. Every project registers with it (ADR 0101).
+    #[default]
     Autopilot,
+}
+
+impl Autopilot {
+    /// The level where the registry has none: an entry from before 0.4, or a
+    /// repository that isn't registered. Not the default, so an update never
+    /// starts a backlog (ADR 0101).
+    pub fn unrecorded() -> Autopilot {
+        Autopilot::Assisted
+    }
 }
 
 impl Target {
@@ -377,16 +386,6 @@ impl Target {
             Target::Github
         } else {
             Target::Local
-        }
-    }
-}
-
-impl Origin {
-    /// The level a project has until someone chooses one.
-    pub fn autopilot(self) -> Autopilot {
-        match self {
-            Origin::Created => Autopilot::Autopilot,
-            Origin::Added => Autopilot::Assisted,
         }
     }
 }

@@ -156,7 +156,7 @@ pub fn project(cwd: &Path, a: ProjectArgs) -> Result<Response> {
             &name,
             path,
             brief_text(brief, brief_file)?,
-            autopilot.unwrap_or(Autopilot::Autopilot),
+            autopilot.unwrap_or_default(),
             memory.unwrap_or_default(),
         ),
         ProjectAction::Add {
@@ -519,7 +519,7 @@ fn add(
         target_chosen: chosen.is_some(),
         autopilot: autopilot
             .or_else(|| before.as_ref().map(|b| b.autopilot))
-            .unwrap_or(Autopilot::Assisted),
+            .unwrap_or_default(),
         memory: memory
             .or_else(|| before.as_ref().map(|b| b.memory))
             .unwrap_or_default(),

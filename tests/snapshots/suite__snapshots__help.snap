@@ -1356,7 +1356,7 @@ expression: v
           "takes_value": true
         },
         {
-          "help": "Default: assisted",
+          "help": "Who starts items, says \"ready\" and merges. Default: autopilot, or the level it has when it is already registered",
           "name": "autopilot",
           "required": false,
           "syntax": "--autopilot <autopilot>",

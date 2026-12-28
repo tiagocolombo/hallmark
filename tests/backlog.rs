@@ -839,19 +839,15 @@ fn autopilot_starts_the_backlog_in_order_within_the_limit() {
     ok(&env, &["plan", "prioritize", &later, "later"]);
     ok(&env, &["plan", "prioritize", &after, "now"]);
 
-    // An existing repository is on assisted: nothing starts, and nothing
-    // starts on manual either.
-    let level = ok(&env, &["config", "get", "autopilot"]).json["entries"][0].clone();
-    assert_eq!(
-        (&level["value"], &level["source"]),
-        (&json!("assisted"), &json!("default"))
-    );
+    // On assisted nothing starts, and nothing starts on manual either.
+    ok(&env, &["config", "set", "autopilot", "assisted"]);
     assert_eq!(autopilot(&env)["progress"], "idle");
     ok(&env, &["config", "set", "autopilot", "manual"]);
     assert_eq!(autopilot(&env)["progress"], "idle");
 
-    // `after` comes first but waits for `first`, so it is skipped.
-    ok(&env, &["config", "set", "autopilot", "autopilot"]);
+    // Back on the default, autopilot. `after` comes first but waits for
+    // `first`, so it is skipped.
+    ok(&env, &["config", "unset", "autopilot"]);
     let step = autopilot(&env);
     assert!(step["what"].as_str().unwrap().contains(&first), "{step}");
     let started = env.journal(&first).pop().unwrap();

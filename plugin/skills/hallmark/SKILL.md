@@ -111,9 +111,9 @@ When the human wants something recorded for later, not built now, add
 `--backlog`: `hall new "<request>" --backlog` (`--after H-0041` when it needs
 that item first). It has no worktree, so there is nothing to edit yet.
 
-On a project whose level is `autopilot` (`hall project new` makes them so),
-the daemon starts backlog items by itself within `[plan] wip`, so one may be
-started soon. Where the Builder is on (`hall config get builder`; `hall project
+On a project whose level is `autopilot` (the default for every project; ones
+added before it was may still be on `assisted`), the daemon starts backlog
+items by itself within `[plan] wip`, so one may be started soon. Where the Builder is on (`hall config get builder`; `hall project
 new` turns it on), it builds a started item that no session works on, and
 opening a session in that item's worktree takes it over and stops the
 Builder's run, so do that only when the human wants to build it themselves.
