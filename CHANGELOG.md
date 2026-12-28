@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.71](https://github.com/tiagocolombo/hallmark/compare/v0.3.70...v0.3.71) - 2026-12-28
+
+### Fixed
+
+- Fix Codex fallback and show engine switches ([#294](https://github.com/tiagocolombo/hallmark/pull/294))
+
 ## [0.3.70](https://github.com/tiagocolombo/hallmark/compare/v0.3.69...v0.3.70) - 2026-12-28
 
 ### Added
