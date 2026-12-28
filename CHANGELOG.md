@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.65](https://github.com/tiagocolombo/hallmark/compare/v0.3.64...v0.3.65) - 2026-12-28
+
+### Added
+
+- *(spec)* built-in zero-JVM TLA+ verification and locked contracts (ADR 0097) ([#270](https://github.com/tiagocolombo/hallmark/pull/270))
+
+### Fixed
+
+- Move a stacked item onto the base once its lower PR merged ([#282](https://github.com/tiagocolombo/hallmark/pull/282))
+
 ## [0.3.64](https://github.com/tiagocolombo/hallmark/compare/v0.3.63...v0.3.64) - 2026-12-28
 
 ### Fixed
