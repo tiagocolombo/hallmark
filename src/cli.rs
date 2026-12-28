@@ -216,6 +216,15 @@ pub struct EnginesArgs {
 pub enum EnginesAction {
     /// List available engines, providers, and role routing (default).
     List,
+    /// Check that each engine is installed and signed in, say what is
+    /// missing, and list its models. No model run.
+    Check {
+        /// Only this engine, such as `codex`.
+        engine: Option<String>,
+    },
+    /// Show the engine, model and limits of each role, without looking for
+    /// any engine.
+    Roles,
     /// Store, list, or remove API keys for direct API providers.
     Key {
         #[command(subcommand)]

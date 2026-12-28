@@ -73,6 +73,11 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("assets/app.js"),
     ),
     (
+        "/settings.js",
+        "text/javascript; charset=utf-8",
+        include_str!("assets/settings.js"),
+    ),
+    (
         "/app.css",
         "text/css; charset=utf-8",
         include_str!("assets/app.css"),

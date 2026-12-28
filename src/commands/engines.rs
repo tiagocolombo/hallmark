@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::cli::{EnginesAction, EnginesArgs, ExplainArgs, KeyAction};
 use crate::config::{Config, Role, Tool};
+use crate::engine::check::{EngineCheck, EngineState, check};
 use crate::engine::{self, BUILTIN_API_PROVIDERS, keys, lookup_provider, probe_cli, resolve_role};
 use crate::error::{HallError, Result};
 use crate::output::{Render, Response};
@@ -22,6 +23,9 @@ pub struct EnginesOut {
     pub vendor: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub engines: Vec<EngineStatus>,
+    /// `hall engines check`: what each engine needs, and its models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<EngineCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<RoleRoute>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -82,6 +86,22 @@ impl Render for EnginesOut {
                 );
             }
         }
+        for c in &self.checks {
+            let state = match c.state {
+                EngineState::Ready => "ready",
+                EngineState::SignedOut => "not signed in",
+                EngineState::NotInstalled => "not installed",
+                EngineState::NotFoundByHall => "not found by hall",
+                EngineState::Unknown => "can't tell",
+            };
+            let _ = writeln!(s, "  {:<20} {:<18} {}", c.title, state, c.detail);
+            // API providers are optional, and there are many.
+            if c.kind == "cli" || self.checks.len() == 1 {
+                for x in &c.steps {
+                    let _ = writeln!(s, "      {}:\n        {}", x.does, x.command);
+                }
+            }
+        }
         if !self.roles.is_empty() {
             let _ = writeln!(s, "\nRoles:");
             for r in &self.roles {
@@ -110,6 +130,8 @@ impl Render for EnginesOut {
 pub fn engines(cwd: &Path, a: EnginesArgs) -> Result<Response> {
     match a.action.unwrap_or(EnginesAction::List) {
         EnginesAction::List => list_engines(cwd),
+        EnginesAction::Check { engine } => check_engines(cwd, engine.as_deref()),
+        EnginesAction::Roles => roles(cwd),
         EnginesAction::Key { action } => handle_keys(cwd, action),
     }
 }
@@ -199,27 +221,12 @@ fn list_engines(cwd: &Path) -> Result<Response> {
         }
     }
 
-    let roles: Vec<RoleRoute> = crate::budget::ROLES
-        .iter()
-        .map(|&r| {
-            let res = resolve_role(&config, r);
-            RoleRoute {
-                role: res.role,
-                engine: res.engine,
-                model: res.model,
-                effort: res.effort,
-                max_usd: res.max_usd,
-                timeout_secs: res.timeout_secs,
-                fallbacks: res.fallbacks,
-            }
-        })
-        .collect();
-
     let out = EnginesOut {
         action: "list".into(),
         vendor: config.engines.vendor.clone(),
         engines: list,
-        roles,
+        checks: Vec::new(),
+        roles: role_routes(&config),
         keys: Vec::new(),
         detail: None,
     };
@@ -231,6 +238,72 @@ fn list_engines(cwd: &Path) -> Result<Response> {
             "hall config list engines".into(),
         ],
     ))
+}
+
+fn role_routes(config: &Config) -> Vec<RoleRoute> {
+    crate::budget::ROLES
+        .iter()
+        .map(|&r| {
+            let res = resolve_role(config, r);
+            RoleRoute {
+                role: res.role,
+                engine: res.engine,
+                model: res.model,
+                effort: res.effort,
+                max_usd: res.max_usd,
+                timeout_secs: res.timeout_secs,
+                fallbacks: res.fallbacks,
+            }
+        })
+        .collect()
+}
+
+/// `hall engines roles`: the routing alone, which needs no engine to answer.
+fn roles(cwd: &Path) -> Result<Response> {
+    let config = load_config(cwd);
+    let out = EnginesOut {
+        action: "roles".into(),
+        vendor: config.engines.vendor.clone(),
+        engines: Vec::new(),
+        checks: Vec::new(),
+        roles: role_routes(&config),
+        keys: Vec::new(),
+        detail: None,
+    };
+    Ok(Response::new(
+        out,
+        vec!["hall engines check".into(), "hall explain reviewer".into()],
+    ))
+}
+
+/// `hall engines check [engine]`.
+fn check_engines(cwd: &Path, only: Option<&str>) -> Result<Response> {
+    let config = load_config(cwd);
+    if let Some(e) = only
+        && !(engine::is_known_engine(e, &config) && !e.eq_ignore_ascii_case("api"))
+    {
+        return Err(HallError::usage(format!("no engine named {e}"))
+            .next(["hall engines check", "hall engines"]));
+    }
+    let checks = check(&config, only);
+    // The first thing to do for the engines a person signs in to.
+    let mut next: Vec<String> = checks
+        .iter()
+        .filter(|c| c.kind == "cli" || only.is_some())
+        .filter_map(|c| c.steps.first().map(|s| s.command.clone()))
+        .filter(|c| c.starts_with("hall "))
+        .collect();
+    next.extend(["hall engines roles".into(), "hall engines check".into()]);
+    let out = EnginesOut {
+        action: "check".into(),
+        vendor: None,
+        engines: Vec::new(),
+        checks,
+        roles: Vec::new(),
+        keys: Vec::new(),
+        detail: None,
+    };
+    Ok(Response::new(out, next))
 }
 
 fn handle_keys(cwd: &Path, action: KeyAction) -> Result<Response> {
@@ -278,6 +351,7 @@ fn handle_keys(cwd: &Path, action: KeyAction) -> Result<Response> {
                 action: "key list".into(),
                 vendor: None,
                 engines: Vec::new(),
+                checks: Vec::new(),
                 roles: Vec::new(),
                 keys: entries,
                 detail,
@@ -310,6 +384,7 @@ fn handle_keys(cwd: &Path, action: KeyAction) -> Result<Response> {
                 action: "key set".into(),
                 vendor: None,
                 engines: Vec::new(),
+                checks: Vec::new(),
                 roles: Vec::new(),
                 keys: vec![KeyEntry {
                     provider: provider.to_ascii_lowercase(),
@@ -334,6 +409,7 @@ fn handle_keys(cwd: &Path, action: KeyAction) -> Result<Response> {
                 action: "key unset".into(),
                 vendor: None,
                 engines: Vec::new(),
+                checks: Vec::new(),
                 roles: Vec::new(),
                 keys: Vec::new(),
                 detail: Some(detail),
