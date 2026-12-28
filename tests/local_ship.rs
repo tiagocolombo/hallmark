@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// A project `hall project new` made: no remote, and no `gh` (the test
 /// environment has none).
-fn created_project() -> Env {
+pub(crate) fn created_project() -> Env {
     let mut env = Env::new();
     let dir = env.root.join("fresh");
     let args = ["project", "new", "fresh", "--path", &p(&dir)];
@@ -22,7 +22,7 @@ fn main_at(env: &Env) -> String {
 }
 
 /// One pass of the shipper. No steps: any model run would be an error.
-fn ship_pass(env: &Env) -> Value {
+pub(crate) fn ship_pass(env: &Env) -> Value {
     let script = env.script(json!([]));
     let args = ["daemon", "run", "--once", "--only", "shipper"];
     let r = env.hall_fake(&env.repo, &script, &args);

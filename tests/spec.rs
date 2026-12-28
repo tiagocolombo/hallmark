@@ -978,9 +978,8 @@ fn hall_verify_scaffolds_runs_and_injects_base_verify_skill() {
         "source": "startup"
     })
     .to_string();
-    let mut cmd = Command::cargo_bin("hall").unwrap();
+    let mut cmd = env.cmd(&env.repo);
     let out = cmd
-        .current_dir(&env.repo)
         .args(["hook", "session-start"])
         .write_stdin(hook_in)
         .output()

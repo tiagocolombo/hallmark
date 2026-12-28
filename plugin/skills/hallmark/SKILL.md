@@ -292,6 +292,9 @@ After that, stop editing the item. If the human wants changes:
 
 **Abandon:** `hall drop --reason "superseded by H-0044"`. Ask the human first.
 
+**Accept:** once an item is merged, `hall accept H-0042 --note "<their words>"`
+records that the human tried it and accepts it. Run it only when they say so.
+
 ## Seeing where things are
 
 ```

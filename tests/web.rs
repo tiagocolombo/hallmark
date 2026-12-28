@@ -884,3 +884,24 @@ fn an_items_page_shows_each_dependencys_state() {
     // Not waited for is not the same as finished.
     assert!(!js.contains(">finished<"));
 }
+
+/// ADR 0084: the item's page offers Accept while a merged item isn't
+/// accepted, and shows that it was.
+#[test]
+fn the_page_may_run_accept() {
+    let env = Env::initialized();
+    let (id, _) = env.new_item("Retry webhooks");
+    let web = start(&env);
+    // The page may run it: here the command refuses, not the server.
+    let (_, r) = web.run(&path(&env), &["accept", &id]);
+    assert_eq!(r["reply"]["error"]["code"], "WRONG_STATE", "{r}");
+
+    let js = include_str!("../src/web/assets/app.js");
+    for needle in [
+        "'plan', 'accept']",
+        "if (i.delivered === 'merged' && !i.accepted) extra.push({ command: `hall accept ${id}`, does: 'accept' });",
+        "${i.accepted ? `<span>accepted${i.accepted.note ? `: “${esc(i.accepted.note)}”` : ''}</span>` : ''}",
+    ] {
+        assert!(js.contains(needle), "app.js lost `{needle}`");
+    }
+}

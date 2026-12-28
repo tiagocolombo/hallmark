@@ -62,8 +62,15 @@ impl Render for StatusList {
                 } else {
                     String::new()
                 };
+                let accepted = match &i.accepted {
+                    Some(crate::item::Accepted { note: Some(n), .. }) => {
+                        format!(" · accepted: \"{}\"", clip(n, 60))
+                    }
+                    Some(_) => " · accepted".into(),
+                    None => String::new(),
+                };
                 s.push_str(&format!(
-                    "  {} {}{}  {}\n",
+                    "  {} {}{}  {}{accepted}\n",
                     i.id,
                     clip(&i.title, 50),
                     round,

@@ -61,6 +61,6 @@ plainly what stopped you: a person reads that.
 ## What you never do
 
 - Never push, never open a pull request, never run `hall ready`,
-  `hall retry`, `hall start` or `hall drop`: `hall` refuses them in your run
-  (`GATE_DENIED`).
+  `hall retry`, `hall start`, `hall drop` or `hall accept`: `hall` refuses them
+  in your run (`GATE_DENIED`).
 - Never edit `.hallmark.toml` or `.hallmark/` unless the request asks for it.

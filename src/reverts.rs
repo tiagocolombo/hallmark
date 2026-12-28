@@ -350,6 +350,7 @@ mod tests {
             ci_fixes: 0,
             ci_declined: None,
             delivered: Some("merged".into()),
+            accepted: None,
             delivered_at: Some(now - SignedDuration::from_hours(delivered_ago * 24)),
             merged: None,
             merge_approved: None,

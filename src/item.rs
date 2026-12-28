@@ -282,6 +282,9 @@ pub struct Item {
     /// counts its window from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<Timestamp>,
+    /// A person tried the merged item and accepted it (`hall accept`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<Accepted>,
     /// The PR head the merger merged (ADR 0048); the watch then records
     /// `delivered`. Cleared when the item reopens. For a local merge, the
     /// base's commit after it.
@@ -334,6 +337,15 @@ pub struct Item {
     /// The items this one starts after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<ItemId>,
+}
+
+/// A person's acceptance of a merged item (ADR 0084).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Accepted {
+    pub at: Timestamp,
+    /// Their words, when they gave some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// What an item made in the backlog keeps until it starts.

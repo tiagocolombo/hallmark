@@ -93,6 +93,9 @@ pub struct ItemView {
     /// When `delivered` was recorded: the merge or the close.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<Timestamp>,
+    /// A person accepted the merged item (`hall accept`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<crate::item::Accepted>,
     /// A shipped PR the Delivery office still watches (open, top-level item).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub watched: bool,
@@ -151,6 +154,7 @@ impl From<&Item> for ItemView {
             ci_fix: i.ci_fix.clone(),
             delivered: i.delivered.clone(),
             delivered_at: i.delivered_at,
+            accepted: i.accepted.clone(),
             watched: crate::delivery::is_watched(i),
             escalation: i.escalation.clone(),
             reverted: i.reverted.clone(),
@@ -213,6 +217,12 @@ impl Render for ItemView {
         }
         if let Some(p) = &self.pr_url {
             s.push_str(&format!("  PR        {p}\n"));
+        }
+        if let Some(a) = &self.accepted {
+            match &a.note {
+                Some(n) => s.push_str(&format!("  accepted  \"{n}\"\n")),
+                None => s.push_str("  accepted  yes\n"),
+            }
         }
         if let Some(r) = &self.drop_reason {
             s.push_str(&format!("  dropped   \"{r}\"\n"));

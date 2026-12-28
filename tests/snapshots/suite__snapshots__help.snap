@@ -580,6 +580,27 @@ expression: v
       "usage": "hall drop [OPTIONS] --reason <REASON> [ID]"
     },
     {
+      "about": "Record that you tried a merged item and accept it. Nothing waits for it",
+      "args": [
+        {
+          "name": "id",
+          "required": false,
+          "syntax": "<id>",
+          "takes_value": true
+        },
+        {
+          "help": "What you have to say about it, kept with the acceptance",
+          "name": "note",
+          "required": false,
+          "syntax": "--note <note>",
+          "takes_value": true
+        }
+      ],
+      "name": "accept",
+      "schema": "hall schema accept",
+      "usage": "hall accept [OPTIONS] [ID]"
+    },
+    {
       "about": "Allow another fix round for an escalated item, or release a held one. A budget hold also grants the item more tokens; the budget itself is unchanged",
       "args": [
         {
