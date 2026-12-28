@@ -49,6 +49,11 @@ fn ok(env: &Env, args: &[&str]) -> Value {
     r.json
 }
 
+fn next_of(r: &Reply) -> Vec<String> {
+    let next = r.json["next"].as_array().unwrap();
+    next.iter().map(|n| n.as_str().unwrap().to_string()).collect()
+}
+
 /// Each decision's stories and what it comes after.
 fn order(plan: &Value) -> Vec<(Value, Value)> {
     let steps = plan["decisions"].as_array().unwrap();
@@ -130,7 +135,12 @@ fn a_brief_is_planned_foundation_first_and_only_once() {
 /// story, or left out with everything else.
 #[test]
 fn the_foundation_stands_alone_whatever_the_lead_did() {
-    for decisions in [json!([step(&[1, 2], &[]), step(&[3], &[])]), json!([])] {
+    for decisions in [
+        json!([step(&[1, 2], &[]), step(&[3], &[])]),
+        json!([]),
+        // Story 1 in two decisions: the foundation waits for none of them.
+        json!([step(&[2], &[]), step(&[1, 3], &[]), step(&[1, 3], &["D2"])]),
+    ] {
         let env = Env::new();
         let stories = [story("Keep recipes", ""), story("Share by link", "")];
         let r = new(&env, Some(BRIEF), json!([pm(&stories), lead(decisions)]));
@@ -162,7 +172,18 @@ fn a_question_is_returned_and_its_answer_keeps_the_foundation_first() {
     assert_eq!(r.json["next"][1], "hall answer Q-1 <answer>");
 
     ok(&env, &["answer", "Q-1", "The family"]);
+    // The same command again: no model, and only the open question is named.
+    let r = new(&env, None, json!([]));
+    assert_eq!(env.fake_calls().len(), 1);
+    let next = next_of(&r);
+    let q2 = "hall answer Q-2 <answer>".to_string();
+    assert!(next.contains(&q2), "{next:?}");
+    assert!(!next.iter().any(|n| n.contains("Q-1")), "{next:?}");
     ok(&env, &["answer", "Q-2", "A week"]);
+    let next = next_of(&new(&env, None, json!([])));
+    assert_eq!(env.fake_calls().len(), 1);
+    let again = "hall plan again P-0001".to_string();
+    assert!(next.contains(&again), "{next:?}");
     // The later story is built first now.
     let script = env.script(json!([
         pm(&[story("Keep recipes", ""), story("Share by link", "")]),
@@ -209,6 +230,43 @@ fn a_failure_keeps_the_project_and_the_same_command_plans_it_again() {
     let r = new(&env, Some("?"), json!([pm(&[])]));
     let why = r.json["planning_failed"].as_str().unwrap();
     assert!(why.contains("no story in the brief"), "{why}");
+}
+
+/// A busy planner, a limit and a cap each say what to do, and none of them
+/// sends the person to `hall plan`, which has no brief.
+#[test]
+fn the_other_ways_planning_stops_say_how_to_go_on() {
+    let env = Env::new();
+    new(&env, Some(BRIEF), json!([{"role": "pm", "fail": "timeout"}]));
+    let calls = env.fake_calls().len();
+    let lock_path = env.root.join("box/.git/hallmark/plans/brief");
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock.lock().unwrap();
+    let r = new(&env, None, json!([]));
+    assert_eq!(env.fake_calls().len(), calls);
+    let why = r.json["planning_failed"].as_str().unwrap();
+    assert!(why.contains("is planning it now"), "{why}");
+    assert!(why.contains("another `hall project new`"), "{why}");
+    let next = next_of(&r);
+    let last = next.last().unwrap();
+    assert!(last.starts_with("hall project new box --path "), "{last}");
+    drop(lock);
+
+    for (fail, wanted) in [("rate_limit", "hall inbox"), ("budget", "hall budget --set")] {
+        let env = Env::new();
+        let r = new(&env, Some(BRIEF), json!([{"role": "pm", "fail": fail}]));
+        let why = r.json["planning_failed"].as_str().unwrap();
+        let next = next_of(&r);
+        let has = |p: &str| next.iter().any(|n| n.starts_with(p));
+        assert!(!why.contains("`hall plan`"), "{fail}: {why}");
+        assert!(!has("hall plan"), "{next:?}");
+        assert!(has(wanted), "{fail}: {next:?}");
+        let last = next.last().unwrap();
+        assert!(last.starts_with("hall project new box --path "), "{last}");
+    }
 }
 
 #[test]

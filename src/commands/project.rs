@@ -283,7 +283,7 @@ fn plan_brief(repo: &Repo, brief: &str) -> Result<(Plan, bool)> {
             "another `hall project new` is planning it now",
         ));
     }
-    let made = intake::plan_list(repo, &[brief.to_string()], intake::From::Brief)
+    let made = intake::plan_list(repo, &[brief.to_string()], intake::Source::Brief)
         .map_err(|stop| stop.error)?;
     Ok((plans::record(&repo.hall, &actor(), made)?, true))
 }
@@ -659,6 +659,67 @@ mod tests {
         );
         assert_eq!(out("new", true).render(), format!("Created {row}\n"));
         assert_eq!(out("add", false).render(), format!("Already so: {row}\n"));
+
+        // With a brief: its file, then the plan or why there is none.
+        let mut with_brief = out("new", true);
+        with_brief.brief = Some("/repos/app/.git/hallmark/brief.md".into());
+        with_brief.planning_failed = Some("the Product Manager's run failed".into());
+        assert_eq!(
+            with_brief.render(),
+            format!(
+                "Created {row}\nBrief: /repos/app/.git/hallmark/brief.md\n\
+                 The brief isn't planned: the Product Manager's run failed\n"
+            )
+        );
+
+        // And with its plan: the plan's own text, after a blank line.
+        use crate::plans::{Plan, PlanState, Planned, Step};
+        let mut planned = out("new", true);
+        planned.brief = with_brief.brief.clone();
+        planned.plan = Some(Plan {
+            id: crate::plans::PlanId(1),
+            state: PlanState::Proposed,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+            stories: vec![Planned {
+                n: 1,
+                request: "the brief".into(),
+                question: None,
+                story: crate::intake::Story {
+                    title: "Set up".into(),
+                    criteria: vec!["It starts".into()],
+                    priority: "now".into(),
+                    reason: String::new(),
+                    duplicate_of: None,
+                },
+            }],
+            decisions: vec![Step {
+                n: 1,
+                decision: crate::intake::Decision::New,
+                target: None,
+                stories: vec![1],
+                after: vec![],
+                paths: vec![],
+                estimate_lines: None,
+                approach: String::new(),
+                reason: String::new(),
+                slice: None,
+                foundation: true,
+            }],
+            changed: vec![],
+            cost_usd: 0.0,
+            shares: Default::default(),
+            applied: vec![],
+            held: vec![],
+            replan_failed: vec![],
+        });
+        let text = planned.render();
+        let head = format!("Created {row}\nBrief: /repos/app/.git/hallmark/brief.md\n\nP-0001");
+        assert!(text.starts_with(&head), "{text}");
+        assert!(
+            text.contains("1 story in 1 decision · proposed, nothing is created yet"),
+            "{text}"
+        );
+        assert!(!text.contains("isn't planned"), "{text}");
 
         let mut list = out("list", false);
         assert_eq!(list.render(), "No projects yet.\n");

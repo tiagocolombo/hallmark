@@ -1153,7 +1153,7 @@ expression: v
       "usage": "hall project [OPTIONS] <COMMAND>"
     },
     {
-      "about": "Make a project from nothing: a folder under the projects root (`projects.root`, default ~/hallmark), git, `hall init` and a first commit, with your brief kept verbatim",
+      "about": "Make a project from nothing: a folder under the projects root (`projects.root`, default ~/hallmark), git, `hall init` and a first commit, with your brief kept verbatim, and plans the brief as `hall plan` does (it runs the Product Manager and the Lead)",
       "args": [
         {
           "help": "One folder name, such as recipe-box",

@@ -591,7 +591,7 @@ pub struct ListStop {
 
 /// What a list is planned from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum From {
+pub enum Source {
     /// Requests, one story each. The Product Manager may hold a story with a
     /// question for the person.
     Requests,
@@ -680,7 +680,7 @@ pub struct Unsliced {
 pub fn plan_list(
     repo: &Repo,
     requests: &[String],
-    from: From,
+    from: Source,
 ) -> std::result::Result<ListOutcome, ListStop> {
     let known = |id: ItemId| repo.hall.item_events(id).is_file();
     let base = crate::assayer::checkout_base(repo);
@@ -703,7 +703,7 @@ pub fn plan_list(
 pub fn list_against(
     repo: &Repo,
     requests: &[String],
-    from: From,
+    from: Source,
     on: &Against,
 ) -> std::result::Result<ListOutcome, ListStop> {
     let mut limited = false;
@@ -720,7 +720,7 @@ pub fn list_against(
 fn list(
     repo: &Repo,
     requests: &[String],
-    from: From,
+    from: Source,
     on: &Against,
     limited: &mut bool,
     why: &mut Option<String>,
@@ -729,12 +729,12 @@ fn list(
     use crate::commands::plan::failed;
     use crate::error::ErrorCode;
     const AGAIN: &str = "hall plan \"<request>\" \"<request>\"";
-    let brief = from == From::Brief;
-    let ask_person = from != From::Answers;
+    let brief = from == Source::Brief;
+    let ask_person = from != Source::Answers;
     let failed = |code, why: &str| match from {
-        From::Requests | From::Brief => failed(code, why),
+        Source::Requests | Source::Brief => failed(code, why),
         // The plan exists already, and stays as it is.
-        From::Answers => crate::error::HallError::new(code, why).next(match code {
+        Source::Answers => crate::error::HallError::new(code, why).next(match code {
             ErrorCode::BudgetExceeded => vec!["hall budget"],
             _ => vec!["hall doctor"],
         }),
@@ -773,12 +773,12 @@ fn list(
         *why = Some(u.why.clone());
         if u.limit {
             let (then, next) = match from {
-                From::Requests => (
+                Source::Requests => (
                     "run `hall plan` again after the reset",
                     vec![AGAIN, "hall inbox"],
                 ),
-                From::Brief => ("plan it again after the reset", vec!["hall inbox"]),
-                From::Answers => (
+                Source::Brief => ("plan it again after the reset", vec!["hall inbox"]),
+                Source::Answers => (
                     "your answers stay; run `hall plan again` for it after the reset",
                     vec!["hall inbox"],
                 ),
@@ -789,7 +789,7 @@ fn list(
             return failed(u.code, &u.why);
         };
         let mut next = vec![format!("hall budget --set {setting}")];
-        if from == From::Requests {
+        if from == Source::Requests {
             next.push(AGAIN.into());
         }
         failed(u.code, &u.why).next(next)
@@ -804,7 +804,7 @@ fn list(
         decisions: Vec<RawStep>,
     }
     let (schema, prompt) = match from {
-        From::Brief => (
+        Source::Brief => (
             "schemas/brief.json",
             pm_brief_prompt(on.project, &requests.concat(), &board_text),
         ),

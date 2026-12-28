@@ -64,7 +64,7 @@ requests: the Lead does that. When two requests ask for the same thing, write
 both stories and say so in the second one's `reason`; `duplicate_of` is only
 for items that are already open.
 
-### When the prompt has a brief
+## When the prompt has a brief
 
 A new project starts from a brief, not from a list, so you find the stories
 in it. Return `stories` in the order to build them:

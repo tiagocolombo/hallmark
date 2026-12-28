@@ -522,6 +522,8 @@ pub fn foundation_first(steps: &mut Vec<Step>) {
     };
     let mut step = steps.remove(at);
     step.foundation = true;
+    // The foundation waits for nothing, whatever the Lead made it wait for.
+    step.after.clear();
     steps.insert(0, step);
     let now: BTreeMap<u32, u32> = steps.iter().map(|s| s.n).zip(1..).collect();
     for s in steps.iter_mut() {
