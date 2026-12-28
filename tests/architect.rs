@@ -66,6 +66,14 @@ impl Project {
             .collect()
     }
 
+    /// One pass of the Builder's worker, `mins` from now, with a script that
+    /// goes on where the last pass left it.
+    fn pass_at(&self, script: &std::path::Path, mins: i64) -> Value {
+        let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(mins);
+        let args = ["daemon", "run", "--once", "--only", "builder"];
+        ok(self.env.hall_fake_at(&self.dir, script, now, &args))["steps"][0].clone()
+    }
+
     fn calls(&self, role: &str) -> Vec<Value> {
         let calls = self.env.fake_calls().into_iter();
         calls.filter(|c| c["role"] == role).collect()
@@ -92,13 +100,12 @@ fn picks(stack: &str) -> Value {
     }})
 }
 
-/// Commits a file and proposes the item, once the note is in its branch.
+/// Commits a file and proposes the item.
 fn builds() -> Value {
     json!({
         "role": "builder",
         "files": {"app.txt": "app\n"},
         "run": [
-            "git cat-file -e HEAD:docs/stack.md",
             "git add -A",
             "git commit -qm \"feat: app\"",
             "{hall} propose-ready --summary Set-up. --tested \"it starts\"",
@@ -154,7 +161,9 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
     );
     assert_eq!(git(&project.wt, &["status", "--porcelain"]), "");
     assert!(project.calls("builder").is_empty());
-    assert_eq!(project.events("usage")[0]["role"], "architect");
+    let usage = &project.events("usage")[0];
+    assert_eq!(usage["role"], "architect");
+    assert_eq!(usage["actor"], "architect");
 
     // The Builder is pointed to it, and the Architect doesn't run again.
     let did = project.passes(json!([builds()]), 1);
@@ -185,21 +194,118 @@ fn a_builder_retry_does_not_pay_for_the_architect_again() {
 
 #[test]
 fn an_architect_that_gives_no_stack_is_tried_once_more_then_held() {
+    let no_note = json!({"role": "architect", "structured": {"stack": "Rails", "note": " "}});
+    for answer in [picks("  "), no_note] {
+        let project = Project::new("Family recipes");
+        let fails = json!({"role": "architect", "fail": "budget"});
+        let did = project.passes(json!([fails, answer, builds()]), 3);
+        assert!(did[0].contains("architect"), "{did:?}");
+        assert!(did[2].contains("idle"), "{did:?}");
+        assert_eq!(project.calls("architect").len(), 2);
+        assert!(project.calls("builder").is_empty(), "no stack, no build");
+        let held = &project.events("held")[0];
+        assert_eq!(held["kind"], "run_failed");
+        assert_eq!(held["actor"], "architect");
+        assert_eq!(project.events("run_failed")[0]["actor"], "architect");
+        assert!(!project.wt.join(NOTE).exists());
+    }
+}
+
+#[test]
+fn the_plan_limit_pauses_the_architect_and_it_runs_after_the_reset() {
     let project = Project::new("Family recipes");
-    let did = project.passes(
-        json!([
-            {"role": "architect", "fail": "budget"},
-            picks("  "),
-            builds(),
-        ]),
-        3,
-    );
-    assert!(did[0].contains("architect"), "{did:?}");
-    assert!(did[2].contains("idle"), "{did:?}");
+    let limit = json!({"role": "architect", "fail": "rate_limit"});
+    let script = json!([limit, picks("Rails")]);
+    let script = project.env.script(script);
+    let step = project.pass_at(&script, 5);
+    assert_eq!(step["progress"], "pause", "{step}");
+    assert!(project.events("run_failed").is_empty());
+    assert!(project.events("held").is_empty());
+    assert!(project.calls("builder").is_empty());
+
+    let step = project.pass_at(&script, 600);
+    assert!(step.to_string().contains("Rails"), "{step}");
     assert_eq!(project.calls("architect").len(), 2);
-    assert!(project.calls("builder").is_empty(), "no stack, no build");
-    assert_eq!(project.events("held")[0]["kind"], "run_failed");
-    assert!(!project.wt.join(NOTE).exists());
+}
+
+#[test]
+fn a_spent_daily_budget_pauses_before_the_architect() {
+    let project = Project::new("Family recipes");
+    let config = project.dir.join(".hallmark.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let mut lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("daily"))
+        .collect();
+    let at = match lines.iter().position(|l| l.starts_with("[budget]")) {
+        Some(at) => at,
+        None => {
+            lines.push("[budget]");
+            lines.len() - 1
+        }
+    };
+    lines.insert(at + 1, "daily = \"$0\"");
+    let text = lines.join("\n") + "\n";
+    std::fs::write(&config, text).unwrap();
+    let script = project.env.script(json!([picks("Rails")]));
+    let step = project.pass_at(&script, 5);
+    assert_eq!(step["progress"], "pause", "{step}");
+    assert!(step.to_string().contains("daily budget"), "{step}");
+    assert!(project.calls("architect").is_empty());
+    assert!(project.events("held").is_empty());
+}
+
+#[test]
+fn the_persons_words_reach_the_architect_and_then_the_builder() {
+    let project = Project::new("Family recipes");
+    let fails = json!({"role": "architect", "fail": "budget"});
+    project.passes(json!([fails, fails]), 2);
+    let args = ["retry", "H-0001", "--reason", "use Django"];
+    ok(project.env.hall(&project.dir, &args));
+    project.passes(json!([picks("Django"), builds()]), 2);
+    let architect = project.calls("architect")[2]["prompt"].to_string();
+    assert!(architect.contains("use Django"), "{architect}");
+    let builder = project.calls("builder")[0]["prompt"].to_string();
+    assert!(builder.contains("use Django"), "{builder}");
+}
+
+#[test]
+fn a_foundation_with_a_commit_gets_no_architect() {
+    let project = Project::new("Family recipes");
+    crate::common::commit_file(&project.wt, "app.txt", "built by hand\n");
+    let not_yet = json!({"role": "builder", "result": "Not yet."});
+    project.passes(json!([not_yet]), 1);
+    assert!(project.calls("architect").is_empty());
+    let prompt = project.calls("builder")[0]["prompt"].to_string();
+    assert!(!prompt.contains(NOTE), "{prompt}");
+}
+
+#[test]
+fn a_foundation_with_an_earlier_runs_files_gets_no_architect() {
+    let project = Project::new("Family recipes");
+    // What a Builder run from before the Architect left: its files, and then
+    // the end of its stream.
+    std::fs::write(project.wt.join("app.txt"), "half\n").unwrap();
+    let hall = hallmark::journal::Hall::new(&project.dir.join(".git"));
+    let runs = hall.item_runs("H-0001".parse().unwrap());
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(runs.join("20260101T000000Z-builder.jsonl"), "").unwrap();
+    let not_yet = json!({"role": "builder", "result": "Not yet."});
+    project.passes(json!([not_yet]), 1);
+    assert!(project.calls("architect").is_empty());
+    assert_eq!(project.calls("builder").len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn status_names_the_architects_run() {
+    let project = Project::new("Family recipes");
+    let seen = project.env.root.join("status.json");
+    let mut step = picks("Rails");
+    step["run"] = json!([format!("{{hall}} status H-0001 > \"{}\"", p(&seen))]);
+    project.passes(json!([step]), 1);
+    let seen = std::fs::read_to_string(seen).unwrap();
+    assert!(seen.contains("Picking the stack: sonnet"), "{seen}");
 }
 
 #[cfg(unix)]
