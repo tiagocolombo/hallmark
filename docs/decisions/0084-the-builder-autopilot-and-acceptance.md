@@ -1,6 +1,7 @@
 # 0084. The Builder, autopilot, previews and acceptance
 
-Status: Accepted, 2026-11-28. Amends 0014, 0068. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0014, 0068. Amended by 0099: a new
+project's foundation gets an Architect's run first. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 7).
 
 ## Context
