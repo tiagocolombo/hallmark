@@ -159,7 +159,7 @@ fn run_claude(
             failure: Failure::RateLimited { until },
             ..
         } => Ok(Progress::Pause {
-            reason: "Claude's plan limit".into(),
+            reason: "configured engines reached their limits".into(),
             until,
         }),
         Metered::Failed {

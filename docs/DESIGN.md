@@ -707,7 +707,7 @@ system prompt.
 | Per item | `per_item` | The item goes to Your Office, marked "budget". |
 | Per room per day | `[budget.review] daily`, … | The room closes for the day. Items wait in order. |
 | Daily total | `daily` | The daemon pauses. Your session isn't blocked. |
-| Plan limit (usage, session, weekly) | Claude | The daemon pauses until the limit resets and retries by itself; `hall daemon resume` retries now. |
+| Provider limit (usage, session, weekly) | Configured engines | Try the remaining providers, then pause until the earliest reset and retry automatically. `hall daemon resume` retries now. |
 
 **Views.** `hall usage` totals by item, room, role, model or day. Planning
 runs come before their item, so their `usage` stays in the repo's journal; the
@@ -732,7 +732,7 @@ changes (ADR 0030).
 | budget, run_failed, checks, ship_failed, conflict, feedback, ci_failed | a hold: a per-item cap, two failed runs in a row, `max_check_failures` failed checks in a row, a failed ship, a rebase the Delivery office couldn't finish, PR comments or failing CI its dev run didn't act on | that item, until `hall retry` (which, for a budget hold, grants the item more tokens); a `ci_failed` hold also clears when a re-run of the PR's checks passes (ADR 0047) |
 | dirty_base | a hold: shipping on this machine, and the base's checkout has uncommitted changes, which it names (ADR 0083) | that item, until you commit or stash them; it then merges by itself |
 | merge_failed, lit | a hold on a shipped item: the merger's merge command failed, or the PR is ready but touches a `[merge] lit` path (ADR 0048) | that item, until `hall retry` (try again; for `lit`, merge this head, or count as one person's approval when the hold waits for approvals by tier, which the merger lifts once enough arrive, ADR 0063) or the PR merges or closes |
-| paused | the daemon paused its model workers: a run hit Claude's usage or session limit, or the loop spent its daily budget (ADR 0016) | every model run, until the reset (the time Claude names, read in this machine's zone; 30 minutes when it names none) or `hall daemon resume`; no item is held |
+| paused | the daemon paused its model workers: a run exhausted its provider chain, or the loop spent its daily budget (ADR 0016) | every model run, until the reset (the earliest provider reset, using 30 minutes for an unknown reset) or `hall daemon resume`; no item is held |
 | ci_failed | an open PR's CI still fails after the Delivery office's fixes | a follow-up item |
 | reverted | a merged PR was reverted on its base within 30 days (ADR 0061); the librarian distils it again, asking which layer should have caught it | a follow-up item, or `hall inbox --dismiss` |
 | base_red | a failed check on a base's tip (ADR 0051) | that base's merge queue, until its CI is green; a PR that fixes it is merged by hand |
@@ -954,7 +954,7 @@ registered repo; every repo, worker and slot is scheduled on its own (ADR
 0026): watchman, resume, planner, autopilot, assayer, fixer, builder, shipper, delivery, delivery-watch,
 merger, ci, sweeper, reverts, librarian, notify. Leases
 keep one worker per item and count per phase against `[parallel]` (checks,
-review, fix, ship), not one assayer per repo. A rate limit or the daily budget
+review, fix, ship), not one assayer per repo. Exhausting the provider chain or the daily budget
 pauses the model workers until the reset, recorded as `paused`. Stopping is a
 flag in the state file, so it works the same on every OS. On Windows a
 daemon started by `hall daemon start` has no console (the `--at-login` task

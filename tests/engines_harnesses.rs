@@ -473,7 +473,11 @@ fallback = ["claude:sonnet"]
             &["daemon", "run", "--once", "--only", "assayer"],
         );
     }
-    assert!(!env.root.join("notify.log").exists());
+    let log = fs::read_to_string(env.root.join("notify.log")).unwrap();
+    assert!(
+        log.contains("Engines exhausted:") && !log.contains("changed:"),
+        "{log}"
+    );
     let calls = fs::read_to_string(script.with_extension("calls.jsonl")).unwrap();
     let reqs: Vec<serde_json::Value> = calls
         .lines()

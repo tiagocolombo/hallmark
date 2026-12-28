@@ -58,7 +58,10 @@ pub fn run(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             failure: Failure::RateLimited { until },
             ..
         } => Ok(Progress::Pause {
-            reason: format!("{} review: Claude's plan limit", item.id),
+            reason: format!(
+                "{} review: configured engines reached their limits",
+                item.id
+            ),
             until,
         }),
         Metered::Failed { failure, held, .. } => Ok(Progress::worked(format!(

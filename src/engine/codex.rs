@@ -6,12 +6,10 @@
 //! structured result against the schema.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+use tempfile::NamedTempFile;
 
 use serde_json::{Value, json};
 
@@ -84,18 +82,19 @@ fn restore_optional_fields(schema: &Value, value: &mut Value) {
     }
 }
 
-fn write_schema(source: &str) -> std::io::Result<TempFile> {
+fn write_schema(source: &str) -> std::io::Result<NamedTempFile> {
     let mut wire: Value = serde_json::from_str(source)?;
     strict_schema(&mut wire);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let name = format!("hallmark-codex-schema-{}-{seq}.json", std::process::id());
-    let file = TempFile(std::env::temp_dir().join(name));
-    std::fs::write(&file.0, wire.to_string())?;
+    let mut file = tempfile::Builder::new()
+        .prefix("hallmark-codex-")
+        .suffix(".json")
+        .tempfile()?;
+    serde_json::to_writer(&mut file, &wire)?;
     Ok(file)
 }
 
 /// Builds `codex exec` arguments.
-pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&PathBuf>) -> Vec<String> {
+pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<String> {
     let mut a = vec!["exec".into(), "--json".into()];
     if let Some(m) = &req.model
         && !m.trim().is_empty()
@@ -111,6 +110,13 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&PathBuf>) -> Ve
     };
     a.extend(["--sandbox".into(), sandbox.into()]);
     a.extend(["--cd".into(), crate::paths::display(&req.cwd)]);
+    // Git's index, objects and journal live outside a linked worktree.
+    // Read-only additions (`req.add_dirs`) must never become writable here.
+    if !req.read_only && !req.sandbox_off {
+        for dir in &req.codex_write_dirs {
+            a.extend(["--add-dir".into(), crate::paths::display(dir)]);
+        }
+    }
     if let Some(sp) = schema_path {
         a.extend(["--output-schema".into(), crate::paths::display(sp)]);
     }
@@ -123,7 +129,10 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&PathBuf>) -> Ve
 }
 
 pub fn run(req: &RunRequest) -> RunOutcome {
-    let bin = Tool::Codex.command();
+    run_with_bin(req, &Tool::Codex.command())
+}
+
+fn run_with_bin(req: &RunRequest, bin: &str) -> RunOutcome {
     let prompt = compose_prompt(req, false);
     let via_stdin = prompt.len() > ARG_PROMPT_MAX;
     let start = Instant::now();
@@ -145,8 +154,8 @@ pub fn run(req: &RunRequest) -> RunOutcome {
         }
     };
 
-    let argv = args(req, &prompt, schema_file.as_ref().map(|t| &t.0));
-    let mut cmd = crate::process::command(&bin);
+    let argv = args(req, &prompt, schema_file.as_ref().map(|t| t.path()));
+    let mut cmd = crate::process::command(bin);
     cmd.args(&argv)
         .current_dir(&req.cwd)
         .stdout(Stdio::piped())
@@ -398,24 +407,16 @@ pub fn parse_events(
     }
 }
 
-struct TempFile(PathBuf);
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn strict_verdict_round_trips_optional_fields() {
         let source = crate::plugin::file("schemas/verdict.json");
         let file = write_schema(source).unwrap();
-        let wire: Value =
-            serde_json::from_slice(&std::fs::read(file.0.as_path()).unwrap()).unwrap();
+        let wire: Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
         assert!(is_required(&wire["required"], "needs_person"));
         assert_eq!(
             wire["properties"]["needs_person"]["anyOf"][1]["type"],
@@ -446,6 +447,46 @@ mod tests {
         assert_eq!(result["learnings"][0]["note"], "Still applies");
         reply["summary"] = Value::Null;
         assert_eq!(parse(&reply).failure, Some(Failure::NoStructuredOutput));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launches_with_a_strict_schema_and_fails_closed_before_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("stub");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --output-schema ]; then cp "$2" captured; exit $?; fi
+  shift
+done
+touch missing
+exit 1
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut req = RunRequest {
+            cwd: dir.path().into(),
+            read_only: true,
+            json_schema: Some(crate::plugin::file("schemas/verdict.json").into()),
+            ..Default::default()
+        };
+        let bin = cli.to_str().unwrap();
+        run_with_bin(&req, bin);
+        let captured = dir.path().join("captured");
+        let schema: Value = serde_json::from_slice(&std::fs::read(&captured).unwrap()).unwrap();
+        assert!(schema.get("examples").is_none());
+        assert!(is_required(&schema["required"], "needs_person"));
+        std::fs::remove_file(&captured).unwrap();
+        req.json_schema = Some("{".into());
+        assert!(matches!(
+            run_with_bin(&req, bin).failure,
+            Some(Failure::Error { .. })
+        ));
+        assert!(!captured.exists() && !dir.path().join("missing").exists());
     }
 
     #[test]

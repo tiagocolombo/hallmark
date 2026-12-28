@@ -768,18 +768,19 @@ One daemon can serve several repos. When any of them spends its daily cap, the
 daemon pauses the model workers for every repo it serves until 00:00 UTC, even
 a repo whose `daily` is `"none"`.
 
-Claude's own limits pause the loop the same way, at any point of it (a
-review, a fix, the Front Desk, the librarian, a resumed session). A run that
-ends with "You've hit your usage limit", "You've hit your session limit ·
-resets 11:10pm" or the like isn't the item's fault: nothing is held against
-it, the model workers pause until the time Claude names (read in this
-machine's time zone; 30 minutes when it names none), and the loop retries by
-itself. The pause is in your inbox as `paused` and is notified like a budget
-stop; `hall daemon resume` retries at once, after you top up or the limit
-resets early. A reset more than about a week away, or a date that is today
-and already begun, isn't trusted: the 30-minute wait applies. The Front Desk
-is the exception to the retry: its request stays one item, and to split it
-you `hall drop` the item and run `hall new` again after the reset.
+When a provider reports a rate limit or depleted credits, Hall tries the
+remaining configured engines in order. It skips other models on the same
+limited engine. Only when the chain runs out does it pause model workers
+until the earliest reset. A missing reset uses a 30-minute retry interval.
+The pause appears in the inbox and follows the budget notification route.
+Use `hall daemon resume` to retry early after a top-up.
+
+Hall remembers engine limits across runs in the same repository. Each new
+run starts with the first eligible engine, so after a reset the next run
+tries the primary again. Hall announces recovery after that run succeeds.
+It leaves an in-progress run on the engine that started it. The Front Desk
+keeps an interrupted request as one item. To split it, drop the item and
+run `hall new` again after the reset.
 
 Failed checks have a cap too: after `max_check_failures` (default 3) failed
 checks in a row, the item is held for you with kind `checks`, because the
@@ -901,7 +902,7 @@ output     = 1.50
 cache_read = 0.05
 ```
 
-When Hall retries with a fallback, it shows the item, role, previous and new
+When Hall switches engines, restores the primary or exhausts its options, it shows the item, role, previous and new
 engine and model, and the reason in the web Activity feed. An open web view
 also shows an alert. Desktop notifications follow `[notify] desktop`; disabling
 them leaves the web notices on. The notice reports the switch, not the result

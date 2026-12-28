@@ -16,6 +16,8 @@
 //! Tests never spend model usage: `HALL_RUNNER=fake:<script.json>` swaps in
 //! [`FakeRunner`], which replays scripted results and side effects.
 
+mod routing;
+
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -81,6 +83,9 @@ pub struct RunRequest {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_dirs: Vec<PathBuf>,
+    /// Trusted Git metadata needed by Codex writers in linked worktrees.
+    #[serde(skip)]
+    pub codex_write_dirs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +279,11 @@ pub fn request(
         timeout_secs: resolved.timeout_secs,
         cwd: cwd.to_path_buf(),
         add_dirs: Vec::new(),
+        codex_write_dirs: if matches!(role, R::Builder | R::Fixer) {
+            git_write_dirs(repo, cwd)
+        } else {
+            Vec::new()
+        },
         allowed_tools: Vec::new(),
         permission_mode: None,
         resume: None,
@@ -289,6 +299,24 @@ pub fn request(
         custom_engines: safe_cfg.engines.custom,
         lease: None,
     })
+}
+
+/// Grant only metadata under the trusted common directory. In particular,
+/// never grant a path supplied by a worktree's .git file outside this repo.
+fn git_write_dirs(repo: &Repo, cwd: &Path) -> Vec<PathBuf> {
+    let common = &repo.common_dir;
+    let mut paths: Vec<_> = ["objects", "refs/heads", "logs/refs/heads", "hallmark"]
+        .iter()
+        .map(|name| common.join(name))
+        .collect();
+    if let Ok(path) = crate::git::run(cwd, &["rev-parse", "--absolute-git-dir"])
+        && let Ok(dir) = dunce::canonicalize(path.trim())
+        && dir.parent() == Some(common.join("worktrees").as_path())
+    {
+        paths.push(dir);
+    }
+    paths.retain(|path| path.is_dir() && dunce::canonicalize(path).is_ok_and(|p| p == *path));
+    paths
 }
 
 /// What confines every run (ADR 0053): `claude_args`, then no MCP servers,
@@ -439,7 +467,7 @@ pub enum Failure {
     Budget,
     /// The model isn't available to this account; nothing was spent.
     ModelUnavailable { model: String },
-    /// Claude's plan limit: the daemon pauses until `until`.
+    /// Provider limit. Try other engines before pausing until `until`.
     RateLimited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<Timestamp>,
@@ -947,6 +975,18 @@ pub fn rate_limit_at(text: &str, now: &Zoned) -> Option<Option<Timestamp>> {
         "hit your limit",
         "session limit",
         "weekly limit",
+        "insufficient_quota",
+        "exceeded your current quota",
+        "credit limit reached",
+        "no credits remaining",
+        "too many requests",
+        "insufficient credits",
+        "out of credits",
+        "credit balance is too low",
+        "quota exceeded",
+        "quota exhausted",
+        "credits exhausted",
+        "usage_limit_reached",
         "limit reached",
     ]
     .iter()
@@ -1387,13 +1427,8 @@ pub fn run_metered(
         }
         None => None,
     };
-    let mut first = req.clone();
-    first.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
     repo.hall
         .live(&format!("{} {} run started", label(item), req.role));
-    let mut outcome = runner.run(&first);
-    keep_stderr(&first, &outcome);
-    say_left_running(repo, item, &first, &outcome);
     // Record usage for every attempt, including attempts that fail before a
     // fallback runs, so billing accounting never loses tokens.
     let record_usage = |o: &RunOutcome| -> Result<()> {
@@ -1408,75 +1443,15 @@ pub fn run_metered(
         }
         Ok(())
     };
-    record_usage(&outcome)?;
-
-    // Retry on fallback candidates when a model is unavailable (same or other
-    // engine) or when a provider hits a rate limit (cross-engine fallback only).
-    let mut current_engine = req.engine.as_deref().unwrap_or("claude").to_string();
-    let mut current_model = req.model.clone().unwrap_or_default();
-    let mut candidates: Vec<String> = req.fallbacks.clone();
-    if let Some(fb) = &req.fallback_model
-        && !candidates.contains(fb)
-    {
-        candidates.push(fb.clone());
-    }
-    for cand in candidates {
-        let rate_limited = matches!(outcome.failure, Some(Failure::RateLimited { .. }));
-        let unavailable = matches!(outcome.failure, Some(Failure::ModelUnavailable { .. }));
-        if !rate_limited && !unavailable {
-            break;
-        }
-        // A take-over between the attempts: no run starts in the session's
-        // worktree.
-        if req.lease.as_ref().is_some_and(|l| l.lost()) {
-            outcome.failure = Some(Failure::TakenOver);
-            break;
-        }
-        let (cand_eng, cand_mod) = crate::engine::parse_model_spec(&cand, &repo.config);
-        let next_engine = cand_eng.unwrap_or_else(|| current_engine.clone());
-        if next_engine == current_engine && cand_mod == current_model {
-            continue;
-        }
-        // Only fall back across different engines on a rate limit: retrying
-        // the same exhausted subscription would hit the same limit.
-        if rate_limited && next_engine == current_engine {
-            continue;
-        }
-        let change = if current_engine == next_engine {
-            "Model changed"
-        } else {
-            "Engine changed"
-        };
-        let reason = if rate_limited {
-            "rate-limited"
-        } else {
-            "unavailable"
-        };
-        let notice = format!(
-            "{change}: {} {} switched from {current_engine}:{current_model} to {next_engine}:{cand_mod} ({reason})",
-            label(item),
-            req.role
-        );
-        repo.hall.live(&notice);
-        crate::notify::fallback(repo, &notice);
-        let mut again = req.clone();
-        again.engine = (next_engine != "claude").then_some(next_engine.clone());
-        again.model = Some(cand_mod.clone());
-        again.fallback_model = None;
-        again.fallbacks = Vec::new();
-        again.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
-        outcome = runner.run(&again);
-        keep_stderr(&again, &outcome);
-        say_left_running(repo, item, &again, &outcome);
-        record_usage(&outcome)?;
-        current_engine = next_engine;
-        current_model = cand_mod;
-    }
-    if let Some(Failure::ModelUnavailable { model }) = &mut outcome.failure
-        && model.is_empty()
-    {
-        *model = req.model.clone().unwrap_or_default();
-    }
+    let outcome = routing::run(repo, item, req, |candidate| {
+        let mut run = candidate.clone();
+        run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
+        let result = runner.run(&run);
+        keep_stderr(&run, &result);
+        say_left_running(repo, item, &run, &result);
+        record_usage(&result)?;
+        Ok(result)
+    })?;
     let Some(failure) = outcome.failure.clone() else {
         repo.hall.live(&format!(
             "{} {} run finished in {}s",
@@ -1817,6 +1792,19 @@ model = "x"
         };
         assert!(long.prompt_via_stdin());
         assert!(!long.args().contains(&"--".to_string()));
+    }
+
+    #[test]
+    fn depleted_credits_trigger_the_same_chain_as_a_rate_limit() {
+        for message in [
+            "insufficient_quota",
+            "You're out of credits",
+            "Credit balance is too low",
+            "Quota exceeded",
+            "usage_limit_reached",
+        ] {
+            assert_eq!(rate_limit(message), Some(None), "{message}");
+        }
     }
 
     #[test]
