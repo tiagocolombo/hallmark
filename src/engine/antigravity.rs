@@ -4,10 +4,12 @@
 //! Hallmark's normalized trace stream and [`RunOutcome`].
 
 use std::io::Write;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tempfile::NamedTempFile;
 
 use crate::config::Tool;
 use crate::engine::{
@@ -18,9 +20,33 @@ use crate::runner::{Failure, RunOutcome, RunRequest, rate_limit};
 
 const ARG_PROMPT_MAX: usize = 16_000;
 
+fn write_schema(source: &str) -> std::io::Result<NamedTempFile> {
+    let wire: Value = serde_json::from_str(source)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("hallmark-agy-")
+        .suffix(".json")
+        .tempfile()?;
+    serde_json::to_writer(&mut file, &wire)?;
+    Ok(file)
+}
+
+fn stream_input(prompt: &str) -> String {
+    format!(
+        "{}\n",
+        json!({
+            "event": "user",
+            "message": { "content": prompt }
+        })
+    )
+}
+
 /// Builds the `agy` command-line arguments for `req`.
-pub fn args(req: &RunRequest, prompt: &str) -> Vec<String> {
-    let mut a = vec!["-p".into()];
+///
+/// `agy` takes `-p=<prompt>` as a value flag, so short prompts are attached
+/// with `=` after all other flags; prompts over `ARG_PROMPT_MAX` switch to
+/// `--input-format stream-json` and stream the user event over stdin.
+pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<String> {
+    let mut a = Vec::new();
     if let Some(m) = &req.model
         && !m.trim().is_empty()
     {
@@ -29,29 +55,56 @@ pub fn args(req: &RunRequest, prompt: &str) -> Vec<String> {
     if let Some(r) = &req.resume {
         a.extend(["--conversation".into(), r.clone()]);
     }
-    a.extend(["--output-format".into(), "stream-json".into()]);
-    if let Some(s) = &req.json_schema {
+    if prompt.len() > ARG_PROMPT_MAX {
+        a.extend(["--input-format".into(), "stream-json".into()]);
+    }
+    a.extend([
+        "--output-format".into(),
+        "stream-json".into(),
+        "--disable-slash-commands".into(),
+    ]);
+    if let Some(sp) = schema_path {
+        a.extend(["--json-schema".into(), crate::paths::display(sp)]);
+    } else if let Some(s) = &req.json_schema {
         a.extend(["--json-schema".into(), s.clone()]);
     }
     if !req.sandbox_off {
         a.push("--sandbox".into());
     }
     if prompt.len() <= ARG_PROMPT_MAX {
-        a.push("--".into());
-        a.push(prompt.to_string());
+        a.push(format!("-p={prompt}"));
     }
     a
 }
 
 pub fn run(req: &RunRequest) -> RunOutcome {
-    let bin = Tool::Antigravity.command();
+    run_with_bin(req, &Tool::Antigravity.command())
+}
+
+fn run_with_bin(req: &RunRequest, bin: &str) -> RunOutcome {
     let prompt = compose_prompt(req, false);
     let via_stdin = prompt.len() > ARG_PROMPT_MAX;
-    let argv = args(req, &prompt);
     let start = Instant::now();
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
 
-    let mut cmd = crate::process::command(&bin);
+    let schema_file = match req.json_schema.as_deref().map(write_schema).transpose() {
+        Ok(file) => file,
+        Err(e) => {
+            return failed_with_stream(
+                req,
+                Failure::Error {
+                    message: format!("could not prepare agy JSON schema: {e}"),
+                },
+                String::new(),
+                String::new(),
+                ms(start),
+            );
+        }
+    };
+
+    let argv = args(req, &prompt, schema_file.as_ref().map(|t| t.path()));
+
+    let mut cmd = crate::process::command(bin);
     cmd.args(&argv)
         .current_dir(&req.cwd)
         .stdout(Stdio::piped())
@@ -84,7 +137,7 @@ pub fn run(req: &RunRequest) -> RunOutcome {
     };
 
     if via_stdin && let Some(mut stdin) = child.stdin() {
-        let body = prompt.clone();
+        let body = stream_input(&prompt);
         std::thread::spawn(move || {
             let _ = stdin.write_all(body.as_bytes());
         });
@@ -153,17 +206,34 @@ pub fn parse_stream(
             continue;
         };
         saw_json = true;
-        let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let kind = v
+            .get("event")
+            .or_else(|| v.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let payload = match kind {
+            "init" => v.get("init").unwrap_or(&v),
+            "step_update" => v.get("step_update").unwrap_or(&v),
+            "result" => v.get("result").unwrap_or(&v),
+            _ => &v,
+        };
         if session_id.is_none() {
             session_id = v
                 .get("conversation_id")
+                .or_else(|| payload.get("conversation_id"))
                 .or_else(|| v.get("session_id"))
+                .or_else(|| payload.get("session_id"))
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(String::from);
         }
         match kind {
             "init" => {
-                if let Some(m) = v.get("model").and_then(Value::as_str) {
+                if let Some(m) = payload
+                    .get("model")
+                    .or_else(|| v.get("model"))
+                    .and_then(Value::as_str)
+                {
                     model = m.to_string();
                 }
                 trace_lines.push(trace_init(&model, &req.cwd, session_id.as_deref()));
@@ -174,15 +244,33 @@ pub fn parse_stream(
                     trace_lines.push(trace_init(&model, &req.cwd, session_id.as_deref()));
                     saw_init = true;
                 }
-                if let Some(delta) = v
-                    .pointer("/agent_response/text_delta")
-                    .or_else(|| v.pointer("/agent_response/text"))
+                if let Some(delta) = payload
+                    .get("text_delta")
+                    .or_else(|| payload.pointer("/agent_response/text_delta"))
+                    .or_else(|| payload.pointer("/agent_response/text"))
                     .and_then(Value::as_str)
                     && !delta.trim().is_empty()
                 {
                     trace_lines.push(trace_text(delta, session_id.as_deref()));
                 }
-                if let Some(tool) = v.get("tool") {
+                if payload.get("step_type").and_then(Value::as_str) == Some("tool") {
+                    // Emit once when the tool finishes so parameters and output stay paired.
+                    if payload.get("state").and_then(Value::as_str) == Some("DONE") {
+                        let info = payload.get("tool_info").unwrap_or(payload);
+                        let name = info
+                            .get("name")
+                            .or_else(|| payload.get("tool_name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let params = info.get("parameters").cloned().unwrap_or_else(|| json!({}));
+                        trace_lines.push(trace_tool(name, params, session_id.as_deref()));
+                        if let Some(err) = info.get("error").and_then(Value::as_str) {
+                            trace_lines.push(trace_tool_result(err, true, session_id.as_deref()));
+                        } else if let Some(out) = info.get("output").and_then(Value::as_str) {
+                            trace_lines.push(trace_tool_result(out, false, session_id.as_deref()));
+                        }
+                    }
+                } else if let Some(tool) = payload.get("tool") {
                     let name = tool
                         .pointer("/tool_info/name")
                         .and_then(Value::as_str)
@@ -197,32 +285,36 @@ pub fn parse_stream(
                 }
             }
             "result" | "" => {
-                if let Some(m) = v.get("model").and_then(Value::as_str) {
+                if let Some(m) = payload
+                    .get("model")
+                    .or_else(|| v.get("model"))
+                    .and_then(Value::as_str)
+                {
                     model = m.to_string();
                 }
-                if let Some(st) = v.get("status").and_then(Value::as_str) {
+                if let Some(st) = payload.get("status").and_then(Value::as_str) {
                     status_ok = st.eq_ignore_ascii_case("SUCCESS") || st.eq_ignore_ascii_case("OK");
                     if !status_ok {
-                        error_msg = v
+                        error_msg = payload
                             .get("error")
                             .and_then(Value::as_str)
-                            .or_else(|| v.get("message").and_then(Value::as_str))
+                            .or_else(|| payload.get("message").and_then(Value::as_str))
                             .map(String::from)
                             .or_else(|| Some(format!("status {st}")));
                     }
                 }
-                if let Some(r) = v.get("response").and_then(Value::as_str) {
+                if let Some(r) = payload.get("response").and_then(Value::as_str) {
                     response_text = r.to_string();
                 }
-                if let Some(so) = v.get("structured_output")
+                if let Some(so) = payload.get("structured_output")
                     && !so.is_null()
                 {
                     structured = Some(so.clone());
                 }
-                if let Some(n) = v.get("num_turns").and_then(Value::as_u64) {
+                if let Some(n) = payload.get("num_turns").and_then(Value::as_u64) {
                     num_turns = Some(n as u32);
                 }
-                if let Some(u) = v.get("usage") {
+                if let Some(u) = payload.get("usage") {
                     input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
                     let out_t = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
                     let think_t = u
@@ -588,18 +680,124 @@ mod tests {
     }
 
     #[test]
-    fn builds_agy_args_with_sandbox_and_schema() {
+    fn parses_agy_event_envelopes_for_init_tools_and_result() {
+        let req = RunRequest {
+            role: "reviewer".into(),
+            room: "assay".into(),
+            model: Some("gemini-4-neon-high".into()),
+            json_schema: Some(
+                r#"{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}"#
+                    .into(),
+            ),
+            cwd: PathBuf::from("/tmp/repo"),
+            ..Default::default()
+        };
+        let stream = concat!(
+            r#"{"event":"init","conversation_id":"conv-2","init":{"model":"gemini-4-neon-high","cwd":"/tmp/repo"}}"#,
+            "\n",
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-2","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"git diff"}}}}"#,
+            "\n",
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-2","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"git diff"},"output":"+hi"}}}"#,
+            "\n",
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-2","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"{\"ok\":true}\n"}}"#,
+            "\n",
+            r#"{"event":"result","result":{"conversation_id":"conv-2","status":"SUCCESS","response":"{\"ok\":true}\n","structured_output":{"ok":true},"num_turns":1,"usage":{"input_tokens":1500,"output_tokens":70,"thinking_tokens":50,"cache_read_tokens":400}}}"#,
+            "\n"
+        );
+        let o = parse_stream(&req, stream, "", Some(0), 2000);
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+        assert_eq!(o.session_id(), Some("conv-2"));
+        assert_eq!(o.structured().unwrap()["ok"], true);
+        let u = o.result.as_ref().unwrap().usage("assay", "reviewer");
+        assert_eq!(u[0].input_tokens, 1500);
+        assert_eq!(u[0].output_tokens, 120);
+        assert_eq!(u[0].cache_read_tokens, 400);
+        let steps: Vec<_> = o.raw.lines().flat_map(crate::trace::steps).collect();
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|s| s.kind == crate::trace::StepKind::Tool)
+                .count(),
+            1
+        );
+
+        let rl = parse_stream(
+            &req,
+            r#"{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"You've hit your usage limit"}}"#,
+            "",
+            Some(1),
+            100,
+        );
+        assert!(matches!(rl.failure, Some(Failure::RateLimited { .. })));
+    }
+
+    #[test]
+    fn builds_agy_args_with_attached_prompt_or_stream_json_stdin() {
         let req = RunRequest {
             model: Some("gemini-4-carbon-high".into()),
             json_schema: Some("{}".into()),
             resume: Some("c-9".into()),
             ..Default::default()
         };
-        let a = args(&req, "review this");
-        assert!(a.contains(&"-p".to_string()));
-        assert!(a.contains(&"--sandbox".to_string()));
-        assert!(a.contains(&"--conversation".to_string()));
-        assert!(a.contains(&"--json-schema".to_string()));
+        let short = args(&req, "review this", Some(Path::new("/tmp/schema.json")));
+        assert!(!short.contains(&"-p".to_string()));
+        assert_eq!(short.last().map(String::as_str), Some("-p=review this"));
+        assert!(short.contains(&"--sandbox".to_string()));
+        assert!(short.contains(&"--conversation".to_string()));
+        assert!(short.contains(&"--disable-slash-commands".to_string()));
+        assert!(short.contains(&"--json-schema".to_string()));
+        assert!(short.contains(&"/tmp/schema.json".to_string()));
+
+        let long_prompt = "x".repeat(ARG_PROMPT_MAX + 1);
+        let long = args(&req, &long_prompt, Some(Path::new("/tmp/schema.json")));
+        assert!(long.contains(&"--input-format".to_string()));
+        assert!(long.contains(&"stream-json".to_string()));
+        assert!(!long.iter().any(|x| x.starts_with("-p")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streams_long_prompts_as_ndjson_and_fails_closed_on_bad_schema() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("agy-stub");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+printf '%s\n' "$@" > args.txt
+cat > stdin.txt
+printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"{\"ok\":true}","structured_output":{"ok":true},"num_turns":1,"usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":0}}}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut req = RunRequest {
+            cwd: dir.path().into(),
+            model: Some("gemini-4-neon-high".into()),
+            prompt: "a".repeat(ARG_PROMPT_MAX + 10),
+            json_schema: Some(
+                r#"{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}"#
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let bin = cli.to_str().unwrap();
+        let o = run_with_bin(&req, bin);
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+        assert_eq!(o.structured().unwrap()["ok"], true);
+        let stdin: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("stdin.txt")).unwrap())
+                .unwrap();
+        assert_eq!(stdin["event"], "user");
+        assert_eq!(stdin["message"]["content"], req.prompt);
+
+        std::fs::remove_file(dir.path().join("args.txt")).unwrap();
+        req.json_schema = Some("{".into());
+        assert!(matches!(
+            run_with_bin(&req, bin).failure,
+            Some(Failure::Error { .. })
+        ));
+        assert!(!dir.path().join("args.txt").exists());
     }
 
     #[test]
