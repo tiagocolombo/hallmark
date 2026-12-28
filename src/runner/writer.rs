@@ -26,6 +26,19 @@ fn git_dir(wt: &Path) -> Result<PathBuf> {
     Ok(crate::paths::normalize(&wt.join(raw.trim_end())))
 }
 
+fn is_forbidden_tool(tool: &str) -> bool {
+    let Some(spec) = tool.strip_prefix("Bash(").and_then(|s| s.strip_suffix(')')) else {
+        return false;
+    };
+    let cmd = spec.strip_suffix(":*").unwrap_or(spec);
+    let mut words = cmd.split_whitespace();
+    match words.next() {
+        Some("git") => matches!(words.next(), Some("add" | "commit")),
+        Some("hall") => matches!(words.next(), Some("fixed" | "propose-ready")),
+        _ => false,
+    }
+}
+
 impl Writer {
     pub(super) fn prepare(
         repo: &Repo,
@@ -55,6 +68,7 @@ impl Writer {
             .ok_or_else(|| HallError::internal("missing writer schema"))?
             .extend([json!("files"), json!("complete")]);
         run.json_schema = Some(schema.to_string());
+        run.allowed_tools.retain(|t| !is_forbidden_tool(t));
         run.prompt.push_str("\n\nMediated submission protocol (overrides instructions to commit or submit): edit files in the worktree and run tests where the sandbox allows. Do not stage, commit, or run hall fixed or propose-ready. Hall validates the worktree, commits the reported files, and runs the full gates after your report. List every changed file to commit, including deletions and earlier partial work for this task. Return complete=false if blocked.");
         Ok(Some(Self {
             id,
@@ -165,5 +179,134 @@ impl Writer {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn init_git_repo() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        git::run(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        git::run(&dir, &["config", "user.email", "test@hallmark.invalid"]).unwrap();
+        git::run(&dir, &["config", "user.name", "Hallmark Test"]).unwrap();
+        git::run(&dir, &["config", "commit.gpgSign", "false"]).unwrap();
+        git::run(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]).unwrap();
+        (tmp, dir)
+    }
+
+    #[test]
+    fn mediated_antigravity_writers_omit_commit_and_submit_command_allow_rules() {
+        let (_tmp, dir) = init_git_repo();
+        let repo = Repo::discover(&dir).unwrap();
+        repo.hall.create().unwrap();
+        let id = ItemId(1);
+        let ttl = SignedDuration::from_mins(5);
+        let commands = vec!["cargo test".to_string()];
+        let fix_schema = crate::plugin::file("schemas/fix.json").to_string();
+
+        for (role, tools) in [
+            ("builder", crate::builder::tools(&commands)),
+            ("fixer", crate::fixer::tools(&commands)),
+        ] {
+            lease::claim(&repo.hall, id, role, "test", ttl).unwrap();
+            let schema = (role == "fixer").then(|| fix_schema.clone());
+
+            let mut claude_run = RunRequest {
+                role: role.into(),
+                cwd: dir.clone(),
+                json_schema: schema.clone(),
+                allowed_tools: tools.clone(),
+                ..Default::default()
+            };
+            let claude_writer = Writer::prepare(&repo, Some(id), &mut claude_run).unwrap();
+            assert!(claude_writer.is_none());
+            assert_eq!(claude_run.allowed_tools, tools);
+
+            let mut agy_run = RunRequest {
+                role: role.into(),
+                engine: Some("antigravity".into()),
+                cwd: dir.clone(),
+                json_schema: schema.clone(),
+                allowed_tools: tools.clone(),
+                ..Default::default()
+            };
+            let agy_writer = Writer::prepare(&repo, Some(id), &mut agy_run).unwrap();
+            assert!(agy_writer.is_some());
+            let argv = crate::engine::antigravity::args(&agy_run, &agy_run.prompt, None);
+            let settings_idx = argv.iter().position(|a| a == "--settings").unwrap();
+            let settings: Value = serde_json::from_str(&argv[settings_idx + 1]).unwrap();
+            let allow: Vec<&str> = settings["permissions"]["allow"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            for forbidden in [
+                "command(git add",
+                "command(git commit",
+                "command(hall fixed",
+                "command(hall propose-ready",
+            ] {
+                assert!(
+                    !allow.iter().any(|rule| rule.starts_with(forbidden)),
+                    "{role} unexpectedly emitted {forbidden} in {allow:?}"
+                );
+            }
+            assert!(allow.contains(&"command(git status)"), "{allow:?}");
+            assert!(allow.contains(&"command(git diff *)"), "{allow:?}");
+            assert!(allow.contains(&"command(cargo test *)"), "{allow:?}");
+            if role == "fixer" {
+                assert!(allow.contains(&"command(hall findings *)"), "{allow:?}");
+            } else {
+                assert!(allow.contains(&"command(hall verify *)"), "{allow:?}");
+            }
+
+            let mut codex_run = RunRequest {
+                role: role.into(),
+                engine: Some("codex".into()),
+                cwd: dir.clone(),
+                json_schema: schema,
+                allowed_tools: tools,
+                ..Default::default()
+            };
+            let codex_writer = Writer::prepare(&repo, Some(id), &mut codex_run).unwrap();
+            assert!(codex_writer.is_some());
+            let kept = &codex_run.allowed_tools;
+            assert!(!kept.iter().any(|t| is_forbidden_tool(t)), "{kept:?}");
+
+            lease::release(&repo.hall, id, "test").unwrap();
+        }
+    }
+
+    #[test]
+    fn forbidden_tool_matcher_handles_exact_and_wildcard_specs() {
+        for forbidden in [
+            "Bash(git add:*)",
+            "Bash(git add)",
+            "Bash(git add -A:*)",
+            "Bash(git commit:*)",
+            "Bash(git commit -m fix)",
+            "Bash(hall fixed:*)",
+            "Bash(hall fixed)",
+            "Bash(hall propose-ready:*)",
+            "Bash(hall propose-ready)",
+        ] {
+            assert!(is_forbidden_tool(forbidden), "{forbidden}");
+        }
+        for allowed in [
+            "Read",
+            "Bash(git status:*)",
+            "Bash(git diff:*)",
+            "Bash(git add_note:*)",
+            "Bash(hall findings:*)",
+            "Bash(hall verify:*)",
+            "Bash(cargo test:*)",
+        ] {
+            assert!(!is_forbidden_tool(allowed), "{allowed}");
+        }
     }
 }

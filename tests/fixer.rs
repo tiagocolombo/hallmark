@@ -1028,3 +1028,88 @@ fn codex_fixer_submits_only_the_reported_files_for_its_item() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn antigravity_fixer_omits_commit_and_submit_commands_from_settings() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::initialized();
+    set_config(&env, "roles.fix.engine", r#""antigravity""#);
+    let (id, wt, before) = fixing_item(&env, "Antigravity fixer settings");
+    let cli = env.root.join("agy-stub");
+    let settings_file = env.root.join("agy-settings.json");
+    let report = json!({
+        "files": ["retry.rs"],
+        "complete": true,
+        "summary": "fix: lock before delivery",
+        "fixed": ["F1", "F2"],
+        "disputed": []
+    });
+    let response = json!({
+        "event": "result",
+        "result": {
+            "conversation_id": "conv-fix",
+            "status": "SUCCESS",
+            "response": report.to_string(),
+            "structured_output": report,
+            "num_turns": 1,
+            "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 0, "cache_read_tokens": 0}
+        }
+    });
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+[ "${{1:-}}" = --version ] && exit 0
+case " $* " in *" --sandbox "*) ;; *) exit 1;; esac
+case " $* " in *" --mode accept-edits "*) ;; *) exit 1;; esac
+case " $* " in *" --json-schema "*) ;; *) exit 1;; esac
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --settings ]; then printf '%s' "$2" > '{}'; break; fi
+  shift
+done
+printf 'fn retry() {{ lock(); deliver(); }}\n' > retry.rs
+printf '%s\n' '{}'
+"#,
+        settings_file.display(),
+        response
+    );
+    std::fs::write(&cli, body).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_ANTIGRAVITY", &cli)
+        .env("TEST_HALL", env!("CARGO_BIN_EXE_hall"))
+        .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+        .args(["daemon", "run", "--once", "--only", "fixer"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        state(&env, &id),
+        "checks",
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_ne!(before, git(&wt, &["rev-parse", "HEAD"]));
+    let raw_settings = std::fs::read_to_string(&settings_file).unwrap();
+    let settings: Value = serde_json::from_str(&raw_settings).unwrap();
+    let allow: Vec<&str> = settings["permissions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(allow.contains(&"command(git status)"), "{allow:?}");
+    assert!(allow.contains(&"command(git diff *)"), "{allow:?}");
+    assert!(allow.contains(&"command(hall findings *)"), "{allow:?}");
+    for forbidden in [
+        "command(git add",
+        "command(git commit",
+        "command(hall fixed",
+        "command(hall propose-ready",
+    ] {
+        assert!(
+            !allow.iter().any(|rule| rule.starts_with(forbidden)),
+            "{forbidden} unexpectedly allowed in {allow:?}"
+        );
+    }
+}

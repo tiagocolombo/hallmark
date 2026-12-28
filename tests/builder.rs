@@ -1075,6 +1075,7 @@ fn antigravity_builder_proposes_without_access_to_shared_git_metadata() {
     set_config(&env, "roles.build.engine", r#""antigravity""#);
     let (id, _) = env.new_item("Linked Antigravity builder");
     let cli = env.root.join("agy-stub");
+    let settings_file = env.root.join("agy-settings.json");
     let report = json!({
         "files": ["built"],
         "complete": true,
@@ -1101,9 +1102,14 @@ case " $* " in *" --sandbox "*) ;; *) exit 1;; esac
 case " $* " in *" --mode accept-edits "*) ;; *) exit 1;; esac
 case " $* " in *" --json-schema "*) ;; *) exit 1;; esac
 case " $* " in *" --add-dir "*) exit 1;; esac
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --settings ]; then printf '%s' "$2" > '{}'; break; fi
+  shift
+done
 echo ok > built
 printf '%s\n' '{}'
 "#,
+        settings_file.display(),
         response
     );
     std::fs::write(&cli, body).unwrap();
@@ -1127,4 +1133,25 @@ printf '%s\n' '{}'
     let commits = events(&env, &id, "commit");
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0]["actor"], "builder");
+    let raw_settings = std::fs::read_to_string(&settings_file).unwrap();
+    let settings: Value = serde_json::from_str(&raw_settings).unwrap();
+    let allow: Vec<&str> = settings["permissions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(allow.contains(&"command(git status)"), "{allow:?}");
+    assert!(allow.contains(&"command(git diff *)"), "{allow:?}");
+    for forbidden in [
+        "command(git add",
+        "command(git commit",
+        "command(hall fixed",
+        "command(hall propose-ready",
+    ] {
+        assert!(
+            !allow.iter().any(|rule| rule.starts_with(forbidden)),
+            "{forbidden} unexpectedly allowed in {allow:?}"
+        );
+    }
 }
