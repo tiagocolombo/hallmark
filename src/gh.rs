@@ -310,8 +310,7 @@ fn without_replaced(mut checks: Vec<GhCheck>) -> Vec<GhCheck> {
         .filter(|c| c.bucket == "cancel" && !c.workflow.is_empty())
         .filter_map(|c| {
             let run = c.run()?;
-            let newer =
-                |o: &GhCheck| o.workflow == c.workflow && o.event == c.event && o.run() > Some(run);
+            let newer = |o: &GhCheck| o.workflow == c.workflow && o.run() > Some(run);
             checks.iter().any(newer).then_some(run)
         })
         .collect();
@@ -829,14 +828,15 @@ mod ci_tests {
             left(&with(check("fmt", "pending", 2, "pull_request"))),
             ["fmt"]
         );
+        // A newer run of another event replaces it too (push, then pull_request).
+        assert_eq!(left(&with(check("fmt", "pass", 2, "push"))), ["fmt"]);
         // Nothing replaced it: alone, next to an older run, or to one that
-        // another event or workflow started.
+        // another workflow started.
         assert_eq!(left(&old), ["windows", "test"]);
         assert_eq!(
             left(&with(check("fmt", "pass", 0, "pull_request"))).len(),
             3
         );
-        assert_eq!(left(&with(check("fmt", "pass", 2, "push"))).len(), 3);
         let mut other = check("docs", "pass", 2, "pull_request");
         other.workflow = "Docs".into();
         assert_eq!(left(&with(other)).len(), 3);
