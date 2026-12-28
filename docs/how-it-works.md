@@ -25,6 +25,10 @@ and `hall web` read (ADR 0080).
   starts on the foundation, the Architect picks the stack, and its design note
   is committed as `docs/stack.md`
   ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
+- With no project registered, `hall` opens the web app on **Welcome**, which
+  does the same from a page: a name, what you want to build, the progress,
+  then the plan's stories
+  ([ADR 0100](decisions/0100-welcome-makes-the-first-project.md)).
 - `hall project add <path>` registers a repository you have; `hall init` in
   a repository registers it too.
 - Each project records where finished work goes (`target`: `local`, merged

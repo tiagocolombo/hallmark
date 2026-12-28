@@ -56,9 +56,12 @@ The product is one Rust binary, `hall` (crate `hallmark`), for macOS, Linux and
 Windows:
 
 - With no arguments, it opens the terminal app on a terminal, and prints the
-  status as JSON otherwise.
+  status as JSON otherwise. Before the first project it opens `hall web` on
+  Welcome instead, where there is a browser (ADR 0100).
 - `hall web` serves the same views, and the settings, as a web app on
-  127.0.0.1 whose every call is a hall command (ADR 0052).
+  127.0.0.1 whose every call is a hall command (ADR 0052). Welcome makes the
+  first project and plans it there, in one background run of `hall project
+  new` whose request is kept in `<user data dir>/welcome` (ADR 0100).
 - Its subcommands serve agents, Claude Code hooks and the daemon.
 
 ## Vocabulary
@@ -373,7 +376,7 @@ $ echo $?
 
 | Command | Does |
 | --- | --- |
-| `hall` | The terminal app on a TTY; JSON status otherwise. |
+| `hall` | The terminal app on a TTY, or Welcome in `hall web` before the first project (ADR 0100); JSON status otherwise. |
 | `hall init [--defaults] [--capture] [--base] [--no-claude-md]` | Creates the journal directory. Writes `.hallmark.toml` from detected gates, a stub `.hallmark/review.md`, and the CLAUDE.md section. Registers the repo. On a terminal, a repo without `.hallmark.toml` is first asked about every setting, or to skip (ADR 0055); `--defaults` doesn't ask. |
 | `hall doctor` | Checks git, gh, claude, the plugin, the hooks and the repo. Each failed check names its fix. |
 | `hall setup claude [--dry-run]` | Installs the Claude Code plugin at user level. |

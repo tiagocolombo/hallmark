@@ -961,7 +961,7 @@ pub struct HudArgs {
     pub lines: usize,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct WebArgs {
     /// The port on 127.0.0.1 (default 4747, or a free one when that's taken).
     #[arg(long)]
@@ -1533,11 +1533,32 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
     }
 }
 
+/// What `hall` with no arguments opens.
+#[derive(Debug, PartialEq)]
+enum Door {
+    Web,
+    App,
+    Status,
+}
+
+/// JSON off a terminal; on one, Welcome when it is there to greet (no
+/// project yet, and a browser to show it), else the terminal app.
+fn front_door(mode: Mode, greets: impl FnOnce() -> bool) -> Door {
+    match mode {
+        Mode::Json => Door::Status,
+        Mode::Text if greets() => Door::Web,
+        Mode::Text => Door::App,
+    }
+}
+
 fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Response> {
     use commands::*;
     match cmd {
-        None if mode == Mode::Text => crate::tui::run(cwd),
-        None => status::status(cwd, None, false, false, true),
+        None => match front_door(mode, crate::web::welcome::greets) {
+            Door::Web => crate::web::web(cwd, WebArgs::default(), mode),
+            Door::App => crate::tui::run(cwd),
+            Door::Status => status::status(cwd, None, false, false, true),
+        },
         Some(Cmd::Init(a)) => init::init(cwd, a, mode),
         Some(Cmd::Doctor(a)) => doctor::doctor(cwd, a),
         Some(Cmd::Engines(a)) => engines::engines(cwd, a),
@@ -1600,7 +1621,14 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
 
 #[cfg(test)]
 mod web_tests {
-    use super::allowed_on_web;
+    use super::{Door, Mode, allowed_on_web, front_door};
+
+    #[test]
+    fn a_bare_hall_opens_welcome_only_on_a_terminal() {
+        assert_eq!(front_door(Mode::Text, || true), Door::Web);
+        assert_eq!(front_door(Mode::Text, || false), Door::App);
+        assert_eq!(front_door(Mode::Json, || true), Door::Status);
+    }
 
     fn ok(args: &[&str]) -> bool {
         let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();

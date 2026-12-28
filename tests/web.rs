@@ -10,10 +10,10 @@ use crate::common::{Env, commit_file};
 use serde_json::{Value, json};
 
 /// A running `hall web`, stopped when dropped.
-struct Web {
+pub struct Web {
     child: Child,
-    port: u16,
-    token: String,
+    pub port: u16,
+    pub token: String,
     start: Value,
 }
 
@@ -30,7 +30,12 @@ fn start(env: &Env) -> Web {
 
 /// Starts `hall web` with more variables in its own environment.
 fn start_with(env: &Env, vars: &[(&str, &str)]) -> Web {
-    let mut cmd = env.std_cmd(&env.repo);
+    start_in(env, &env.repo, vars)
+}
+
+/// [`start_with`], from a directory that need not be a repository.
+pub fn start_in(env: &Env, dir: &std::path::Path, vars: &[(&str, &str)]) -> Web {
+    let mut cmd = env.std_cmd(dir);
     for (k, v) in vars {
         cmd.env(k, v);
     }
@@ -57,7 +62,7 @@ fn start_with(env: &Env, vars: &[(&str, &str)]) -> Web {
 }
 
 /// One HTTP/1.1 request; (status, body).
-fn http(
+pub fn http(
     port: u16,
     method: &str,
     path: &str,
@@ -89,7 +94,7 @@ fn http(
 }
 
 impl Web {
-    fn get(&self, path: &str) -> (u16, Value) {
+    pub fn get(&self, path: &str) -> (u16, Value) {
         let (code, body) = http(self.port, "GET", path, &[("X-Hall-Token", &self.token)], "");
         (code, serde_json::from_str(&body).unwrap_or(Value::Null))
     }
