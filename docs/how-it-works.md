@@ -36,8 +36,9 @@ and `hall web` read (ADR 0080).
   leaves the base as it was. While the base is checked out with uncommitted
   changes the item waits: your inbox names the files, and it merges by itself
   once you commit or stash them. A repository you added ships with its `ship`
-  command, unless it has no GitHub remote and you choose this with
-  `hall config set target local`
+  command, unless it has no `origin` remote and you choose this with
+  `hall config set target local` (adding an `origin` later sends its work to
+  the `ship` command again)
   ([ADR 0083](decisions/0083-shipping-targets.md)).
 - `hall project list`, `remove` (it never deletes files) and `rename` keep
   the registry.

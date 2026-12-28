@@ -382,8 +382,8 @@ fn project_keys() -> [Key; 2] {
         key(
             TARGET,
             "Where finished work goes: github, a pull request made by the ship command; \
-             local, merged into the base on this machine, for a project without a GitHub \
-             remote (ADR 0083)",
+             local, merged into the base on this machine, for a project without an \
+             `origin` remote (ADR 0083)",
             &["local", "github"],
         ),
     ]
@@ -400,7 +400,7 @@ fn project_entry(repo: &Repo, k: Key) -> Entry {
         // What the project does, not what was stored: an inferred `local`
         // still ships with the ship command.
         let target = match r {
-            None => Target::inferred(&repo.main_root),
+            None => Target::Github,
             Some(_) if reg.ships_locally(&repo.main_root) => Target::Local,
             Some(_) => Target::Github,
         };

@@ -54,8 +54,9 @@ machine. `hall config` writes them to the project registry:
 - `target`: where finished work goes
   ([ADR 0083](decisions/0083-shipping-targets.md)). `github` ships with the
   `ship` command; `local` merges it into the base on this machine, and is
-  refused while the repository has a GitHub remote. A repository you added
-  ships with its `ship` command until you set `target` to `local`; `hall
+  refused while the repository has an `origin` remote. A repository you added
+  ships with its `ship` command until you set `target` to `local`; adding an
+  `origin` later sends its work to the `ship` command again; `hall
   config unset target` goes back to that.
 
 ## Defaults

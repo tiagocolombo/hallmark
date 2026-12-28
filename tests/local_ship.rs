@@ -283,6 +283,43 @@ fn an_added_repository_ships_locally_once_you_choose_it() {
     assert!(!registry(&env).ships_locally(&env.repo));
 }
 
+/// A chosen `local` stops once any `origin` is added, GitHub or not: new work
+/// then starts from origin/<base>, which local merges don't move.
+#[test]
+fn a_chosen_local_stops_once_an_origin_is_added() {
+    let env = Env::initialized();
+    set_config(&env, "ship", &toml("echo shipped by the command"));
+    git(&env.repo, &["commit", "-qam", "chore: ship command"]);
+    let r = env.hall(&env.repo, &["config", "set", "target", "local"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert!(registry(&env).ships_locally(&env.repo));
+    bare_remote(&env);
+    assert!(!registry(&env).ships_locally(&env.repo));
+    let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+    ship_pass(&env);
+    assert_eq!(events(&env, &id, "shipped").len(), 1);
+    assert!(events(&env, &id, "merged_locally").is_empty());
+    assert_ne!(main_at(&env), sha);
+}
+
+/// A set-up repository missing from the registry reports what it does: ships
+/// with its command.
+#[test]
+fn a_repository_missing_from_the_registry_reads_as_github() {
+    let env = Env::initialized();
+    let r = env.hall(&env.repo, &["config", "set", "target", "local"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let list = env.hall(&env.root, &["project", "list"]);
+    let name = list.json["projects"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = env.hall(&env.root, &["project", "remove", &name]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let r = env.hall(&env.repo, &["config", "get", "target"]);
+    assert_eq!(r.json["entries"][0]["value"], "github", "{}", r.stdout);
+}
+
 /// `local` never keeps the work of a project on GitHub off it.
 #[test]
 fn a_github_project_cant_ship_locally() {
