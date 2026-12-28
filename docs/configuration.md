@@ -901,6 +901,12 @@ output     = 1.50
 cache_read = 0.05
 ```
 
+When Hall retries with a fallback, it shows the item, role, previous and new
+engine and model, and the reason in the web Activity feed. An open web view
+also shows an alert. Desktop notifications follow `[notify] desktop`; disabling
+them leaves the web notices on. The notice reports the switch, not the result
+of the retry. A rate limit skips candidates on the same engine.
+
 In your user config (`<user data dir>/hallmark/config.toml`), `[tools]` also
 accepts paths for `antigravity`, `codex`, `gemini`, and `opencode` (overridden
 by `HALL_ANTIGRAVITY`, `HALL_CODEX`, `HALL_GEMINI`, and `HALL_OPENCODE`).

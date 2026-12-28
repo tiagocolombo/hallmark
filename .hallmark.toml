@@ -107,5 +107,8 @@ require_approval = "one_approval"
 
 [roles]
 
+[roles.build]
+fallback = ["codex:gpt-6.3-astra"]
+
 [roles.review]
 fallback = ["codex:gpt-6.3-astra"]

@@ -1442,16 +1442,23 @@ pub fn run_metered(
         if rate_limited && next_engine == current_engine {
             continue;
         }
-        repo.hall.live(&format!(
-            "{} {} {current_engine}:{current_model} {}; retrying with {next_engine}:{cand_mod}",
+        let change = if current_engine == next_engine {
+            "Model changed"
+        } else {
+            "Engine changed"
+        };
+        let reason = if rate_limited {
+            "rate-limited"
+        } else {
+            "unavailable"
+        };
+        let notice = format!(
+            "{change}: {} {} switched from {current_engine}:{current_model} to {next_engine}:{cand_mod} ({reason})",
             label(item),
-            req.role,
-            if rate_limited {
-                "rate-limited"
-            } else {
-                "unavailable"
-            }
-        ));
+            req.role
+        );
+        repo.hall.live(&notice);
+        crate::notify::fallback(repo, &notice);
         let mut again = req.clone();
         again.engine = (next_engine != "claude").then_some(next_engine.clone());
         again.model = Some(cand_mod.clone());

@@ -30,6 +30,23 @@ use crate::worker::{Progress, WorkerCtx};
 use channels::Message;
 use schedule::{NotifyState, Tracked};
 
+/// A retry is informational. It needs neither an inbox action nor reminders.
+pub(crate) fn fallback(repo: &Repo, notice: &str) {
+    if !repo.config.notify().desktop {
+        return;
+    }
+    let msg = Message {
+        title: format!("Hallmark · {} · Fallback", repo.name),
+        body: notice.into(),
+        tags: vec![],
+        priority: 3,
+    };
+    if let Err(error) = channels::send(&channels::Target::Desktop, &msg) {
+        repo.hall
+            .live(&format!("fallback notification failed: {error}"));
+    }
+}
+
 pub fn state_path(repo: &Repo) -> PathBuf {
     repo.hall.root.join("notify-state.json")
 }

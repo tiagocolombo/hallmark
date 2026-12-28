@@ -25,6 +25,75 @@ use crate::runner::{Failure, RunOutcome, RunRequest, rate_limit};
 
 const ARG_PROMPT_MAX: usize = 16_000;
 
+/// Codex requires closed objects with every property required. Represent
+/// omitted fields as null on the wire, keeping Hall's shared schemas intact.
+fn strict_schema(schema: &mut Value) {
+    if let Some(obj) = schema.as_object_mut() {
+        obj.remove("examples");
+    }
+    if schema.get("type").is_none()
+        && let Some(values) = schema["enum"].as_array()
+        && values.iter().all(Value::is_string)
+    {
+        schema["type"] = json!("string");
+    }
+    if let Some(items) = schema.get_mut("items") {
+        strict_schema(items);
+    }
+    if schema["type"] == "object" {
+        let required = schema["required"].clone();
+        let mut keys = Vec::new();
+        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            for (name, field) in properties {
+                strict_schema(field);
+                if !is_required(&required, name) {
+                    *field = json!({"anyOf": [field, {"type": "null"}]});
+                }
+                keys.push(name.clone());
+            }
+        }
+        schema["required"] = json!(keys);
+        schema["additionalProperties"] = json!(false);
+    }
+}
+
+fn is_required(required: &Value, name: &str) -> bool {
+    required
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|key| key == name))
+}
+
+/// Restore omission before validation and deserialization (e.g. defaulted bools).
+fn restore_optional_fields(schema: &Value, value: &mut Value) {
+    if let Some(fields) = value.as_object_mut()
+        && let Some(properties) = schema["properties"].as_object()
+    {
+        for (name, field) in properties {
+            if let Some(v) = fields.get_mut(name) {
+                if v.is_null() && !is_required(&schema["required"], name) {
+                    fields.remove(name);
+                } else {
+                    restore_optional_fields(field, v);
+                }
+            }
+        }
+    } else if let Some(items) = value.as_array_mut() {
+        for item in items {
+            restore_optional_fields(&schema["items"], item);
+        }
+    }
+}
+
+fn write_schema(source: &str) -> std::io::Result<TempFile> {
+    let mut wire: Value = serde_json::from_str(source)?;
+    strict_schema(&mut wire);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = format!("hallmark-codex-schema-{}-{seq}.json", std::process::id());
+    let file = TempFile(std::env::temp_dir().join(name));
+    std::fs::write(&file.0, wire.to_string())?;
+    Ok(file)
+}
+
 /// Builds `codex exec` arguments.
 pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&PathBuf>) -> Vec<String> {
     let mut a = vec!["exec".into(), "--json".into()];
@@ -61,13 +130,20 @@ pub fn run(req: &RunRequest) -> RunOutcome {
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
 
     // Write `--output-schema` to a unique temporary file removed on drop.
-    let schema_file = req.json_schema.as_ref().and_then(|s| {
-        let dir = std::env::temp_dir();
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let name = format!("hallmark-codex-schema-{}-{seq}.json", std::process::id());
-        let p = dir.join(name);
-        std::fs::write(&p, s).ok().map(|()| TempFile(p))
-    });
+    let schema_file = match req.json_schema.as_deref().map(write_schema).transpose() {
+        Ok(file) => file,
+        Err(e) => {
+            return failed_with_stream(
+                req,
+                Failure::Error {
+                    message: format!("could not prepare Codex output schema: {e}"),
+                },
+                String::new(),
+                String::new(),
+                ms(start),
+            );
+        }
+    };
 
     let argv = args(req, &prompt, schema_file.as_ref().map(|t| &t.0));
     let mut cmd = crate::process::command(&bin);
@@ -282,15 +358,13 @@ pub fn parse_events(
             });
         }
     } else if let Some(schema_str) = &req.json_schema {
-        structured = schema::extract_json(&last_message);
-        if let Some(ref val) = structured {
-            if let Ok(schema_val) = serde_json::from_str::<Value>(schema_str)
-                && schema::validate(&schema_val, val).is_err()
-            {
-                structured = None;
-                failure = Some(Failure::NoStructuredOutput);
-            }
-        } else {
+        structured = schema::extract_json(&last_message).and_then(|mut value| {
+            let original: Value = serde_json::from_str(schema_str).ok()?;
+            restore_optional_fields(&original, &mut value);
+            schema::validate(&original, &value).ok()?;
+            Some(value)
+        });
+        if structured.is_none() {
             failure = Some(Failure::NoStructuredOutput);
         }
     }
@@ -335,6 +409,44 @@ impl Drop for TempFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_verdict_round_trips_optional_fields() {
+        let source = crate::plugin::file("schemas/verdict.json");
+        let file = write_schema(source).unwrap();
+        let wire: Value =
+            serde_json::from_slice(&std::fs::read(file.0.as_path()).unwrap()).unwrap();
+        assert!(is_required(&wire["required"], "needs_person"));
+        assert_eq!(
+            wire["properties"]["needs_person"]["anyOf"][1]["type"],
+            "null"
+        );
+        let finding = &wire["properties"]["findings"]["items"];
+        assert!(is_required(&finding["required"], "pre_existing"));
+        assert_eq!(finding["properties"]["lens"]["type"], "string");
+        let original: Value = serde_json::from_str(source).unwrap();
+        let mut reply = original["examples"][0].clone();
+        reply["needs_person"] = Value::Null;
+        reply["findings"][0]["pre_existing"] = Value::Null;
+        reply["prior"][0]["note"] = Value::Null;
+        reply["learnings"][0]["note"] = json!("Still applies");
+        let req = RunRequest {
+            json_schema: Some(source.into()),
+            ..Default::default()
+        };
+        let parse = |v: &Value| {
+            let event = json!({"type":"item.completed","item":{"type":"agent_message","text":v.to_string()}});
+            parse_events(&req, &event.to_string(), "", Some(0), 1)
+        };
+        let out = parse(&reply);
+        let result = out.structured().unwrap();
+        assert!(result.get("needs_person").is_none());
+        assert!(result["findings"][0].get("pre_existing").is_none());
+        assert!(result["prior"][0].get("note").is_none());
+        assert_eq!(result["learnings"][0]["note"], "Still applies");
+        reply["summary"] = Value::Null;
+        assert_eq!(parse(&reply).failure, Some(Failure::NoStructuredOutput));
+    }
 
     #[test]
     fn parses_codex_jsonl_and_validates_schema() {

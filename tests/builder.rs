@@ -200,6 +200,42 @@ fn a_run_from_before_the_item_moved_explains_no_changes() {
 }
 
 #[test]
+fn builder_retries_on_codex_in_the_same_pass_after_a_claude_limit() {
+    let env = on();
+    set_config(&env, "roles.build.fallback", r#"["codex:gpt-6.3-astra"]"#);
+    let (id, _) = env.new_item("Retry webhooks");
+    let script = env.script(json!([
+        {"role": "builder", "fail": "rate_limit"},
+        builds(),
+    ]));
+    let step = pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks", "{step}");
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0]["engine"].is_null());
+    assert_eq!(calls[1]["engine"], "codex");
+    assert_eq!(calls[1]["model"], "gpt-6.3-astra");
+    assert_eq!(calls[0]["cwd"], calls[1]["cwd"]);
+    let log = std::fs::read_to_string(env.root.join("notify.log")).unwrap();
+    let notice: Value = serde_json::from_str(&log).unwrap();
+    let body = notice["body"].as_str().unwrap();
+    assert_eq!(
+        body,
+        format!(
+            "Engine changed: {id} builder switched from claude:sonnet to codex:gpt-6.3-astra (rate-limited)"
+        )
+    );
+    let hud = env.hall(&env.repo, &["hud", "--lines", "150"]);
+    assert!(
+        hud.json["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().ends_with(body))
+    );
+}
+
+#[test]
 fn edits_made_after_the_last_run_hold_the_item() {
     let env = on();
     let (id, wt) = env.new_item("Retry webhooks");
