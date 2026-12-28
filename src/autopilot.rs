@@ -55,7 +55,9 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         return Ok(Progress::Idle);
     }
     look(&LOOKED, &repo.main_root, Instant::now, || {
-        carry(&AFTER, &repo.main_root, |after| start::on_autopilot(repo, after))
+        carry(&AFTER, &repo.main_root, |after| {
+            start::on_autopilot(repo, after)
+        })
     })
 }
 
