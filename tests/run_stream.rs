@@ -159,3 +159,54 @@ fn stderr_is_kept_next_to_its_stream() {
     let (_, info) = trace::read(&runs_dir(&env, &id).join(&n[0])).unwrap();
     assert!(info.ended && info.failure.is_none(), "{info:?}");
 }
+
+/// A run that never reaches its result line (here: timed out) is charged from
+/// the assistant events of its stream, one count per message.
+#[cfg(unix)]
+#[test]
+fn a_run_stopped_before_its_result_line_is_charged_from_its_stream() {
+    use hallmark::event::Body;
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("Usage page");
+    let bin = env.root.join("claude");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nhead -n 12 '{}'\nexec sleep 50\n",
+            crate::common::p(Path::new(&format!(
+                "{}/tests/fixtures/claude/stream.jsonl",
+                env!("CARGO_MANIFEST_DIR")
+            )))
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let runner = hallmark::runner::ClaudeRunner {
+        bin: bin.to_string_lossy().into_owned(),
+    };
+    let repo = Repo::discover(&env.repo).unwrap();
+    let item: ItemId = id.parse().unwrap();
+    let mut req = reviewer(&wt);
+    req.timeout_secs = 1;
+    let out = run_metered(&repo, &runner, Some(item), &req).unwrap();
+    assert!(matches!(out, Metered::Failed { .. }), "{out:?}");
+    let usage: Vec<_> = repo
+        .hall
+        .read_item(item)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.body {
+            Body::Usage(u) => Some(u),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage.len(), 1, "{usage:?}");
+    let u = &usage[0];
+    assert_eq!(u.source, "headless");
+    assert_eq!(u.role, "reviewer");
+    assert_eq!(u.requests, 2, "{u:?}");
+    assert_eq!(u.input_tokens, 4, "{u:?}");
+    assert_eq!(u.cache_read_tokens, 37401, "{u:?}");
+    assert_eq!(u.cache_write_tokens, 29346, "{u:?}");
+}

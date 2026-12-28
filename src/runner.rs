@@ -646,8 +646,7 @@ impl ClaudeRunner {
             },
         };
         let status = match settle(waited, &self.bin) {
-            Err(_) if taken => Err(Failure::TakenOver),
-            Ok(_) if taken => Err(Failure::TakenOver),
+            _ if taken => Err(Failure::TakenOver),
             s => s,
         };
         if status.is_err() {

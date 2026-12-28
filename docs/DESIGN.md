@@ -674,6 +674,11 @@ write), turns, duration and list-price cost.
   - `modelUsage` is the source of truth; the top-level `usage` can be zero or
     partial.
   - `num_turns`, `duration_ms` and `session_id` come from the top level.
+  - A run stopped before its result line (taken over by a session, timed
+    out, crashed) is charged from its stream's assistant events instead: one
+    count per message id, priced from the list-price table. It counts toward
+    `per_item` and the daily cap. Output tokens in those events are partial,
+    so the figure is a floor.
 - **Interactive sessions.**
   - The `Stop` hook reads the new `message.usage` entries from the session
     transcript.

@@ -473,6 +473,35 @@ fn a_session_takes_the_item_over_from_a_running_builder() {
 }
 
 #[test]
+fn a_run_that_proposed_before_a_session_took_over_still_counts_as_built() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    append(
+        &env,
+        &id,
+        "you",
+        Body::PulledBack {
+            reason: Some("rename the flag to --cap".into()),
+        },
+    );
+    let input = env.repo.join(".git/joins.json");
+    let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+    std::fs::write(&input, session.to_string()).unwrap();
+    let joins = format!(
+        "env -u HALL_HEADLESS -u HALL_ACTOR {{hall}} hook session-start < \"{}\"",
+        input.display()
+    );
+    let mut run = builds();
+    run["run"].as_array_mut().unwrap().push(json!(joins));
+    let script = env.script(json!([run]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("built"), "{step}");
+    assert!(!what(&step).contains("took it over"), "{step}");
+    assert_eq!(state(&env, &id), "checks");
+    assert_words_given(&env, &id);
+}
+
+#[test]
 fn never_two_runs_on_one_item() {
     let env = on();
     let (id, _) = env.new_item("Retry webhooks");
