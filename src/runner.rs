@@ -122,7 +122,14 @@ pub struct RunRequest {
     /// Configured `[engines.custom]` from `.hallmark.toml`.
     #[serde(skip)]
     pub custom_engines: BTreeMap<String, crate::config::CustomEngine>,
+    /// The lease the run needs: once it is lost, the run is stopped
+    /// ([`Failure::TakenOver`]).
+    #[serde(skip)]
+    pub lease: Option<crate::lease::Watch>,
 }
+
+/// How often a run's [`RunRequest::lease`] is looked at.
+const LEASE_POLL: Duration = Duration::from_secs(2);
 
 impl RunRequest {
     /// The `claude` arguments, prompt last after `--` (unless it goes
@@ -280,6 +287,7 @@ pub fn request(
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
+        lease: None,
     })
 }
 
@@ -436,6 +444,9 @@ pub enum Failure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<Timestamp>,
     },
+    /// A session took the item over (ADR 0084), and the run was stopped.
+    /// Not a failure of the run: it isn't recorded as one.
+    TakenOver,
     /// A schema run without `structured_output` (docs/spikes.md, spike 2).
     NoStructuredOutput,
     /// Anything else: a crash, an error result, unreadable output.
@@ -455,6 +466,7 @@ impl Failure {
                 )
             }
             Failure::RateLimited { until: None } => "rate limited".into(),
+            Failure::TakenOver => "stopped: a session took the item over".into(),
             Failure::NoStructuredOutput => {
                 "no structured_output: the result did not match the schema".into()
             }
@@ -607,14 +619,31 @@ impl ClaudeRunner {
         let err = child.stderr.take().map(|e| tee(e, None));
         // The limit counts from `start`, as the run's duration does, so a
         // run that timed out lasted at least its limit.
-        let waited = if req.timeout_secs == 0 {
-            child.wait().map(Some)
-        } else {
-            use wait_timeout::ChildExt;
-            let deadline = start + Duration::from_secs(req.timeout_secs);
-            wait_until(deadline, |left| child.wait_timeout(left))
+        use wait_timeout::ChildExt;
+        let deadline =
+            (req.timeout_secs > 0).then(|| start + Duration::from_secs(req.timeout_secs));
+        let mut taken = false;
+        let waited = match (&req.lease, deadline) {
+            (None, None) => child.wait().map(Some),
+            (None, Some(d)) => wait_until(d, |left| child.wait_timeout(left)),
+            (Some(lease), _) => loop {
+                let look = Instant::now() + LEASE_POLL;
+                let until = deadline.map_or(look, |d| d.min(look));
+                match wait_until(until, |left| child.wait_timeout(left)) {
+                    Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => break Ok(None),
+                    Ok(None) if lease.lost() => {
+                        taken = true;
+                        break Ok(None);
+                    }
+                    Ok(None) => {}
+                    ended => break ended,
+                }
+            },
         };
-        let status = settle(waited, &self.bin);
+        let status = match settle(waited, &self.bin) {
+            Err(_) if taken => Err(Failure::TakenOver),
+            s => s,
+        };
         if status.is_err() {
             let _ = child.kill();
             let _ = child.wait();
@@ -1184,6 +1213,7 @@ impl Runner for FakeRunner {
             Some(other) => Some(Failure::Error {
                 message: format!("fake failure: {other}"),
             }),
+            None if req.lease.as_ref().is_some_and(|l| l.lost()) => Some(Failure::TakenOver),
             None => None,
         };
         let result = PrintResult::parse(&raw).ok();
@@ -1428,8 +1458,9 @@ pub fn run_metered(
         req.role,
         failure.describe()
     ));
-    // A rate limit isn't the item's fault: the daemon pauses instead.
-    if matches!(failure, Failure::RateLimited { .. }) {
+    // Neither is the item's fault: for a rate limit the daemon pauses, and
+    // an item a session took over is the session's.
+    if matches!(failure, Failure::RateLimited { .. } | Failure::TakenOver) {
         return Ok(Metered::Failed {
             outcome,
             failure,
@@ -2349,6 +2380,36 @@ model = "x"
         );
         let (_, info) = crate::trace::read(&stream).unwrap();
         assert!(info.ended && info.failure.is_some());
+    }
+
+    /// The Builder's run ends when a session takes its item over, long before
+    /// its time limit, and only then.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_stops_when_its_lease_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = crate::journal::Hall::new(&dir.path().join("hall"));
+        hall.create().unwrap();
+        let id = ItemId(1);
+        let ttl = SignedDuration::from_mins(5);
+        let l = crate::lease::claim(&hall, id, "builder", "d", ttl).unwrap();
+        // With the lease, it goes on past a look at it.
+        let mut req = streaming(dir.path(), 60);
+        req.lease = Some(crate::lease::Watch::new(&hall, &l));
+        let ok = claude(dir.path(), "sleep 3; cat \"$FIX\"").run(&req);
+        assert_eq!(ok.failure, None);
+
+        let c = claude(dir.path(), "exec sleep 50");
+        let run = std::thread::spawn(move || c.run(&req));
+        crate::lease::take_over(&hall, id).unwrap();
+        let o = run.join().unwrap();
+        assert_eq!(o.failure, Some(Failure::TakenOver));
+        assert!(o.duration_ms < 30_000, "{}", o.duration_ms);
+
+        // Only the Builder gives way.
+        crate::lease::claim(&hall, id, "fixer", "d", ttl).unwrap();
+        crate::lease::take_over(&hall, id).unwrap();
+        assert!(crate::lease::current(&hall, id).is_some());
     }
 
     #[cfg(unix)]

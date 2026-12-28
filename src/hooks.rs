@@ -22,7 +22,7 @@ use crate::item::{Item, ItemId, State};
 use crate::journal::SessionState;
 use crate::output::{Response, clip};
 use crate::repo::Repo;
-use crate::{git, paths, usage};
+use crate::{git, lease, paths, usage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HookEvent {
@@ -358,6 +358,8 @@ impl Ctx {
         let sess = sess.clone();
         self.repo.hall.save_session(&sess)?;
         self.record(Some(id), "hook", Body::SessionBound {})?;
+        // Recorded first: a Builder that claims the item after this sees it.
+        lease::take_over(&self.repo.hall, id)?;
         if first {
             let path = self.repo.hall.repo_events();
             for e in self.repo.hall.read(&path)? {

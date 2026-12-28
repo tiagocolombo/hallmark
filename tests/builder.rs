@@ -431,6 +431,47 @@ fn retry_says_when_the_item_is_no_longer_the_builders() {
     assert!(r.stdout.contains("Builder won't build it"), "{}", r.stdout);
 }
 
+/// A session that opens the item while the Builder works on it stops the
+/// run. `env -u`: it must not look like the run's own session.
+#[cfg(unix)]
+#[test]
+fn a_session_takes_the_item_over_from_a_running_builder() {
+    let env = on();
+    let (id, wt) = env.new_item("Retry webhooks");
+    let before = git(&wt, &["rev-parse", "HEAD"]);
+    let input = env.repo.join(".git/joins.json");
+    let session = json!({"session_id": "s1", "cwd": p(&wt), "source": "startup"});
+    std::fs::write(&input, session.to_string()).unwrap();
+    let joins = format!(
+        "env -u HALL_HEADLESS -u HALL_ACTOR {{hall}} hook session-start < \"{}\"",
+        input.display()
+    );
+    let run = json!({
+        "role": "builder",
+        "files": {"retry.rs": "fn retry() {}\n"},
+        "run": ["git add -A", "git commit -qm \"feat: retry\"", joins],
+    });
+    let script = env.script(json!([run]));
+    let step = pass(&env, &script);
+    assert!(what(&step).contains("a session took it over"), "{step}");
+
+    // Its commit stays, it is no failure, and the lease is gone.
+    let log = git(&wt, &["log", "--format=%s", &format!("{before}..HEAD")]);
+    assert_eq!(log, "feat: retry");
+    assert_eq!(state(&env, &id), "development");
+    assert!(events(&env, &id, "run_failed").is_empty());
+    assert!(events(&env, &id, "held").is_empty());
+    assert!(
+        !env.repo
+            .join(format!(".git/hallmark/leases/{id}.json"))
+            .exists()
+    );
+
+    // The item is the session's: no other run starts.
+    assert_eq!(pass(&env, &script)["progress"], "idle");
+    assert_eq!(env.fake_calls().len(), 1);
+}
+
 #[test]
 fn never_two_runs_on_one_item() {
     let env = on();
