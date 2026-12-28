@@ -397,7 +397,13 @@ fn project_entry(repo: &Repo, k: Key) -> Entry {
     let reg = Registry::load();
     let r = reg.by_path(&repo.main_root);
     let (value, chosen) = if k.key == TARGET {
-        let target = r.map_or_else(|| Target::inferred(&repo.main_root), |r| r.target);
+        // What the project does, not what was stored: an inferred `local`
+        // still ships with the ship command.
+        let target = match r {
+            None => Target::inferred(&repo.main_root),
+            Some(_) if reg.ships_locally(&repo.main_root) => Target::Local,
+            Some(_) => Target::Github,
+        };
         (json!(target), r.is_some_and(|r| r.target_chosen))
     } else {
         let chosen = r.is_some_and(|r| r.autopilot != r.origin.autopilot());
@@ -438,6 +444,15 @@ fn project_setting(
                 return Err(HallError::usage(
                     "this project has a GitHub remote, so its work ships there as pull \
                      requests; `local` is for a project without one",
+                )
+                .next([see.as_str(), "git remote -v"]));
+            }
+            if target == Some(Target::Local)
+                && crate::git::ok(root, &["remote", "get-url", "origin"])
+            {
+                return Err(HallError::usage(
+                    "this project has an `origin` remote, which new work starts from; \
+                     `local` is for a project without one",
                 )
                 .next([see.as_str(), "git remote -v"]));
             }

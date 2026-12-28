@@ -499,7 +499,10 @@ fn recheck_waiting(repo: &Repo) -> Result<()> {
         };
         repo.hall.transact(item.id, |it, _| {
             // Pulled back or retried meanwhile: nothing to say.
-            let events = if waits(it) {
+            // Another slot may have written the same hold meanwhile.
+            let same = matches!(&body, Body::Held { reason, .. }
+                if it.hold.as_ref().is_some_and(|h| &h.reason == reason));
+            let events = if waits(it) && !same {
                 vec![Event::new(ACTOR, Some(it.id), body)]
             } else {
                 vec![]

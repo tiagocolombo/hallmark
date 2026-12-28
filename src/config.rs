@@ -2149,6 +2149,8 @@ split = "off"
         assert_eq!(custom.channels("paused"), ["phone"]);
         assert_eq!(custom.channels("paused"), custom.channels("budget"));
         assert_ne!(custom.channels("paused"), custom.channels("ready"));
+        assert_eq!(custom.channels("dirty_base"), custom.channels("budget"));
+        assert_ne!(custom.channels("dirty_base"), custom.channels("ready"));
         assert_eq!(c.library.search, SearchBackend::Qmd);
         assert_eq!(c.library.briefing_limit, "6k");
         assert_eq!(c.intake.split, SplitMode::Off);

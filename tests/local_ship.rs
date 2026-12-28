@@ -160,6 +160,10 @@ fn a_conflict_holds_the_item_and_leaves_the_base() {
     stays_out(&env, &id, &base, "conflicts with main");
     let held = events(&env, &id, "held")[0].to_string();
     assert!(held.contains("retry.rs"), "{held}");
+    assert_eq!(events(&env, &id, "held")[0]["kind"], "ship_failed");
+    ship_pass(&env);
+    assert_eq!(events(&env, &id, "held").len(), 1);
+    assert!(events(&env, &id, "released").is_empty());
     let mine = std::fs::read_to_string(env.repo.join("retry.rs")).unwrap();
     assert_eq!(mine, "fn mine() {}\n");
     assert_eq!(git(&env.repo, &["status", "--porcelain", "-uno"]), "");
@@ -232,18 +236,21 @@ fn registry(env: &Env) -> hallmark::commands::init::Registry {
 /// then, with a remote elsewhere or none.
 #[test]
 fn an_added_repository_ships_locally_once_you_choose_it() {
-    for remote in [false, true] {
+    {
         let env = Env::initialized();
-        if remote {
-            bare_remote(&env);
-        }
-        set_config(&env, "ship", &toml("echo shipped by the command"));
-        git(&env.repo, &["commit", "-qam", "chore: ship command"]);
         let config = |args: &[&str]| {
             let r = env.hall(&env.repo, &[&["config"], args].concat());
             assert_eq!(r.code, 0, "{}", r.stdout);
             r.json["entries"][0].clone()
         };
+        set_config(&env, "ship", &toml("echo shipped by the command"));
+        git(&env.repo, &["commit", "-qam", "chore: ship command"]);
+        // Before the choice it reports what it does: ship with the command.
+        let e = config(&["get", "target"]);
+        assert_eq!(
+            (&e["value"], &e["source"]),
+            (&json!("github"), &json!("default"))
+        );
         let e = config(&["set", "target", "local"]);
         assert_eq!(
             (&e["value"], &e["source"]),
@@ -261,10 +268,19 @@ fn an_added_repository_ships_locally_once_you_choose_it() {
         let e = config(&["unset", "target"]);
         assert_eq!(
             (&e["value"], &e["source"]),
-            (&json!("local"), &json!("default"))
+            (&json!("github"), &json!("default"))
         );
         assert!(!registry(&env).ships_locally(&env.repo));
     }
+
+    // With an `origin`, new work starts from origin/<base>, which local merges
+    // don't move: the choice is refused, and it ships with its command.
+    let env = Env::initialized();
+    bare_remote(&env);
+    let r = env.hall(&env.repo, &["config", "set", "target", "local"]);
+    assert_eq!(r.json["error"]["code"], "USAGE", "{}", r.stdout);
+    assert!(r.stdout.contains("`origin` remote"), "{}", r.stdout);
+    assert!(!registry(&env).ships_locally(&env.repo));
 }
 
 /// `local` never keeps the work of a project on GitHub off it.

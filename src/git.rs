@@ -128,7 +128,17 @@ pub fn merge_tree(
 /// Tracked files with uncommitted changes. Untracked files don't count:
 /// they aren't part of any commit.
 pub fn dirty_files(dir: &Path) -> Result<Vec<String>> {
-    let s = run(dir, &["status", "--porcelain", "--untracked-files=no"])?;
+    // --no-optional-locks: polled while a person works in this checkout, so
+    // it must not take .git/index.lock.
+    let s = run(
+        dir,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+        ],
+    )?;
     Ok(s.lines()
         .map(|l| l.get(3..).unwrap_or(l).to_string())
         .collect())

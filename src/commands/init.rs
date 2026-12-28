@@ -450,18 +450,16 @@ impl Registry {
     }
 
     /// Whether finished work at `root` is merged on this machine (ADR 0083):
-    /// you chose that and it isn't on GitHub, or `hall project new` made it
-    /// and it has no `origin` yet. `hall project add` only infers `local`
-    /// from a missing GitHub remote, so an added repository ships as it did.
+    /// you chose that or `hall project new` made it, and it has no `origin`.
+    /// `hall project add` only infers `local`, so an added repository ships as it did.
     pub fn ships_locally(&self, root: &Path) -> bool {
         self.by_path(root)
             .filter(|r| r.target == Target::Local)
             .is_some_and(|r| {
-                if r.target_chosen {
-                    !git::has_github_remote(root)
-                } else {
-                    r.origin == Origin::Created && !git::ok(root, &["remote", "get-url", "origin"])
-                }
+                // Items start from, and are reviewed against, `origin/<base>`
+                // when there is an origin, so local merges need none.
+                (r.target_chosen || r.origin == Origin::Created)
+                    && !git::ok(root, &["remote", "get-url", "origin"])
             })
     }
 
