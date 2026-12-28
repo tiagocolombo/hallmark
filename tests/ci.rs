@@ -248,6 +248,32 @@ fn ci_in(env: &Env, args: &[&str]) -> usize {
         .count()
 }
 
+/// GitHub starts two runs for one commit and cancels the first.
+#[test]
+fn a_replaced_ci_run_is_not_a_failure() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (id, _) = shipped(&env);
+    pr(&gh, "OPEN", "x", "");
+    let check = |name: &str, bucket: &str, run: u32| {
+        json!({"name": name, "bucket": bucket, "workflow": "CI", "event": "pull_request",
+               "link": format!("https://github.com/o/r/actions/runs/{run}/job/7")})
+    };
+    checks(
+        &gh,
+        json!([
+            check("windows ${{ matrix.part }}", "cancel", 1),
+            check("test (windows-latest)", "fail", 1),
+            check("test (ubuntu-latest)", "pass", 2)
+        ]),
+    );
+    assert_eq!(ci_pass(&env, &gh)["steps"][0]["progress"], "worked");
+    let recorded = events(&env, &id, "pr_checks");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["passed"], true, "{}", recorded[0]);
+    assert_eq!(ci_entries(&env) + ci_notices(&env), 0);
+}
+
 #[test]
 fn a_pr_merged_with_red_checks_keeps_its_ci_failed_notice() {
     let env = Env::initialized();

@@ -339,6 +339,8 @@ mod tests {
             name: name.into(),
             bucket: bucket.into(),
             link: Some(format!("https://github.com/o/r/actions/runs/1/job/{name}")),
+            workflow: "CI".into(),
+            event: "pull_request".into(),
         }
     }
 
