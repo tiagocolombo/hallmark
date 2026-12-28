@@ -1164,3 +1164,51 @@ printf '%s\n' '{}'
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_builder_agy_refuses_without_a_sandbox_is_built_by_codex() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = on();
+    set_config(&env, "roles.build.engine", r#""antigravity""#);
+    set_config(&env, "roles.build.fallback", r#"["codex:gpt-5"]"#);
+    let (id, _) = env.new_item("No agy sandbox");
+    let stub = |name: &str, body: String| {
+        let path = env.root.join(name);
+        let mut script = String::from("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n");
+        script.push_str(&body);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let started = env.root.join("agy-started");
+    let agy = stub(
+        "agy-stub",
+        format!("echo ran > '{}'\nexit 1\n", started.display()),
+    );
+    let report = json!({"files":["built"], "complete":true,"tested":"Checked","summary":"feat: build","ask":false});
+    let response =
+        json!({"type":"item.completed","item":{"type":"agent_message","text":report.to_string()}});
+    let codex = stub(
+        "codex-stub",
+        format!("echo ok > built\nprintf '%s\\n' '{response}'\n"),
+    );
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_ANTIGRAVITY", agy)
+        .env("HALL_CODEX", codex)
+        .env("HALL_AGY_SANDBOX", "broken")
+        .env("HALL_WORKER_NOW", now.to_string())
+        .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+        .args(["daemon", "run", "--once", "--only", "builder"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        state(&env, &id),
+        "checks",
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!started.exists(), "agy ran without a sandbox");
+}

@@ -156,10 +156,13 @@ fn is_writer(req: &RunRequest) -> bool {
 
 /// Whether `agy --sandbox` confines anything on this machine. It silently does
 /// nothing where the OS can't run it (docs/spikes.md S2), so this tries what
-/// it is built on. `HALL_AGY_SANDBOX=works` skips the probe, for tests.
+/// it is built on. For tests, `HALL_AGY_SANDBOX` set to `works` or `broken`
+/// answers without the probe.
 fn sandbox_works() -> bool {
-    if std::env::var("HALL_AGY_SANDBOX").is_ok_and(|v| v == "works") {
-        return true;
+    match std::env::var("HALL_AGY_SANDBOX").as_deref() {
+        Ok("works") => return true,
+        Ok("broken") => return false,
+        _ => {}
     }
     let probe = |bin: &str, args: &[&str]| {
         crate::process::command(bin)
