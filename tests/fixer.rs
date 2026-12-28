@@ -1004,6 +1004,8 @@ fn codex_fixer_submits_only_the_reported_files_for_its_item() {
         let env = Env::initialized();
         set_config(&env, "roles.fix.engine", r#""codex""#);
         let (id, wt, before) = fixing_item(&env, "Scoped fix");
+        append(&env, &id, "agent", hallmark::event::Body::SessionBound {});
+        assert!(hall(&env).load_item(id.parse().unwrap()).unwrap().attended);
         let script = env.script(json!([{
             "role":"fixer","files":{"retry.rs":"fn retry() { lock(); deliver(); }\n"},
             "structured":{"complete":true,"files":[if mismatch {"../outside"} else {"retry.rs"}],

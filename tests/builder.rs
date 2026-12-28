@@ -917,3 +917,96 @@ fn primary_recovery_is_announced_once_after_all_engines_were_limited() {
     assert_eq!(log.matches("Engine available:").count(), 1, "{log}");
     assert!(log.contains("resumed on claude:sonnet"), "{log}");
 }
+
+#[test]
+fn mediated_builder_honors_confirmation_and_rejects_changed_inputs() {
+    for case in ["ask", "incomplete", "staged", "head", "branch", "lease"] {
+        let env = on();
+        set_config(&env, "roles.build.engine", r#""codex""#);
+        let (id, wt) = env.new_item("Guard submission");
+        let before = git(&wt, &["rev-parse", "HEAD"]);
+        let mut build = codex_build();
+        match case {
+            "ask" => build["structured"]["ask"] = json!(true),
+            "incomplete" => build["structured"]["complete"] = json!(false),
+            "staged" => build["run"] = json!(["git add built"]),
+            "head" => build["run"] = json!(["git commit --allow-empty -qm other"]),
+            "branch" => build["run"] = json!(["git switch -c unrelated"]),
+            "lease" => {
+                // A lease that can no longer be verified must stop submission.
+                let file = hall(&env).leases_dir().join(format!("{id}.json"));
+                build["run"] = json!([format!("git --version > \"{}\"", file.display())]);
+            }
+            _ => unreachable!(),
+        }
+        let step = pass(&env, &env.script(json!([build])));
+        if case == "ask" {
+            assert_eq!(state(&env, &id), "awaiting_you", "{step}");
+            assert_eq!(events(&env, &id, "proposed_ready").len(), 1);
+            continue;
+        }
+        assert!(
+            events(&env, &id, "proposed_ready").is_empty(),
+            "{case}: {step}"
+        );
+        assert!(events(&env, &id, "commit").is_empty(), "{case}: {step}");
+        if case == "head" {
+            assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "other");
+        } else {
+            assert_eq!(git(&wt, &["rev-parse", "HEAD"]), before, "{case}: {step}");
+        }
+        if case == "staged" {
+            assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]), "built");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mediated_commit_ignores_worktree_hooks_and_rolls_back_staging_on_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = on();
+    set_config(&env, "roles.build.engine", r#""codex""#);
+    let (id, wt) = env.new_item("Safe commit");
+    git(&wt, &["config", "core.hooksPath", ".husky"]);
+    git(&wt, &["config", "commit.gpgSign", "true"]);
+    git(
+        &wt,
+        &[
+            "config",
+            "gpg.program",
+            "does-not-exist-test-signing-program",
+        ],
+    );
+    std::fs::create_dir(wt.join(".husky")).unwrap();
+    let hook = wt.join(".husky/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &wt,
+        &["-c", "core.hooksPath=/dev/null", "add", ".husky/pre-commit"],
+    );
+    git(
+        &wt,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+    let build = codex_build();
+    let script = env.script(json!([build, build]));
+    pass(&env, &script);
+    assert!(wt.join("built").exists());
+    assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]), "");
+    assert!(!wt.join("hook-ran").exists());
+    git(&wt, &["config", "commit.gpgSign", "false"]);
+    let step = pass(&env, &script);
+    assert_eq!(state(&env, &id), "checks", "{step}");
+    assert!(!wt.join("hook-ran").exists());
+    assert_eq!(events(&env, &id, "commit").len(), 1);
+}

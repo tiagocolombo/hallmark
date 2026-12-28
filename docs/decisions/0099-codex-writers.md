@@ -13,3 +13,7 @@ Hall checks its current lease, item, worktree, branch, HEAD and clean index.
 It requires the reported paths to match the changed files and stages those
 literal paths only. Hall commits and uses its normal proposal or fix flow.
 Incomplete reports and mismatches leave the work for inspection or retry.
+
+Mediated Git operations use an empty hooks directory. Hall runs its own
+capture gate and commit recorder directly. A failed commit restores the
+previously clean index and preserves edits for another attempt.

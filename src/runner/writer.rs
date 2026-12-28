@@ -76,7 +76,7 @@ impl Writer {
                     && l.role == run.role
             }) || item.state != state
                 || item.hold.is_some()
-                || item.attended
+                || (builder && item.attended)
                 || Path::new(&item.worktree) != wt
                 || git::place(wt)?.common_dir != repo.common_dir
                 || git::current_branch(wt).as_deref() != Some(item.branch.as_str())
@@ -86,16 +86,22 @@ impl Writer {
                     "the lease, item or branch changed during the run",
                 ));
             }
-            let changed = git::run(
-                wt,
-                &[
-                    "status",
-                    "--porcelain=v1",
-                    "--no-renames",
-                    "--untracked-files=all",
-                    "-z",
-                ],
-            )?;
+            // The worktree may supply hooks, including post-index-change.
+            // Use only Hall's trusted gate and journal handlers on the host.
+            let hooks = tempfile::tempdir()?;
+            let config = format!("core.hooksPath={}", hooks.path().display());
+            let trusted = |args: &[&str]| {
+                let mut argv = vec!["-c", config.as_str(), "-c", "core.fsmonitor=false"];
+                argv.extend_from_slice(args);
+                git::run(wt, &argv)
+            };
+            let changed = trusted(&[
+                "status",
+                "--porcelain=v1",
+                "--no-renames",
+                "--untracked-files=all",
+                "-z",
+            ])?;
             let mut actual = changed
                 .split_terminator('\0')
                 .filter_map(|s| s.get(3..))
@@ -103,7 +109,7 @@ impl Writer {
             actual.sort_unstable();
             let mut named = files.iter().map(String::as_str).collect::<Vec<_>>();
             named.sort_unstable();
-            if actual != named || !git::ok(wt, &["diff", "--cached", "--quiet"]) {
+            if actual != named || trusted(&["diff", "--cached", "--quiet"]).is_err() {
                 return Err(HallError::usage(
                     "the working changes do not match the Codex report",
                 ));
@@ -111,8 +117,17 @@ impl Writer {
             if !named.is_empty() {
                 let mut add = vec!["--literal-pathspecs", "add", "--"];
                 add.extend(named);
-                git::run(wt, &add)?;
-                git::run(wt, &["commit", "-m", summary])?;
+                let commit = trusted(&add)
+                    .and_then(|_| crate::git_hooks::run_pre_commit(wt))
+                    .and_then(|_| trusted(&["commit", "-m", summary]));
+                if let Err(error) = commit {
+                    // The index was clean on entry. Leave worktree edits intact.
+                    if git::head(wt)? == self.head {
+                        trusted(&["read-tree", "HEAD"])?;
+                    }
+                    return Err(error);
+                }
+                crate::git_hooks::run_post_commit(wt)?;
             }
             if builder {
                 crate::commands::flow::propose_as(
