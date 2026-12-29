@@ -14,7 +14,7 @@ You never need to edit the TOML by hand
 - In the web app (`hall web`), **Settings** opens on a six-step setup wizard
   (AI engines, who does what, limits, automation, your project, notifications)
   with *All settings* and *System* beside it
-  ([ADR 0102](decisions/0102-the-setup-wizard.md)). The engines step checks
+  ([ADR 0104](decisions/0104-the-setup-wizard.md)). The engines step checks
   installed CLIs and sign-in status without running a model, and shows
   copyable install/sign-in commands when anything is missing. Every setting
   saves automatically on change, blur or Enter (Escape restores the saved

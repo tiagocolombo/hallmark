@@ -1,4 +1,4 @@
-// Settings (ADR 0102): a setup wizard, then every setting. Loaded before
+// Settings (ADR 0104): a setup wizard, then every setting. Loaded before
 // app.js, whose helpers (hall, esc, draw, …) it uses once the page runs.
 // Each change is one `hall config` command, so hall checks every value and
 // keeps the file's comments.
