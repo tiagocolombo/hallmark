@@ -100,7 +100,7 @@ impl Web {
     }
 
     /// `hall <args>` through the API, in `repo`: (status, {exit, reply, lines}).
-    fn run(&self, repo: &str, args: &[&str]) -> (u16, Value) {
+    pub fn run(&self, repo: &str, args: &[&str]) -> (u16, Value) {
         let body = json!({ "repo": repo, "args": args }).to_string();
         let (code, out) = http(
             self.port,
@@ -756,13 +756,19 @@ fn its_start_line_and_reply_have_schemas() {
 
 /// The page has no JS harness: pin the Kanban board's stage mapping and its
 /// remembered switch in the shipped script.
-/// The server runs `plan prioritize` alone, so `plan again` gets no button.
+/// The server runs `plan prioritize`, `plan apply` and `plan again` alone,
+/// so any other `plan` command gets no button.
 #[test]
 fn the_page_offers_no_button_for_a_plan_command_the_server_refuses() {
     let js = include_str!("../src/web/assets/app.js");
-    assert!(js.contains("if (a[1] === 'plan' && a[2] !== 'prioritize') return false;"));
+    assert!(js.contains(
+        "if (a[1] === 'plan' && !['prioritize', 'apply', 'again'].includes(a[2])) return false;"
+    ));
     let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<String>>();
-    assert!(hallmark::cli::allowed_on_web(&args("plan again P-0001")).is_err());
+    assert!(hallmark::cli::allowed_on_web(&args("plan apply P-0001")).is_ok());
+    assert!(hallmark::cli::allowed_on_web(&args("plan again P-0001")).is_ok());
+    assert!(hallmark::cli::allowed_on_web(&args("plan P-0001")).is_err());
+    assert!(hallmark::cli::allowed_on_web(&args("plan --open")).is_err());
 }
 
 #[test]

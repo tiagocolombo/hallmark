@@ -1514,7 +1514,12 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Start(_)
             | Cmd::Hud(_),
         ) => true,
-        Some(Cmd::Plan(a)) => matches!(a.action, Some(PlanAction::Prioritize { .. })),
+        Some(Cmd::Plan(a)) => matches!(
+            a.action,
+            Some(PlanAction::Prioritize { .. })
+                | Some(PlanAction::Apply { .. })
+                | Some(PlanAction::Again { .. })
+        ),
         Some(Cmd::Gazette(a)) => !a.open,
         Some(Cmd::New(a)) => !a.open,
         Some(Cmd::Adopt(a)) => a.pr.is_some(),
@@ -1648,11 +1653,13 @@ mod web_tests {
     }
 
     #[test]
-    fn the_web_starts_and_orders_the_backlog_but_plans_nothing() {
+    fn the_web_starts_orders_applies_and_replans_but_creates_no_plan() {
         assert!(ok(&["start", "H-0001"]));
         assert!(ok(&["plan", "prioritize", "H-0001", "now"]));
+        assert!(ok(&["plan", "apply", "P-1"]));
+        assert!(ok(&["plan", "again", "P-1"]));
         assert!(!ok(&["plan", "x"]));
-        assert!(!ok(&["plan", "apply", "P-1"]));
+        assert!(!ok(&["plan", "P-1"]));
         assert!(!ok(&["plan", "--open"]));
         let dir = std::env::temp_dir();
         let args = ["start".to_string(), "H-0001".to_string()];

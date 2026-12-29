@@ -51,6 +51,7 @@ enum State {
     Creating,
     Planning,
     Failed,
+    Replanning,
     Planned,
 }
 
@@ -147,14 +148,20 @@ fn read(running: bool) -> Result<Status> {
         return Ok(s);
     }
     let mut plan = None;
+    let mut replanning = false;
     if let Some(Ok(repo)) = entry.map(|e| Repo::discover(Path::new(&e.path)))
         && let Some(p) = project::brief_plan(&repo)
     {
+        replanning = !p.held.is_empty() && plans::is_planning(&repo.hall, p.id);
         // The answers are in the inbox, not in the plan's journal.
         plan = Some(plans::with_answers(&repo.index()?, p)?);
     }
     if plan.is_some() {
-        s.state = State::Planned;
+        s.state = if replanning {
+            State::Replanning
+        } else {
+            State::Planned
+        };
         s.plan = plan;
     } else {
         s.state = State::Failed;
@@ -181,7 +188,7 @@ pub fn opens() -> bool {
                 State::New => false,
                 State::Creating | State::Planning => true,
                 State::Failed => !r.done,
-                State::Planned => s.plan.is_some_and(|p| p.applied.is_empty()),
+                State::Planned | State::Replanning => s.plan.is_some_and(|p| p.applied.is_empty()),
             })
         }
         _ => false,

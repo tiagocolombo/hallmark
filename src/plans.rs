@@ -959,14 +959,33 @@ pub fn record_spent(hall: &Hall, actor: &str, id: PlanId, cost_usd: f64) -> Resu
 }
 
 /// Claims the planning of a plan's held stories until the file is dropped.
-/// None when another run has it.
+/// None when another run has it. A reader probes it for a moment, so it is
+/// asked for more than once.
 pub fn claim(hall: &Hall, id: PlanId) -> Result<Option<std::fs::File>> {
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(dir(hall, id).join("planning"))?;
-    Ok(lock.try_lock().is_ok().then_some(lock))
+    for _ in 0..5 {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                crate::daemon::nap(std::time::Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a run holds [`claim`] on this plan right now.
+pub fn is_planning(hall: &Hall, id: PlanId) -> bool {
+    let Ok(lock) = std::fs::File::open(dir(hall, id).join("planning")) else {
+        return false;
+    };
+    matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// Claims the planning of the project's brief, as [`claim`] does a plan's.

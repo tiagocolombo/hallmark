@@ -302,7 +302,8 @@ and nothing more. When a newer `hall` is out, the top bar says so, and
 ([ADR 0052](docs/decisions/0052-the-web-app.md)).
 
 With no project yet, `hall` opens it on **Welcome**: say what you want to
-build, and Hallmark makes the project and plans it into stories
+build, answer any questions the Product Manager asks, apply the plan and head
+to the board—no terminal needed after `hall`
 ([ADR 0100](docs/decisions/0100-welcome-makes-the-first-project.md)).
 
 ### The Gazette
