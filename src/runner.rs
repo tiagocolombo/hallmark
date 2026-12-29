@@ -422,13 +422,29 @@ fn deny_read(s: &crate::config::Sandbox) -> Vec<String> {
 /// duplicates. Used for a new project's foundation run, before its
 /// `.hallmark.toml` is on the base (ADR 0080).
 pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
+    // Engines other than Claude Code read their permissions from `sandbox`.
+    if let Some(s) = req.sandbox.as_mut() {
+        append_new(&mut s.domains, domains);
+    }
     extend_sandbox(req, "network", "allowedDomains", domains);
 }
 
 /// Lets the run's sandboxed commands read and write `paths`, for the same run.
 pub fn allow_paths(req: &mut RunRequest, paths: &[String]) {
+    if let Some(s) = req.sandbox.as_mut() {
+        append_new(&mut s.allow_write, paths);
+        append_new(&mut s.allow_read, paths);
+    }
     extend_sandbox(req, "filesystem", "allowWrite", paths);
     extend_sandbox(req, "filesystem", "allowRead", paths);
+}
+
+fn append_new(list: &mut Vec<String>, values: &[String]) {
+    for v in values {
+        if !list.contains(v) {
+            list.push(v.clone());
+        }
+    }
 }
 
 fn extend_sandbox(req: &mut RunRequest, section: &str, key: &str, values: &[String]) {

@@ -1123,6 +1123,27 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn a_foundation_runs_registry_and_cache_grants_reach_agy_and_no_later_run() {
+        let ordinary = || RunRequest {
+            sandbox: Some(crate::config::Sandbox::default()),
+            ..Default::default()
+        };
+        let rules = |req: &RunRequest| sandbox_rules(req, req.sandbox.as_ref().unwrap());
+        let mut foundation = ordinary();
+        crate::runner::allow_domains(&mut foundation, &["registry.npmjs.org".into()]);
+        crate::runner::allow_paths(&mut foundation, &["~/.npm".into()]);
+        let grants = [
+            "read_url(registry.npmjs.org)".to_string(),
+            format!("read_file({})", expand("~/.npm")),
+            format!("write_file({})", expand("~/.npm")),
+        ];
+        for grant in &grants {
+            assert!(rules(&foundation).contains(grant), "{grant}");
+            assert!(!rules(&ordinary()).contains(grant), "{grant}");
+        }
+    }
+
+    #[test]
     fn parses_agy_stream_json_and_prices_thinking_tokens() {
         let req = RunRequest {
             role: "reviewer".into(),
