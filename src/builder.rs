@@ -135,8 +135,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         // inside the sandbox.
         req.allowed_tools.push("Bash".into());
         runner::allow_domains(&mut req, &registries);
-        req.sandboxed_claude_suffix =
-            "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
+        req.sandboxed_claude_suffix = "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
              gates run here inside the command sandbox.\n";
     }
     req.env.extend(crate::fixer::path_with_hall());
