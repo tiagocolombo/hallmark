@@ -95,13 +95,18 @@ pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<String, Engine
         Role::Librarian,
     ] {
         let r = crate::engine::resolve_role(config, role);
-        for target in targets_for(
+        let chain = targets_for(
             config,
             &r.engine,
             &r.model,
             &r.fallbacks,
             r.fallback_model.as_deref(),
-        ) {
+        );
+        // The record stays until the role next succeeds; it holds only while
+        // every engine in the chain is still limited, as in `role_states`.
+        let exhausted = state.exhausted.contains(role.as_str())
+            && chain.iter().all(|t| state.limits.contains_key(&t.engine));
+        for target in chain {
             let name = if target.engine == "api" {
                 crate::engine::api::provider_name(&target.model, config)
             } else {
@@ -109,9 +114,7 @@ pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<String, Engine
             };
             let status = engines.entry(name).or_default();
             status.until = status.until.max(state.limits.get(&target.engine).copied());
-            if state.exhausted.contains(role.as_str())
-                && !status.exhausted_roles.contains(&role.as_str())
-            {
+            if exhausted && !status.exhausted_roles.contains(&role.as_str()) {
                 status.exhausted_roles.push(role.as_str());
             }
         }
