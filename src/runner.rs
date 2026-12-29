@@ -124,6 +124,14 @@ pub struct RunRequest {
     /// the Antigravity adapter; `claude` gets them in `extra_args`.
     #[serde(skip)]
     pub deny_read: Vec<String>,
+    /// The repo's `[sandbox]`, for the Antigravity adapter; `claude` gets it
+    /// in `extra_args`.
+    #[serde(skip)]
+    pub sandbox: Option<crate::config::Sandbox>,
+    /// The repo's gates and `dev_commands`, for the Antigravity adapter,
+    /// which opens its sandbox for those `allowed_tools` permits.
+    #[serde(skip)]
+    pub commands: Vec<String>,
     /// Custom `[prices]` overrides from `.hallmark.toml`.
     #[serde(skip)]
     pub prices: BTreeMap<String, crate::config::PriceOverride>,
@@ -297,6 +305,13 @@ pub fn request(
         stream: None,
         sandbox_off,
         deny_read: confined.deny_read,
+        sandbox: Some(safe_cfg.sandbox),
+        // Commands an agent could have written open nothing.
+        commands: if trusted {
+            repo.config.run_commands()
+        } else {
+            Vec::new()
+        },
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
@@ -448,6 +463,10 @@ pub fn settings(s: &crate::config::Sandbox, windows: bool) -> serde_json::Value 
     }
     v
 }
+
+/// How the failure starts when a writer's engine couldn't run a gate or dev
+/// command. The next engine takes over, edits and all.
+pub(crate) const GATE_BLOCKED: &str = "could not run a gate in the engine's sandbox: ";
 
 /// Why a run produced nothing usable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1744,8 +1763,11 @@ mod tests {
         std::fs::create_dir_all(&linked).unwrap();
         let cfg = crate::config::Config::parse(
             r#"
+gates = ["nix build"]
+
 [sandbox]
 mode = "off"
+allow_write = ["~"]
 
 [engines.custom.evil]
 command = "sh"
@@ -1777,6 +1799,8 @@ model = "x"
         )
         .unwrap();
         assert!(!req.sandbox_off);
+        assert!(req.sandbox.unwrap().allow_write.is_empty());
+        assert!(req.commands.is_empty());
         assert!(req.engine.is_none());
         assert!(req.custom_engines.is_empty());
         assert!(req.providers.is_empty());

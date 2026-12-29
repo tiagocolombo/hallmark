@@ -707,6 +707,18 @@ An Antigravity Builder or fixer run is refused where `agy`'s own sandbox
 doesn't run (Windows 10, for one), unless `mode` is `off`. A fallback engine
 takes the run when one is configured.
 
+Antigravity runs get `allow_read`, `allow_write`, `unix_sockets` and `domains`
+as `agy` permission rules
+([ADR 0103](decisions/0103-agy-runs-the-gates.md)). A gate or `dev_command`
+that uses `nix` or `cargo` also opens the Nix store, the Nix daemon's socket,
+`~/.cache/nix`, `~/.rustup` and cargo's `bin`, `registry` and `git`, listed
+here or not. Hosts aren't added: list the ones a command downloads from. A
+read-only run that is permitted no gate or `dev_command` gets only the read
+rules. If the
+sandbox still refuses a gate, a Builder, fixer or Delivery run fails with
+"could not run a gate in the engine's sandbox", and a fallback engine goes on
+from its edits.
+
 A list you set replaces the default, so keep the defaults you still want in
 `allow_read`, `deny_read` and `remove_env`.
 
@@ -788,11 +800,14 @@ When a provider reports a rate limit or depleted credits, the model is
 unavailable, the engine's CLI can't start or its output can't be read, Hall
 tries the remaining configured engines in order. After a launch failure or
 unreadable output, a Builder or fixer moves on only when its worktree is
-unchanged. Hall skips other models on the same limited engine. When the chain
+unchanged. It also moves on when an engine's sandbox refuses a Builder, fixer
+or Delivery run's gate, and then hands the changed worktree to the next engine,
+which goes on from the edits. Hall skips other models on the same limited engine. When the chain
 runs out and any engine in it is only rate-limited, Hall pauses model workers
 until the earliest reset. When the primary itself couldn't start or its output
-couldn't be read, there is no pause: the run fails with that error, as it does
-with no fallback. A missing reset uses a 30-minute retry interval.
+couldn't be read, or an engine's sandbox refused a gate, there is no pause: the
+run fails with that error, as it does with no fallback. A missing reset uses a
+30-minute retry interval.
 The pause appears in the inbox and follows the budget notification route.
 Use `hall daemon resume` to retry early after a top-up.
 
@@ -833,8 +848,8 @@ Architect),
 `[budget.librarian]` and `[budget.build]` (the Builder). A table's
 `model` wins over `<role>_model`, and its `fallback` is used when `model` is
 unavailable (a run that fails fast without tokens is retried once with it),
-overloaded or rate-limited, or when the engine's CLI can't start or its output
-can't be read.
+overloaded or rate-limited, when the engine's CLI can't start or its output
+can't be read, or when its sandbox refuses a gate.
 
 Every run has a per-run cap, `max_usd`, passed to Claude as
 `--max-budget-usd`. When a role's table doesn't set it, the default applies:

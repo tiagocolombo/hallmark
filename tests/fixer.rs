@@ -1029,6 +1029,111 @@ fn codex_fixer_submits_only_the_reported_files_for_its_item() {
     }
 }
 
+/// H-0162: agy's sandbox refused `nix`, and the run said it was done. The next
+/// engine takes over from its edits; without one, the run has failed.
+#[cfg(unix)]
+#[test]
+fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    for fallback in [true, false] {
+        let env = Env::initialized();
+        set_config(&env, "roles.fix.engine", r#""antigravity""#);
+        if fallback {
+            set_config(&env, "roles.fix.fallback", r#"["codex:gpt-5"]"#);
+        }
+        let gate = "nix develop --command cargo test";
+        let commands = json!([gate, "gatetool check"]).to_string();
+        set_config(&env, "dev_commands", &commands);
+        for (key, value) in [
+            ("allow_read", "/opt/hm-read"),
+            ("allow_write", "/opt/hm-write"),
+            ("unix_sockets", "/opt/hm.sock"),
+            ("domains", "hm.invalid"),
+        ] {
+            set_config(&env, &format!("sandbox.{key}"), &json!([value]).to_string());
+        }
+        let (id, wt, before) = fixing_item(&env, "Blocked gate");
+        let stub = |name: &str, body: String| {
+            let path = env.root.join(name);
+            let script = format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{body}");
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let report = json!({"files":["retry.rs"], "complete":true,
+            "summary":"fix: lock before delivery", "fixed":["F1","F2"], "disputed":[]});
+        let tool = json!({"event":"step_update","step_update":{"step_type":"tool","state":"DONE",
+            "tool_info":{"name":"run_command","parameters":{"CommandLine":gate},
+                "output":"zsh:1: operation not permitted: nix"}}});
+        let done = json!({"event":"result","result":{"status":"SUCCESS",
+            "response":"done","structured_output":report}});
+        let settings = env.root.join("agy-args");
+        let agy = stub(
+            "agy-stub",
+            format!(
+                "printf '%s\\n' \"$@\" > '{}'\necho 'fn retry() {{ lock(); }}' > retry.rs\n\
+                 printf '%s\\n' '{tool}' '{done}'\n",
+                settings.display()
+            ),
+        );
+        let message = json!({"type":"item.completed",
+            "item":{"type":"agent_message","text":report.to_string()}});
+        let codex = stub(
+            "codex-stub",
+            format!("grep -q lock retry.rs || exit 1\nprintf '%s\\n' '{message}'\n"),
+        );
+        // A gate's program, behind a link: it is allowed, never started.
+        let marker = env.root.join("gatetool-ran");
+        let target = stub("gatetool-real", format!("touch '{}'\n", marker.display()));
+        let target = dunce::canonicalize(target).unwrap();
+        let bin = env.root.join("gate-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&target, bin.join("gatetool")).unwrap();
+        let rest = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&rest)));
+        let out = env
+            .cmd(&env.repo)
+            .env("PATH", path.unwrap())
+            .env("HALL_ANTIGRAVITY", agy)
+            .env("HALL_CODEX", codex)
+            .env("HALL_AGY_SANDBOX", "works")
+            .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+            .args(["daemon", "run", "--once", "--only", "fixer"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let argv = std::fs::read_to_string(settings).unwrap();
+        assert!(argv.contains(&format!("command({gate} *)")), "{argv}");
+        assert!(argv.contains("read_file(/nix/store/*)"), "{argv}");
+        for rule in [
+            "read_file(/opt/hm-read/*)".to_string(),
+            "write_file(/opt/hm-write/*)".into(),
+            "write_file(/opt/hm.sock)".into(),
+            "read_url(hm.invalid)".into(),
+            format!("read_file({})", p(&target)),
+        ] {
+            assert!(argv.contains(&rule), "{rule} not in {argv}");
+        }
+        assert!(!marker.exists());
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        let failed = events(&env, &id, "run_failed");
+        if fallback {
+            assert_eq!(state(&env, &id), "checks", "{said}");
+            assert_ne!(before, head);
+            assert!(failed.is_empty(), "{failed:?}");
+        } else {
+            assert_eq!(state(&env, &id), "fixing", "{said}");
+            assert_eq!(before, head);
+            let reason = failed[0].to_string();
+            assert!(reason.contains("operation not permitted: nix"), "{reason}");
+            // The next tick holds it, and says why the edits are there.
+            fixer_pass(&env, &env.script(json!([])));
+            let held = events(&env, &id, "held")[0].to_string();
+            assert!(held.contains("operation not permitted: nix"), "{held}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn antigravity_fixer_omits_commit_and_submit_commands_from_settings() {

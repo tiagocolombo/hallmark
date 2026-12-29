@@ -1,6 +1,6 @@
 # 0101. Headless agy writers run in auto mode, inside a checked sandbox
 
-Accepted. Amends ADR 0099.
+Accepted. Amends ADR 0099. Amended by [0103](0103-agy-runs-the-gates.md).
 
 Headless `agy` denies any command that would need approval. With
 `--mode accept-edits` and allow rules only, writers and reviewers failed with

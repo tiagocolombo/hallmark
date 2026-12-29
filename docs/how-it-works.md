@@ -510,7 +510,9 @@ that session with your answer, so the agent keeps its context.
 Hall tries the role's fallbacks and then the repository's fallbacks in order.
 It does the same when a model is unavailable, an engine's CLI can't start or
 its output can't be read; after the last two, a Builder or fixer moves on only
-when its worktree is unchanged.
+when its worktree is unchanged. When an engine's sandbox refuses a Builder,
+fixer or Delivery run's gate, the next engine takes the changed worktree and
+goes on from the edits.
 A successful switch is informational. The item continues without a hold,
 a pause or an inbox task. The web Activity feed and desktop notifications
 show switches, recovery and exhaustion. A role returns to its preferred

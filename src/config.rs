@@ -1515,7 +1515,8 @@ pub struct Engines {
     /// Cross-provider fallback list (`engine:model` entries), tried in order
     /// when a role's primary model is unavailable or hits a rate limit, or its
     /// engine's CLI can't start or prints unreadable output (a Builder or fixer
-    /// then moves on only when its worktree is unchanged).
+    /// then moves on only when its worktree is unchanged), or when its sandbox
+    /// refuses a writer's gate (the next engine goes on from the edits).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallback: Vec<String>,
     /// Named direct API providers (Anthropic, OpenAI-compatible, Gemini,
@@ -1732,8 +1733,8 @@ pub struct RoleBudget {
     pub timeout: Option<String>,
     /// Used when `model` is unavailable (a run that fails fast without
     /// tokens is retried once with it), overloaded (`--fallback-model`) or
-    /// rate-limited, or when the engine's CLI can't start or its output
-    /// can't be read.
+    /// rate-limited, when the engine's CLI can't start or its output can't be
+    /// read, or when its sandbox refuses a gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
 }

@@ -1234,6 +1234,38 @@ fn a_ci_failure_the_run_cant_fix_waits_for_you() {
 }
 
 #[test]
+fn a_hold_over_a_failed_ci_fixs_edits_says_why_the_run_failed() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    remote_with_main(&env);
+    let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+    pass(&env, &gh, "shipper", json!([]));
+    ci_failed(&env, &id);
+    pr(&gh, "OPEN", "MERGEABLE", &sha);
+    pass(&env, &gh, "delivery-watch", json!([]));
+    // The run edits, then fails before committing.
+    let fails = json!([{
+        "role": "fixer",
+        "files": {"retry.rs": "fn retry() {\n    deliver(); // portable\n}\n"},
+        "fail": "error"
+    }]);
+    pass(&env, &gh, "delivery", fails);
+    let failed = events(&env, &id, "run_failed");
+    let why = failed.last().unwrap()["reason"].as_str().unwrap();
+    pass(&env, &gh, "delivery", json!([]));
+    let held = events(&env, &id, "held");
+    let reason = held.last().unwrap()["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("uncommitted changes (retry.rs)"),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with(&format!("; the last run failed: {why}")),
+        "{reason}"
+    );
+}
+
+#[test]
 fn ci_still_red_after_the_fixes_waits_for_you() {
     let env = Env::initialized();
     let gh = fake_gh(&env);

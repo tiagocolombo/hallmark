@@ -250,6 +250,9 @@ pub(super) fn run(
     // The primary's own crash, returned if no other engine can stand in: a
     // fallback's limit mustn't pause the loop over it.
     let mut crashed: Option<RunOutcome> = None;
+    // A run whose gate the sandbox refused, returned likewise: its edits are
+    // made, and a limit elsewhere mustn't pause the loop and hide why.
+    let mut blocked: Option<RunOutcome> = None;
     for target in &chain {
         if limits.contains_key(&target.engine) {
             continue;
@@ -314,9 +317,16 @@ pub(super) fn run(
             }
             Some(Failure::Error { message })
                 if is_fallback_error(message)
-                    && (req.read_only || (before.is_some() && worktree_state(req) == before)) =>
+                    && (req.read_only
+                        // The edits are made and only their check is missing:
+                        // the next engine goes on from them.
+                        || message.starts_with(GATE_BLOCKED)
+                        || (before.is_some() && worktree_state(req) == before)) =>
             {
                 last_error = Some(message.clone());
+                if message.starts_with(GATE_BLOCKED) {
+                    blocked = Some(result.clone());
+                }
                 if target == primary {
                     primary_failed = true;
                     crashed = Some(result.clone());
@@ -367,12 +377,13 @@ pub(super) fn run(
         left_running: None,
     });
     if !matches!(result.failure, Some(Failure::TakenOver)) {
+        let kept = blocked.or(crashed);
         let earliest = chain
             .iter()
             .filter_map(|t| limits.get(&t.engine))
             .min()
             .copied()
-            .filter(|_| crashed.is_none());
+            .filter(|_| kept.is_none());
         // One engine that crashed is an error, not an exhausted chain.
         let lone_error = chain.len() == 1 && matches!(result.failure, Some(Failure::Error { .. }));
         let mut message =
@@ -395,8 +406,8 @@ pub(super) fn run(
         {
             announce(repo, message);
         }
-        if let Some(crash) = crashed {
-            result = crash;
+        if let Some(kept) = kept {
+            result = kept;
         }
     }
     Ok(result)
@@ -677,6 +688,53 @@ mod tests {
         .unwrap();
         assert_eq!(attempts, 1);
         assert!(matches!(out.failure, Some(Failure::Error { .. })));
+    }
+
+    #[test]
+    fn a_writer_whose_gate_is_blocked_hands_its_edits_to_the_next_engine() {
+        let (_tmp, repo) = init_repo();
+        let req = request(&repo, &["codex:gpt-5"], false);
+        let edit = repo.main_root.join("edit");
+        let mut calls = 0;
+        let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+            calls += 1;
+            Ok(match cand.engine {
+                None => {
+                    std::fs::write(&edit, "the fix").unwrap();
+                    failed(Failure::Error {
+                        message: format!("{GATE_BLOCKED}`cargo test`: operation not permitted"),
+                    })
+                }
+                Some(_) => {
+                    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "the fix");
+                    ok()
+                }
+            })
+        })
+        .unwrap();
+        assert!(out.failure.is_none(), "{:?}", out.failure);
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_blocked_gate_on_a_stand_in_is_not_hidden_by_the_primarys_limit() {
+        let (_tmp, repo) = init_repo();
+        let req = request(&repo, &["codex:gpt-5"], false);
+        let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+            Ok(failed(match cand.engine {
+                None => Failure::RateLimited { until: None },
+                Some(_) => Failure::Error {
+                    message: format!("{GATE_BLOCKED}`cargo test`: operation not permitted"),
+                },
+            }))
+        })
+        .unwrap();
+        assert!(
+            matches!(&out.failure, Some(Failure::Error { message })
+                if message.starts_with(GATE_BLOCKED)),
+            "{:?}",
+            out.failure
+        );
     }
 
     #[test]

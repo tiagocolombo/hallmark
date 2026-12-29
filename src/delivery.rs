@@ -269,8 +269,9 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             kind,
             format!(
                 "the worktree has uncommitted changes ({}); they aren't the Delivery office's \
-                 to commit",
-                dirty.join(", ")
+                 to commit{}",
+                dirty.join(", "),
+                crate::fixer::after_failure(&repo.hall.read_item(id)?)
             ),
         );
     }

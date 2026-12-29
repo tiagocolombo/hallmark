@@ -100,17 +100,18 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     // Left-over changes from an earlier run (or a person) are not ours to
     // commit: count it as another failed attempt without spending a run.
     let dirty = git::dirty_files(&wt)?;
+    let events = repo.hall.read_item(id)?;
     if !dirty.is_empty() {
         return failed(
             repo,
             id,
             format!(
-                "the worktree still has uncommitted changes ({})",
-                dirty.join(", ")
+                "{LEFT_OVER} ({}){}",
+                dirty.join(", "),
+                after_failure(&events)
             ),
         );
     }
-    let events = repo.hall.read_item(id)?;
     let ledger = Ledger::from_events(&events);
     repo.hall
         .live(&format!("{id} fixer started (round {})", item.round));
@@ -460,7 +461,7 @@ pub fn failing_checks(events: &[Event]) -> Vec<CheckRun> {
 
 /// The latest fixer `run_failed` event since the last state transition or
 /// release, so a retry attempt knows why the prior attempt failed.
-fn last_fixer_failure(events: &[Event]) -> Option<(u32, &str)> {
+fn last_fixer_failure<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<(u32, &'a str)> {
     let mut last = None;
     for e in events {
         match &e.body {
@@ -475,6 +476,20 @@ fn last_fixer_failure(events: &[Event]) -> Option<(u32, &str)> {
         }
     }
     last
+}
+
+/// How a failure starts that is only the check for left-over changes.
+const LEFT_OVER: &str = "the worktree still has uncommitted changes";
+
+/// Why the last run failed, to end a hold about what it left behind. The check
+/// for left-over changes is no run, so it is passed over.
+pub(crate) fn after_failure(events: &[Event]) -> String {
+    let runs = events.iter().filter(
+        |e| !matches!(&e.body, Body::RunFailed { reason, .. } if reason.starts_with(LEFT_OVER)),
+    );
+    last_fixer_failure(runs)
+        .map(|(_, reason)| format!("; the last run failed: {reason}"))
+        .unwrap_or_default()
 }
 
 /// Open findings, most severe first, then in the order raised; the
@@ -1313,6 +1328,28 @@ test b ... ok
             reason: "again".into(),
         }));
         assert_eq!(last_fixer_failure(&events), None);
+    }
+
+    #[test]
+    fn the_check_for_left_over_changes_is_not_the_last_run() {
+        let failed = |reason: &str| {
+            Event::new(
+                "hall",
+                Some(ItemId(9)),
+                Body::RunFailed {
+                    role: ACTOR.into(),
+                    reason: reason.into(),
+                    attempt: 1,
+                },
+            )
+        };
+        let dirty = failed(&format!("{LEFT_OVER} (tests/web.rs)"));
+        // After a retry nothing ran: there is no failure to repeat.
+        assert_eq!(after_failure(std::slice::from_ref(&dirty)), "");
+        assert_eq!(
+            after_failure(&[failed("timed out"), dirty]),
+            "; the last run failed: timed out"
+        );
     }
 
     #[test]
