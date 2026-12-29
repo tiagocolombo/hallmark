@@ -106,7 +106,7 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             repo,
             id,
             format!(
-                "the worktree still has uncommitted changes ({}){}",
+                "{LEFT_OVER} ({}){}",
                 dirty.join(", "),
                 after_failure(&events)
             ),
@@ -461,7 +461,7 @@ pub fn failing_checks(events: &[Event]) -> Vec<CheckRun> {
 
 /// The latest fixer `run_failed` event since the last state transition or
 /// release, so a retry attempt knows why the prior attempt failed.
-fn last_fixer_failure(events: &[Event]) -> Option<(u32, &str)> {
+fn last_fixer_failure<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<(u32, &'a str)> {
     let mut last = None;
     for e in events {
         match &e.body {
@@ -478,9 +478,16 @@ fn last_fixer_failure(events: &[Event]) -> Option<(u32, &str)> {
     last
 }
 
-/// Why the last run failed, to end a hold about what it left behind.
+/// How a failure starts that is only the check for left-over changes.
+const LEFT_OVER: &str = "the worktree still has uncommitted changes";
+
+/// Why the last run failed, to end a hold about what it left behind. The check
+/// for left-over changes is no run, so it is passed over.
 pub(crate) fn after_failure(events: &[Event]) -> String {
-    last_fixer_failure(events)
+    let runs = events.iter().filter(
+        |e| !matches!(&e.body, Body::RunFailed { reason, .. } if reason.starts_with(LEFT_OVER)),
+    );
+    last_fixer_failure(runs)
         .map(|(_, reason)| format!("; the last run failed: {reason}"))
         .unwrap_or_default()
 }
@@ -1321,6 +1328,28 @@ test b ... ok
             reason: "again".into(),
         }));
         assert_eq!(last_fixer_failure(&events), None);
+    }
+
+    #[test]
+    fn the_check_for_left_over_changes_is_not_the_last_run() {
+        let failed = |reason: &str| {
+            Event::new(
+                "hall",
+                Some(ItemId(9)),
+                Body::RunFailed {
+                    role: ACTOR.into(),
+                    reason: reason.into(),
+                    attempt: 1,
+                },
+            )
+        };
+        let dirty = failed(&format!("{LEFT_OVER} (tests/web.rs)"));
+        // After a retry nothing ran: there is no failure to repeat.
+        assert_eq!(after_failure(std::slice::from_ref(&dirty)), "");
+        assert_eq!(
+            after_failure(&[failed("timed out"), dirty]),
+            "; the last run failed: timed out"
+        );
     }
 
     #[test]
