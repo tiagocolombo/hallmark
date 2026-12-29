@@ -1066,10 +1066,17 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
     let (code, roles) = web.run(&path(&env), &["engines", "roles"]);
     assert_eq!(code, 200, "{roles}");
     assert_eq!(roles["reply"]["roles"].as_array().unwrap().len(), 5);
-    let (code, key_set) = web.run(&path(&env), &["engines", "key", "set", "openai", "sk-test"]);
-    assert_eq!(code, 400, "{key_set}");
-    let (code, key_unset) = web.run(&path(&env), &["engines", "key", "unset", "openai"]);
-    assert_eq!(code, 400, "{key_unset}");
+    for args in [
+        &["engines", "key", "set", "openai", "--value", "sk-test"][..],
+        &["engines", "key", "set", "openai", "--stdin"],
+        &["engines", "key", "unset", "openai"],
+    ] {
+        let (code, r) = web.run(&path(&env), args);
+        assert_eq!(code, 400, "{args:?}: {r}");
+        assert_eq!(r["error"]["code"], "USAGE", "{args:?}: {r}");
+        let msg = r["error"]["message"].as_str().unwrap_or("");
+        assert!(msg.contains("doesn't run from the web app"), "{args:?}: {r}");
+    }
     for args in [
         &["engines"][..],
         &["engines", "list"],
