@@ -100,17 +100,18 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     // Left-over changes from an earlier run (or a person) are not ours to
     // commit: count it as another failed attempt without spending a run.
     let dirty = git::dirty_files(&wt)?;
+    let events = repo.hall.read_item(id)?;
     if !dirty.is_empty() {
         return failed(
             repo,
             id,
             format!(
-                "the worktree still has uncommitted changes ({})",
-                dirty.join(", ")
+                "the worktree still has uncommitted changes ({}){}",
+                dirty.join(", "),
+                after_failure(&events)
             ),
         );
     }
-    let events = repo.hall.read_item(id)?;
     let ledger = Ledger::from_events(&events);
     repo.hall
         .live(&format!("{id} fixer started (round {})", item.round));
@@ -475,6 +476,13 @@ fn last_fixer_failure(events: &[Event]) -> Option<(u32, &str)> {
         }
     }
     last
+}
+
+/// Why the last run failed, to end a hold about what it left behind.
+pub(crate) fn after_failure(events: &[Event]) -> String {
+    last_fixer_failure(events)
+        .map(|(_, reason)| format!("; the last run failed: {reason}"))
+        .unwrap_or_default()
 }
 
 /// Open findings, most severe first, then in the order raised; the

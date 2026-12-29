@@ -9,7 +9,9 @@ commit, or committed unchecked work (H-0162).
 ## Decision
 
 **The repo's `[sandbox]` reaches `agy` too.** Unless `mode = "off"`, every
-`agy` run gets these `--settings` allow rules:
+`agy` run gets these `--settings` allow rules. A read-only run that is permitted
+no gate or `dev_command` gets only the `read_file` ones: it has nothing to run,
+and `agy` would let its edit and web tools use the others.
 
 | Setting | Rule |
 | --- | --- |
@@ -41,11 +43,15 @@ command was refused, by the sandbox or by `agy`'s permissions, the run fails
 with "could not run a gate in the engine's sandbox", whatever it reported. The
 next engine in the fallback chain takes over, even when the worktree changed:
 the edits are made and only their check is missing. Other launch failures still
-need an unchanged worktree. With no fallback, the run counts as failed: it is
-tried again, then the item is held.
+need an unchanged worktree. When no later engine finishes, the blocked gate is
+the run's failure, even if another engine is rate-limited. With no fallback, the
+edits stay in the worktree, so no second run starts: the item is held, and the
+hold names the refused gate.
 
-Hall recognises a refusal by a line from the shell, `nix` or `cargo`. A test
-that prints "operation not permitted" while failing isn't one.
+Hall recognises a refusal by the last line of output, from the shell, `nix` or
+`cargo`. A test that prints "operation not permitted" while failing isn't one.
+A sandbox refusal counts when the command is typed some other way too, if its
+program is one that a permitted command starts with.
 
 ## Unverified
 

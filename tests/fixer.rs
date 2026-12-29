@@ -1042,7 +1042,16 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
             set_config(&env, "roles.fix.fallback", r#"["codex:gpt-5"]"#);
         }
         let gate = "nix develop --command cargo test";
-        set_config(&env, "dev_commands", &json!([gate]).to_string());
+        let commands = json!([gate, "gatetool check"]).to_string();
+        set_config(&env, "dev_commands", &commands);
+        for (key, value) in [
+            ("allow_read", "/opt/hm-read"),
+            ("allow_write", "/opt/hm-write"),
+            ("unix_sockets", "/opt/hm.sock"),
+            ("domains", "hm.invalid"),
+        ] {
+            set_config(&env, &format!("sandbox.{key}"), &json!([value]).to_string());
+        }
         let (id, wt, before) = fixing_item(&env, "Blocked gate");
         let stub = |name: &str, body: String| {
             let path = env.root.join(name);
@@ -1073,8 +1082,18 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
             "codex-stub",
             format!("grep -q lock retry.rs || exit 1\nprintf '%s\\n' '{message}'\n"),
         );
+        // A gate's program, behind a link: it is allowed, never started.
+        let marker = env.root.join("gatetool-ran");
+        let target = stub("gatetool-real", format!("touch '{}'\n", marker.display()));
+        let target = dunce::canonicalize(target).unwrap();
+        let bin = env.root.join("gate-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&target, bin.join("gatetool")).unwrap();
+        let rest = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&rest)));
         let out = env
             .cmd(&env.repo)
+            .env("PATH", path.unwrap())
             .env("HALL_ANTIGRAVITY", agy)
             .env("HALL_CODEX", codex)
             .env("HALL_AGY_SANDBOX", "works")
@@ -1086,6 +1105,16 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
         let argv = std::fs::read_to_string(settings).unwrap();
         assert!(argv.contains(&format!("command({gate} *)")), "{argv}");
         assert!(argv.contains("read_file(/nix/store/*)"), "{argv}");
+        for rule in [
+            "read_file(/opt/hm-read/*)".to_string(),
+            "write_file(/opt/hm-write/*)".into(),
+            "write_file(/opt/hm.sock)".into(),
+            "read_url(hm.invalid)".into(),
+            format!("read_file({})", p(&target)),
+        ] {
+            assert!(argv.contains(&rule), "{rule} not in {argv}");
+        }
+        assert!(!marker.exists());
         let head = git(&wt, &["rev-parse", "HEAD"]);
         let failed = events(&env, &id, "run_failed");
         if fallback {
@@ -1097,6 +1126,10 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
             assert_eq!(before, head);
             let reason = failed[0].to_string();
             assert!(reason.contains("operation not permitted: nix"), "{reason}");
+            // The next tick holds it, and says why the edits are there.
+            fixer_pass(&env, &env.script(json!([])));
+            let held = events(&env, &id, "held")[0].to_string();
+            assert!(held.contains("operation not permitted: nix"), "{held}");
         }
     }
 }

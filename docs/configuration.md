@@ -712,7 +712,9 @@ as `agy` permission rules
 ([ADR 0103](decisions/0103-agy-runs-the-gates.md)). A gate or `dev_command`
 that uses `nix` or `cargo` also opens the Nix store, the Nix daemon's socket,
 `~/.cache/nix`, `~/.rustup` and cargo's `bin`, `registry` and `git`, listed
-here or not. Hosts aren't added: list the ones a command downloads from. If the
+here or not. Hosts aren't added: list the ones a command downloads from. A
+read-only run that is permitted no gate or `dev_command` gets only the read
+rules. If the
 sandbox still refuses a gate, a Builder, fixer or Delivery run fails with
 "could not run a gate in the engine's sandbox", and a fallback engine goes on
 from its edits.
@@ -798,7 +800,9 @@ When a provider reports a rate limit or depleted credits, the model is
 unavailable, the engine's CLI can't start or its output can't be read, Hall
 tries the remaining configured engines in order. After a launch failure or
 unreadable output, a Builder or fixer moves on only when its worktree is
-unchanged. Hall skips other models on the same limited engine. When the chain
+unchanged. It also moves on when an engine's sandbox refuses a Builder, fixer
+or Delivery run's gate, and then hands the changed worktree to the next engine,
+which goes on from the edits. Hall skips other models on the same limited engine. When the chain
 runs out and any engine in it is only rate-limited, Hall pauses model workers
 until the earliest reset. When the primary itself couldn't start or its output
 couldn't be read, there is no pause: the run fails with that error, as it does
