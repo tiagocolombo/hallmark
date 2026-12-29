@@ -5,7 +5,8 @@
 //! does in a terminal: each call is `hall --json <args>` in a child
 //! process, in one of the repos the app shows, and its reply is the
 //! command's JSON. So the CLI stays the API, and the page can do only what
-//! [`crate::cli::allowed_on_web`] lets it.
+//! [`crate::cli::allowed_on_web`] lets it. The one exception is the first
+//! project: [`welcome`] runs `hall project new` for it, with no repo yet.
 //!
 //! Only this machine can reach it, and only with the token in the address
 //! it prints. The page reads the token from the address's fragment, which
@@ -13,6 +14,8 @@
 //! page on another site can't set that header without a preflight, which
 //! is never answered. A request whose `Host` isn't this address is
 //! refused, so a DNS-rebinding page can't reach it either.
+
+pub mod welcome;
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -472,7 +475,11 @@ fn route(ctx: &Ctx, req: &mut Request) -> (Reply, bool) {
     let r = match (method, path) {
         (Method::Get, "/api/repos") => {
             let (repos, here) = repos(&ctx.cwd);
-            Ok(json!({ "repos": repos, "here": here }))
+            Ok(json!({ "repos": repos, "here": here, "welcome": welcome::opens() }))
+        }
+        (Method::Get, "/api/welcome") => welcome::get(),
+        (Method::Post, "/api/welcome") => {
+            read_json(req).and_then(|body| welcome::post(&ctx.exe, &body))
         }
         (Method::Post, "/api/run") => read_json(req).and_then(|body| api_run(ctx, &body)),
         (Method::Get, "/api/diff") => api_diff(ctx, query),
@@ -569,17 +576,17 @@ fn api_run(ctx: &Ctx, body: &Value) -> Result<Value> {
         .collect::<Option<_>>()
         .ok_or_else(|| HallError::usage("args must be a list of strings"))?;
     crate::cli::allowed_on_web(&args)?;
-    run_hall(&ctx.exe, &dir, &args)
+    run_hall(&ctx.exe, &dir, &args, Stdio::null())
 }
 
 /// Runs `hall --json <args>` in `dir` and reads its JSON lines. `--json`
 /// goes first: after a `--` in `args` it would be one more value.
-fn run_hall(exe: &Path, dir: &Path, args: &[String]) -> Result<Value> {
+fn run_hall(exe: &Path, dir: &Path, args: &[String], stdin: Stdio) -> Result<Value> {
     let mut c = crate::process::command(exe);
     c.arg("--json")
         .args(args)
         .current_dir(dir)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for v in SCRUB {
@@ -669,7 +676,8 @@ fn api_diff(ctx: &Ctx, query: &str) -> Result<Value> {
     };
     let dir = repo_dir(ctx, param("repo").as_deref())?;
     let id = param("id").ok_or_else(|| HallError::usage("no item given"))?;
-    let status = run_hall(&ctx.exe, &dir, &["status".into(), id.clone()])?;
+    let args = ["status".into(), id.clone()];
+    let status = run_hall(&ctx.exe, &dir, &args, Stdio::null())?;
     let item = &status["reply"];
     if item.get("error").is_some() {
         return Ok(json!({ "error": item["error"] }));

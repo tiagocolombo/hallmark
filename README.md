@@ -301,6 +301,10 @@ and nothing more. When a newer `hall` is out, the top bar says so, and
 *Update and restart* installs it and brings the page back
 ([ADR 0052](docs/decisions/0052-the-web-app.md)).
 
+With no project yet, `hall` opens it on **Welcome**: say what you want to
+build, and Hallmark makes the project and plans it into stories
+([ADR 0100](docs/decisions/0100-welcome-makes-the-first-project.md)).
+
 ### The Gazette
 
 Each finished item gets a Gazette: a newspaper page about it, written for

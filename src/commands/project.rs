@@ -267,15 +267,19 @@ fn made(entry: &RegisteredRepo, changed: bool) -> Result<Response> {
     Ok(Response::new(out, next))
 }
 
-/// The plan of a project's brief, and whether this call made it. It is the
-/// one plan with a foundation, so a second call finds it and no model runs.
+/// The plan made from a project's brief: the one plan with a foundation.
+pub fn brief_plan(repo: &Repo) -> Option<Plan> {
+    plans::all(&repo.hall)
+        .into_iter()
+        .find(|p| p.decisions.iter().any(|d| d.foundation))
+}
+
+/// The plan of a project's brief, and whether this call made it. A second
+/// call finds it, and no model runs.
 fn plan_brief(repo: &Repo, brief: &str) -> Result<(Plan, bool)> {
     // Two calls at once would both pay for a plan.
     let lock = plans::claim_brief(&repo.hall)?;
-    let found = plans::all(&repo.hall)
-        .into_iter()
-        .find(|p| p.decisions.iter().any(|d| d.foundation));
-    if let Some(p) = found {
+    if let Some(p) = brief_plan(repo) {
         return Ok((plans::with_answers(&repo.index()?, p)?, false));
     }
     if lock.is_none() {
@@ -301,6 +305,31 @@ fn not_found(name: &str) -> HallError {
         format!("no project named `{name}` is registered"),
     )
     .next(["hall project list", "hall project add <path>"])
+}
+
+/// Whether `dir` has something in it that isn't this project, half made.
+fn occupied(dir: &Path, name: &str) -> Result<bool> {
+    let unfinished = dir.join(".git").join(UNFINISHED);
+    let resumes = fs::read_to_string(unfinished).is_ok_and(|n| n == name);
+    Ok(!resumes && dir.exists() && fs::read_dir(dir)?.next().is_some())
+}
+
+/// The folder a new project of this name gets, when the name is good and
+/// both are free: what Welcome asks before anything is made.
+pub fn vacant(name: &str) -> Result<PathBuf> {
+    check_name(name)?;
+    let root = UserConfig::load()?.projects.root_dir();
+    let dir = paths::normalize(&root.join(name));
+    let path = paths::display(&dir);
+    let reg = Registry::load();
+    let by = match reg.repos.iter().find(|r| r.name == name || r.path == path) {
+        Some(r) => format!("the project at {}", r.path),
+        None if occupied(&dir, name).unwrap_or(true) => format!("the folder {path}"),
+        None => return Ok(dir),
+    };
+    Err(HallError::usage(format!(
+        "The name `{name}` is taken by {by}. Choose another one."
+    )))
 }
 
 fn new(
@@ -347,8 +376,7 @@ fn new(
         ]));
     }
     let unfinished = dir.join(".git").join(UNFINISHED);
-    let resumes = fs::read_to_string(&unfinished).is_ok_and(|n| n == name);
-    if !resumes && dir.exists() && fs::read_dir(&dir)?.next().is_some() {
+    if occupied(&dir, name)? {
         return Err(HallError::usage(format!(
             "{} exists and isn't empty, so it isn't a new project",
             paths::display(&dir)

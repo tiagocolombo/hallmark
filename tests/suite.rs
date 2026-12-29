@@ -60,6 +60,7 @@ mod trace;
 mod update;
 mod usage_notify;
 mod web;
+mod welcome;
 mod words;
 
 /// Cargo doesn't look for test files itself any more (`autotests = false`):

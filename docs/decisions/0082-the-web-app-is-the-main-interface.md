@@ -1,6 +1,6 @@
 # 0082. The web app is the main interface
 
-Status: Accepted, 2026-11-28. Amends 0052. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0052. Amended by 0100. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 8).
 
 ## Context

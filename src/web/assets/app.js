@@ -58,6 +58,7 @@ function readToken() {
   const m = location.hash.match(/token=([0-9a-f]+)/);
   if (m) {
     S.token = m[1];
+    S.opened = true;
     try { sessionStorage.setItem('hall-token', S.token); } catch (_) { /* private mode */ }
     history.replaceState(null, '', location.pathname + '#/floor');
     return;
@@ -1262,7 +1263,86 @@ async function thread(id) {
   <div class="row">${actions(r.reply.next || [])}</div>`;
 }
 
-const VIEWS = { floor, item, office, queue, records, threads, gazette, library, usage, settings, new: newItem };
+// ------------------------------------------------------------------ Welcome
+
+// The first project (ADR 0100): a form, then the progress of the one run
+// that makes and plans it, then the plan's stories. All of it is read from
+// /api/welcome, so a reload shows the same.
+const WORKING = new Set(['creating', 'planning']);
+const WELCOME_EVERY = 3000;
+const alertCard = (title, text) => `<div class="card" role="alert" style="border-color:var(--stop)"><b>${esc(title)}</b><div>${esc(text)}</div></div>`;
+
+async function welcome() {
+  const w = await api('/api/welcome');
+  // What it last was stays in S.welcome, so a run is still followed when
+  // hall web answers again.
+  if (w.error && !w.state) return head('Welcome', 'Your first project') + alertCard("This page can't be read", w.error.message);
+  S.welcome = w;
+  if (w.registered && S.repo !== w.path) {
+    save('hall-repo', w.path);
+    S.data = null;
+    await loadRepos();
+  }
+  if (w.state === 'new') return welcomeForm(w);
+  if (w.state === 'failed' && !w.registered) return welcomeForm(w);
+  const [title, body] = WORKING.has(w.state) ? [`Working on ${w.name}`, welcomeProgress(w)]
+    : w.state === 'failed' ? [`${w.name} isn't planned yet`, alertCard('Planning it failed', w.error)
+      + `<p style="margin:0">Your project and what you wrote are kept.</p>
+        <div class="row"><button type="button" class="btn primary" data-welcome-retry>Try again</button></div>`]
+      : [`The plan for ${w.name}`, welcomePlan(w)];
+  return head('Welcome', title) + body
+    + `<details class="card"><summary style="cursor:pointer">What you asked for</summary><div class="prose">${esc(w.brief)}</div></details>`;
+}
+
+function welcomeForm(w) {
+  return head('Welcome', 'What do you want to build?') + `<form class="card" data-form="welcome" style="padding:22px 24px;gap:14px">
+    <p style="margin:0">Describe it in your own words. Hallmark makes the project and plans it into stories; nothing is built until you say so.</p>
+    <label class="field">Name<input name="name" value="${esc(w.name || '')}" placeholder="recipe-box" autocomplete="off"></label>
+    <label class="field">What you want to build<textarea name="brief" rows="7" placeholder="A place to keep our family recipes and share one by link.">
+${esc(w.brief || '')}</textarea></label>
+    <div id="welcome-result">${w.error ? alertCard("The project couldn't be made", w.error) : ''}</div>
+    <div class="row"><button class="btn primary">${w.error ? 'Try again' : 'Create and plan it'}</button></div></form>
+  <p class="small muted" style="margin:0">Already have a repository? Run <code>hall project add &lt;path&gt;</code> in a terminal, then reload.</p>`;
+}
+
+function welcomeProgress(w) {
+  const planning = w.state === 'planning';
+  return `<ol class="steps"><li class="${planning ? 'done' : 'here'}">Create the project</li>
+      <li class="${planning ? 'here' : ''}">Plan it</li><li>Read the plan</li></ol>
+    <div class="card" role="status"><div class="row"><span class="spin"></span><b>${planning ? 'Planning your project' : 'Creating your project'}</b></div>
+      <div>${planning ? 'The Product Manager is turning what you wrote into stories, and the Lead is working out the order to build them in. It can take a few minutes.'
+    : 'Making its folder and getting it ready.'}</div>
+      <div class="small muted">You can close this page and come back; the work goes on as long as Hallmark runs.</div></div>`;
+}
+
+function welcomePlan(w) {
+  const built = w.plan.state === 'applied' ? 'The plan is applied: its stories are on the board.'
+    : (w.plan.applied || []).length ? 'Part of the plan is applied: those stories are on the board, and the rest wait.'
+      : 'Nothing is built yet.';
+  return `<p style="margin:0">${built} These are the stories, starting with the foundation the others are built on.</p>
+    ${w.plan.stories.map((s) => `<section class="card" data-key="story-${esc(s.n)}"><h2>${esc(s.n)}. ${esc(s.title)}</h2>
+      ${(s.criteria || []).length ? `<ul style="margin:0;padding-left:18px">${s.criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+      ${!s.question ? '' : s.question.answer
+        ? `<div><b>You answered:</b> ${esc(s.question.answer)}. It waits to be planned again.</div>`
+        : `<div><b>It waits for your answer:</b> ${esc(s.question.text)}</div>`}</section>`).join('')}
+    <div class="row"><a class="btn" href="#/floor">Open the board</a></div>`;
+}
+
+async function sendWelcome(call, btn) {
+  S.running++;
+  btn.disabled = true;
+  const r = await call();
+  S.running--;
+  btn.disabled = false;
+  if (r.error && !r.state) {
+    const out = $('#welcome-result');
+    if (out) out.innerHTML = alertCard('Nothing was created', r.error.message); else toast(r.error.message, true);
+    return;
+  }
+  draw();
+}
+
+const VIEWS = { floor, item, office, queue, records, threads, gazette, library, usage, settings, new: newItem, welcome };
 // The views that read again on every refresh; the others wait for you.
 const LIVE = new Set(['floor', 'item', 'office', 'queue', 'usage']);
 
@@ -1272,13 +1352,12 @@ const repoName = () => (S.repos.find((r) => r.path === S.repo) || {}).name || 'h
 // `auto`: the timer's refresh, which leaves what someone typed alone.
 async function draw(auto) {
   if (!S.token || S.locked) return locked();
-  if (!S.repo) {
-    $('#main').innerHTML = head('Hallmark', 'No repositories yet') + '<p>Run <code>hall init</code> in a git repository, then reload.</p>';
-    return;
-  }
+  // With no repo there is nothing else to show.
+  if (!S.repo) history.replaceState(null, '', '#/welcome');
   const seq = ++S.seq;
   const [view, ...rest] = route();
   const fn = VIEWS[view] || floor;
+  $('#body').classList.toggle('welcome', view === 'welcome');
   for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('on', a.dataset.view === (view === 'item' ? 'floor' : view));
   const [title, note] = SUB[view] || SUB.floor;
   $('#sub-title').textContent = title;
@@ -1312,6 +1391,7 @@ const SUB = {
   usage: ['Usage & budget.', 'Cost is an estimate at list price from token counts, not a bill.'],
   settings: ['Settings.', 'Each change runs hall config; comments and layout in the file are kept.'],
   new: ['New item.', 'The Front Desk makes the item, its branch and its worktree.'],
+  welcome: ['Welcome.', 'Your first project, from an idea to a plan.'],
 };
 
 // Reads what the rail, the feed and the chips show: the items, the HUD
@@ -1482,12 +1562,13 @@ function locked() {
 
 async function loadRepos() {
   const r = await api('/api/repos');
-  if (r.error) return;
+  if (r.error) return r;
   S.repos = r.repos || [];
   const saved = load('hall-repo');
   const here = S.repos[r.here] || S.repos[0];
   S.repo = (S.repos.find((x) => x.path === saved) || here || {}).path || null;
   $('#repo').innerHTML = S.repos.map((x) => `<option value="${esc(x.path)}" ${x.path === S.repo ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  return r;
 }
 
 // Per-viewer conveniences: the theme, the refresh, the columns, the repo.
@@ -1571,6 +1652,8 @@ document.addEventListener('click', async (ev) => {
     await run(command(args), { button: cfgBtn });
     return;
   }
+  const again = t.closest('[data-welcome-retry]');
+  if (again) { sendWelcome(async () => await api('/api/welcome', { retry: true }), again); return; }
   if (t.closest('[data-refresh]')) { draw(); return; }
   const up = t.closest('[data-update]');
   if (up) update(up);
@@ -1611,6 +1694,10 @@ document.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const kind = form.dataset.form;
   if (kind === 'new') submitNew(form);
+  if (kind === 'welcome') {
+    const f = new FormData(form);
+    sendWelcome(async () => await api('/api/welcome', { name: f.get('name'), brief: f.get('brief') }), form.querySelector('button'));
+  }
   if (kind === 'libsearch') { S.libq = String(new FormData(form).get('q') || '').trim(); draw(); }
   if (kind === 'answer') {
     const text = String(new FormData(form).get('answer') || '').trim();
@@ -1635,8 +1722,13 @@ window.addEventListener('hashchange', () => {
 // two), but never redraws under someone's hands: not while a dialog is
 // open, a command runs, or a field in the page has focus.
 setInterval(() => {
-  if (!S.refresh || document.hidden || $('#dialog').open || S.running || S.drawing) return;
+  if (document.hidden || $('#dialog').open || S.running || S.drawing) return;
   const [view, , tab] = route();
+  if (view === 'welcome') {
+    if (WORKING.has((S.welcome || {}).state) && Date.now() - S.lastTick >= WELCOME_EVERY) draw(true);
+    return;
+  }
+  if (!S.refresh) return;
   const every = view === 'item' && tab === 'runs' ? Math.min(S.refresh, 2) : S.refresh;
   if (Date.now() - S.lastTick < every * 1000) return;
   S.lastTick = Date.now();
@@ -1665,8 +1757,11 @@ setInterval(checkUpdate, 60 * 60 * 1000);
   applyColumns();
   readToken();
   if (!S.token) return locked();
-  await loadRepos();
+  const r = await loadRepos();
+  if (!S.repo || (S.opened && r.welcome)) history.replaceState(null, '', '#/welcome');
+  // Welcome is over: a reload of its address leads to the board.
+  else if (r.welcome === false && route()[0] === 'welcome') history.replaceState(null, '', '#/floor');
   draw();
-  if (route()[0] !== 'floor') refreshShell();
+  if (!['floor', 'welcome'].includes(route()[0])) refreshShell();
   checkUpdate();
 })();
