@@ -364,7 +364,10 @@ fn a_persons_edit_to_an_uncommitted_note_is_left_alone() {
     std::fs::write(&note, "Use Django instead.").unwrap();
     project.passes(json!([]), 1);
     assert_eq!(project.events("held").len(), 1);
-    assert_eq!(std::fs::read_to_string(note).unwrap(), "Use Django instead.");
+    assert_eq!(
+        std::fs::read_to_string(note).unwrap(),
+        "Use Django instead."
+    );
 }
 
 #[test]
@@ -377,7 +380,10 @@ fn a_root_project_can_have_nested_manifests() {
         (vec![], vec!["build.sbt", "project/plugins.sbt"]),
         (vec![], vec!["App.sln", "src/App/App.csproj"]),
         (vec![], vec!["hugo.toml", "static/index.html"]),
-        (vec![], vec!["template.yaml", "hello_world/requirements.txt"]),
+        (
+            vec![],
+            vec!["template.yaml", "hello_world/requirements.txt"],
+        ),
         (vec![], vec!["firebase.json", "functions/package.json"]),
     ] {
         let project = Project::new("Family recipes");

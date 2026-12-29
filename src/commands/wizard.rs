@@ -1475,7 +1475,7 @@ mod tests {
         answers.extend([""; 30]); // the five role tables
         answers.push("y"); // Matt Pocock's skills
         answers.extend([""; 8]); // the Library
-        answers.extend([""; 8]); // the sandbox
+        answers.extend([""; 9]); // the sandbox
         answers.extend([""; 12]); // formal specs and locked contracts
         answers.extend([""; 2]); // engines.vendor, engines.fallback
         answers.extend([""; 35]); // the five roles.* tables
