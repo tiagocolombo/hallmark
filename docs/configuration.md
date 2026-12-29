@@ -437,7 +437,12 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   repository root without deleting existing files, add a passing test, and set
   `gates` and `[sandbox] domains` in `.hallmark.toml`. Include every registry
   the Architect chose. An explicit `domains = []` is accepted when the
-  Architect recorded that the stack needs none. `hall propose-ready`
+  Architect recorded that the stack needs none. The run may also read and
+  write the package cache of each registry (`~/.npm`; `~/.cargo/registry` and
+  `~/.cargo/git`; `~/.cache/pip`, `~/Library/Caches/pip` and `~/.cache/uv`
+  for PyPI), and the committed file must list those in both
+  `[sandbox] allow_write` and `allow_read`, keeping the other `allow_read`
+  entries. `hall propose-ready`
   checks all of those before the foundation can be proposed; once it merges,
   later items use its gates and registries. The Architect runs under
   `[budget.intake]` ($0.50 per run by default), and not again once the note is
@@ -471,6 +476,10 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   A run may cost $5 and take 60 minutes. `[budget.build]` changes both.
 - **When it fails:** a run that fails, or ends without proposing the item, is
   tried once more from its commits. The second failure holds the item.
+  One case is held at once, with no second run: a built foundation whose
+  Builder can't allow its gates (Codex, Antigravity, or no sandbox). Inspect
+  the branch, then run the `hall propose-ready <id> --allow-foundation-gates`
+  command the inbox gives; `hall retry` would only build it again.
   `hall retry` lets it try again, unless a session has joined the item since
   (opening the failed run counts): then the item is yours, and the reply says
   so.
@@ -715,8 +724,9 @@ change your machine (ADR 0053):
   `unix_sockets`. Commands need an allowlist rule and cannot retry outside
   the sandbox (`allowUnsandboxedCommands: false`).
 - **Foundation Builder only.** Hall extends `sandbox.network.allowedDomains`
-  with the Architect's registries and adds bare `Bash` to `allowed_tools`,
-  so commands need no individual rule. `PreToolUse` hooks, Hall's
+  with the Architect's registries, `allowWrite` and `allowRead` with their
+  package caches, and adds bare `Bash` to `allowed_tools`, so commands need no
+  individual rule. `PreToolUse` hooks, Hall's
   `deny_worker` checks and environment filtering still apply. On native
   Windows in `auto` mode, or anywhere in `off` mode, bare `Bash` has no OS
   sandbox to restrict filesystem or network access.

@@ -663,7 +663,11 @@ changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex
 
 Only the foundation Builder gets bare `Bash` in `allowed_tools` for the
 generator and file moves before the project has command rules. Hall adds the
-Architect's registries to Claude Code's `sandbox.network.allowedDomains`.
+Architect's registries to Claude Code's `sandbox.network.allowedDomains`, and
+their package caches to `filesystem.allowWrite` and `allowRead`: `~/.npm` for
+npm, `~/.cargo/registry` and `~/.cargo/git` for crates, the pip and uv caches
+for PyPI (none that `deny_read` covers). The committed `[sandbox]` must carry
+the same paths, so later items can install.
 `PreToolUse` hooks and Hall's `deny_worker` checks still apply. With the
 sandbox enabled, filesystem and network limits remain in force and
 `allowUnsandboxedCommands` stays false. Native Windows in `auto` mode and
@@ -705,9 +709,10 @@ new` writes). `agents/builder.md`:
 - can never approve, and follows the fixer's sandbox rules with the
   foundation-only bare `Bash` and registry grants described above;
 - runs foundation gates in the sandbox through
-  `hall propose-ready --allow-foundation-gates`. Mediated writers commit
-  without authorizing host execution. Their foundation needs a human to
-  inspect the branch and explicitly allow the gates before proposal;
+  `hall propose-ready --allow-foundation-gates`. Mediated writers and an
+  unsandboxed Builder don't authorize host execution: their foundation is
+  held until a human inspects the branch and runs the command in the hold,
+  which carries the Builder's summary and tested text;
 - gives way to a session: binding one ends the Builder's lease
   (`lease::take_over`), and the runner, which looks at that file every two
   seconds, stops the run. No `run_failed` is recorded.
@@ -727,7 +732,8 @@ new` writes). `agents/builder.md`:
   again;
 - the foundation Builder's prompt adds the scaffold rules (generate into
   `_scaffold`, move up to the root, keep existing files, add a passing test,
-  set `gates` and `[sandbox] domains` in `.hallmark.toml`), and
+  set `gates`, `[sandbox] domains` and the package caches in
+  `.hallmark.toml`), and
   `hall propose-ready` checks those conditions before proposing;
 - is isolated and budgeted as intake is, and gives way to a session as the
   Builder does.
@@ -808,6 +814,7 @@ changes (ADR 0030).
 | escalated | the item is `escalated`; the entry carries the escalating verdict's summary | that item |
 | ready? | the item is `awaiting_you` | nothing |
 | budget, run_failed, checks, ship_failed, conflict, feedback, ci_failed | a hold: a per-item cap, two failed runs in a row, `max_check_failures` failed checks in a row, a failed ship, a rebase the Delivery office couldn't finish, PR comments or failing CI its dev run didn't act on | that item, until `hall retry` (which, for a budget hold, grants the item more tokens); a `ci_failed` hold also clears when a re-run of the PR's checks passes (ADR 0047) |
+| other | a hold: a built foundation whose Builder couldn't allow its gates (a mediated writer, or no sandbox) | that item, until you inspect the branch and run the `hall propose-ready <id> --allow-foundation-gates` command the entry gives first; `hall retry` only starts another Builder run |
 | dirty_base | a hold: shipping on this machine, and the base's checkout has uncommitted changes, which it names (ADR 0083) | that item, until you commit or stash them; it then merges by itself |
 | merge_failed, lit | a hold on a shipped item: the merger's merge command failed, or the PR is ready but touches a `[merge] lit` path (ADR 0048) | that item, until `hall retry` (try again; for `lit`, merge this head, or count as one person's approval when the hold waits for approvals by tier, which the merger lifts once enough arrive, ADR 0063) or the PR merges or closes |
 | paused | the daemon paused its model workers: a run exhausted its provider chain, or the loop spent its daily budget (ADR 0016) | every model run, until the reset (the earliest provider reset, using 30 minutes for an unknown reset) or `hall daemon resume`; no item is held |
