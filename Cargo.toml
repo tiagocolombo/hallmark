@@ -45,7 +45,7 @@ semver = "1.0.28"
 service-manager = "0.11.0"
 shlex = "2.0.1"
 tempfile = "3.27.0"
-tiny_http = "0.12.0"
+tiny_http = "0.12.2"
 toml = "1.2.3"
 toml_edit = "0.25.21"
 # Keep ureq on 3.5.x so rustls uses ring instead of aws-lc-rs/aws-lc-sys (C/CMake build).
