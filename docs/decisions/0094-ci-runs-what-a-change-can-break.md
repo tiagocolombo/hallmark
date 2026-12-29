@@ -1,6 +1,6 @@
 # 0094. CI runs what a change can break
 
-Status: Accepted, 2026-12-27. Amended by [0102](0102-macos-ci.md).
+Status: Accepted, 2026-12-27. Amended by [0106](0106-macos-ci.md).
 
 ## Context
 
