@@ -343,6 +343,74 @@ fn foundation_resumes_a_persisted_choice_before_the_note_commit() {
 }
 
 #[test]
+fn a_note_written_but_not_committed_is_committed_by_the_next_pass() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    // The daemon stopped between writing the note and committing it.
+    git(&project.wt, &["reset", "-q", "HEAD~1"]);
+    assert!(project.wt.join(NOTE).exists());
+    project.passes(json!([picks("Django")]), 1);
+    assert!(project.events("held").is_empty());
+    assert_eq!(project.calls("architect").len(), 1);
+    assert!(git(&project.wt, &["show", "HEAD:docs/stack.md"]).contains("Node"));
+}
+
+#[test]
+fn a_project_is_refused_only_when_its_manifest_is_below_the_root() {
+    for (registries, files) in [
+        (
+            vec!["registry.npmjs.org"],
+            vec!["mix.exs", "assets/package.json"],
+        ),
+        (vec![], vec!["build.sbt", "project/plugins.sbt"]),
+        (vec![], vec!["App.sln", "src/App/App.csproj"]),
+        (vec![], vec!["hugo.toml", "static/index.html"]),
+    ] {
+        let project = Project::new("Family recipes");
+        project.passes(json!([picks_with("Some stack", &registries)]), 1);
+        let wt = &project.wt;
+        for file in files.iter().chain(&["tests/smoke.test.txt"]) {
+            crate::common::commit_file(wt, file, "x");
+        }
+        let cfg = foundation_config(&["echo ok 1 - project"], &registries);
+        crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+        let args = [
+            "propose-ready",
+            "--allow-foundation-gates",
+            "--summary",
+            "App",
+            "--tested",
+            "smoke",
+        ];
+        ok(project.env.hall(wt, &args));
+    }
+}
+
+#[test]
+fn gates_never_run_at_a_commit_other_than_the_inspected_one() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks_with("No dependencies", &[])]), 1);
+    let wt = &project.wt;
+    crate::common::commit_file(wt, "Makefile", "all:");
+    crate::common::commit_file(wt, "tests/smoke.test.txt", "x");
+    let cfg = foundation_config(&["echo ran > marker"], &[]);
+    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+    let inspected = git(wt, &["rev-parse", "HEAD"]);
+    // Another session commits after the consent was given.
+    crate::common::commit_file(wt, "other", "changed");
+
+    let repo = hallmark::repo::Repo::discover(wt).unwrap();
+    let item = repo.hall.load_item(hallmark::item::ItemId(1)).unwrap();
+    let e = hallmark::architect::check_foundation(&repo, &item, true, Some(&inspected));
+    let message = e.unwrap_err().message;
+    assert!(
+        message.contains("before its foundation gates ran"),
+        "{message}"
+    );
+    assert!(!wt.join("marker").exists());
+}
+
+#[test]
 fn a_builder_retry_does_not_pay_for_the_architect_again() {
     let project = Project::new("Family recipes");
     // The failed run even removes the note: the commit is what counts.

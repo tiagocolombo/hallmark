@@ -677,7 +677,9 @@ pub(crate) fn propose_as(
         let allow = a.allow_foundation_gates && !no_consent;
         if crate::architect::designs(repo, &events)? {
             validated = validated.or_else(|| git::head(Path::new(&item.worktree)).ok());
-            if let Err(e) = crate::architect::check_foundation(repo, &item, allow) {
+            if let Err(e) =
+                crate::architect::check_foundation(repo, &item, allow, validated.as_deref())
+            {
                 // A Builder that can't pass the flag waits for a person.
                 let asks = writer.is_some() || no_consent;
                 if !asks || e.code != ErrorCode::GateDenied {

@@ -449,9 +449,12 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   lists in your `.hallmark.toml` and `hall retry` the item (see
   [a toolchain in the sandbox](#a-toolchain-in-the-sandbox)).
   `hall propose-ready`
-  checks all of those before the foundation can be proposed. The stack's
-  manifest must be at the root, and one gate must print how many tests passed
-  (a quiet runner such as Gradle needs test logging turned on). Once it merges,
+  checks all of those before the foundation can be proposed. A project whose
+  manifest is only in a subdirectory is refused, and one gate must print which
+  or how many tests passed, not counting skipped ones. It must rerun them every
+  time: a quiet runner such as Gradle needs test logging turned on and
+  `test --rerun`. A Codex run can't be limited to hosts, so a foundation run on
+  Codex, when the stack needs a registry, can reach **every host**. Once it merges,
   later items use its gates and registries. The Architect runs under
   `[budget.intake]` ($0.50 per run by default), and not again once the note is
   committed. A foundation that already has code gets no Architect run, and no
@@ -738,7 +741,9 @@ change your machine (ADR 0053):
   individual rule. `PreToolUse` hooks, Hall's
   `deny_worker` checks and environment filtering still apply. On native
   Windows in `auto` mode, or anywhere in `off` mode, bare `Bash` has no OS
-  sandbox to restrict filesystem or network access.
+  sandbox to restrict filesystem or network access. A foundation run on Codex
+  gets the package caches as `writable_roots` and, when the stack needs a
+  registry, `network_access`, which opens every host.
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.
 - **No web tools, no MCP servers.** WebFetch and WebSearch are off.

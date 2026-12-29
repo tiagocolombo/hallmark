@@ -87,8 +87,11 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     // any written after its last run here ended.
     let dirty = crate::git::changed(&wt, true)?;
     let last = last_run(repo, id, item.state_since);
+    // A note left uncommitted by an interrupted Architect step is its own.
+    let resumable = |f: &String| f == architect::NOTE && architect::own_note(repo, id, &wt);
     let theirs: Vec<&str> = dirty
         .iter()
+        .filter(|f| !resumable(f))
         .filter(|f| last.is_none_or(|end| written(&wt, f).is_none_or(|t| t > end)))
         .map(String::as_str)
         .collect();
@@ -107,8 +110,6 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     let designed = architect::designs(repo, &events)?;
     let noted = designed && architect::noted(&wt)?;
     // Uncommitted files here are an earlier Builder run's: code already.
-    // A note left uncommitted by an interrupted Architect step is its own.
-    let resumable = |f: &String| f == architect::NOTE && architect::saved_note(repo, id);
     if designed && !noted && dirty.iter().all(resumable) && architect::unbuilt(&wt, &item.base)? {
         return architect::work(ctx, item, held, &events);
     }
@@ -361,7 +362,8 @@ fn prompt(
              `CLAUDE.md`/`AGENTS.md`, `README.md`{note}): update `README.md` with how to start \
              and test the project rather than deleting existing files.\n\
              4. Add at least one test and make sure it passes. The test gate must print how many \
-             tests passed (turn on test logging where the runner is quiet).\n\
+             tests passed (turn on test logging where the runner is quiet), and must rerun them \
+             every time rather than report them up to date (for Gradle, `test --rerun`).\n\
              5. Set the project's `gates` (the test command and any format, lint or type checks) \
              and `[sandbox] domains` (the package registries the stack needs{regs}) in \
              `.hallmark.toml`, keeping its existing settings, and commit everything. {cache_rule}\n"

@@ -319,9 +319,16 @@ pub fn work(
     commit_choice(repo, id, wt, &choice)
 }
 
-/// Whether a choice with its note is saved for `id`.
-pub fn saved_note(repo: &Repo, id: ItemId) -> bool {
-    saved(repo, id).is_some()
+/// Whether the note in `wt` is the one the choice saved for `id` would write.
+pub fn own_note(repo: &Repo, id: ItemId, wt: &Path) -> bool {
+    saved(repo, id).is_some_and(|c| {
+        std::fs::read_to_string(wt.join(NOTE))
+            .is_ok_and(|text| text == note_text(&c.stack, &c.note))
+    })
+}
+
+fn note_text(stack: &str, note: &str) -> String {
+    format!("# Stack: {stack}\n\n{note}\n")
 }
 
 fn saved(repo: &Repo, id: ItemId) -> Option<Choice> {
@@ -391,7 +398,13 @@ pub fn consent_command(reason: &str) -> Option<&str> {
 /// files kept, project files at the repository root, committed
 /// `.hallmark.toml` with `gates` and `[sandbox] domains`, at least one
 /// committed test, and every committed gate passing (ADR 0080).
-pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<()> {
+/// The gates run only at the `inspected` commit, when one is given.
+pub fn check_foundation(
+    repo: &Repo,
+    item: &Item,
+    allow_gates: bool,
+    inspected: Option<&str>,
+) -> Result<()> {
     let wt = Path::new(&item.worktree);
     let hint = || crate::commands::propose_ready_hint(item);
     if !wt.is_dir() {
@@ -466,8 +479,8 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
         HallError::new(
             ErrorCode::Usage,
             format!(
-                "{} has no scaffolded project manifest (such as package.json or Cargo.toml) at \
-                 the repository root; move the generated project up to the root and commit before \
+                "{} has no scaffolded project at the repository root (its manifest, if any, is in \
+                 a subdirectory); move the generated project up to the root and commit before \
                  proposing",
                 item.id
             ),
@@ -549,8 +562,13 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
         }
     }
 
-    let chosen = registries(repo, item.id);
-    if !head_files.iter().any(|f| root_manifest(f, &chosen)) {
+    // Stacks' root files are too many to list, so only a project left in a
+    // subdirectory is refused.
+    if !head_files
+        .iter()
+        .any(|f| !f.contains('/') && is_manifest(f))
+        && added.iter().any(|f| nested_manifest(f))
+    {
         return Err(no_root());
     }
 
@@ -607,6 +625,17 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
         ));
     }
     let head = git::head(wt)?;
+    // Checked last: a commit made during the checks above was never inspected.
+    if inspected.is_some_and(|h| h != head) {
+        return Err(HallError::new(
+            ErrorCode::WrongState,
+            format!(
+                "{}'s commit changed before its foundation gates ran; inspect it and propose again",
+                item.id
+            ),
+        )
+        .next([hint()]));
+    }
     let mut tested = false;
     for (cmd, timeout) in foundation_gates(repo, &cfg) {
         let run = crate::fixer::run_command(cmd, wt, timeout, &[("HALL_NO_HOOKS", "1")]);
@@ -648,10 +677,25 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
 }
 
 /// Whether `output` is a test runner's report of at least one passing test:
-/// TAP, `go test`, or a count such as `3 passed`.
+/// TAP, `go test`, Gradle's test logging, or a count such as `3 passed`. A
+/// count of tests run doesn't include the skipped and pending ones.
 fn shows_passing_test(output: &str) -> bool {
-    output.lines().any(|line| {
-        let line = strip_ansi(line).to_ascii_lowercase();
+    let lines: Vec<String> = output
+        .lines()
+        .map(|l| strip_ansi(l).to_ascii_lowercase())
+        .collect();
+    // Python's unittest says `OK (skipped=1)` on a line of its own.
+    let unittest_skipped: u64 = lines
+        .iter()
+        .filter(|l| l.starts_with("ok ("))
+        .filter_map(|l| l.split_once("skipped=")?.1.split([',', ')']).next())
+        .filter_map(|n| n.parse::<u64>().ok())
+        .sum();
+    lines.iter().any(|line| {
+        // Gradle: `AppTest > smoke() PASSED`.
+        if line.contains(" > ") && line.trim_end().ends_with(" passed") {
+            return true;
+        }
         // `go test`: `ok  <package>  0.2s`; no tests gives `?` or says so.
         let go = line.starts_with("ok ")
             && !line.contains("[no tests")
@@ -674,25 +718,46 @@ fn shows_passing_test(output: &str) -> bool {
             .filter(|w| !w.is_empty())
             .collect();
         let has = |w: &str| words.contains(&w);
+        let skipped = skipped(line, &words);
+        let more = |n: &str, than: u64| n.parse::<u64>().is_ok_and(|n| n > than);
         words.windows(2).any(|w| {
             let (a, b) = (w[0], w[1]);
             // `3 passed`, `1 passing`, `pass 1`, `Passed: 1`.
             let counted = matches!(b, "passed" | "passing" | "pass") && positive(a)
                 || matches!(a, "passed" | "pass") && positive(b);
             // Runners that say how many ran, and fail when one fails.
-            let ran = positive(a)
+            let ran = more(a, skipped)
                 && match b {
                     "example" | "examples" => has("failures"),
                     "runs" => has("assertions"),
                     "test" | "tests" => has("failures") || has("ok") || has("passed"),
                     _ => false,
                 };
-            let ran_after = positive(b)
-                && (matches!(a, "ran" | "executed") && (has("test") || has("tests"))
-                    || a == "run" && has("failures"));
+            let ran_after = matches!(a, "ran" | "executed")
+                && (has("test") || has("tests"))
+                && more(b, skipped + unittest_skipped)
+                || a == "run" && has("failures") && more(b, skipped);
             counted || ran || ran_after
         }) || line.contains("all tests passed!") && line.contains('+')
     })
+}
+
+/// How many tests a summary line says were not run: `1 pending`, `1 skips`,
+/// `Skipped: 1`.
+fn skipped(line: &str, words: &[&str]) -> u64 {
+    ["skipped", "skips", "pending", "ignored"]
+        .iter()
+        .filter_map(|label| {
+            let at = words.iter().position(|w| w == label)?;
+            // `Skipped: 1` has its count after the label.
+            let count = if line.contains(&format!("{label}:")) {
+                words.get(at + 1)
+            } else {
+                at.checked_sub(1).and_then(|i| words.get(i))
+            };
+            count?.parse::<u64>().ok()
+        })
+        .sum()
 }
 
 fn positive(word: &str) -> bool {
@@ -716,38 +781,27 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
-/// Whether `file` is what a generator puts at a project's root for the
-/// package `registries` chosen; with none known, any stack's manifest.
-fn root_manifest(file: &str, registries: &[String]) -> bool {
-    const NODE: &[&str] = &["package.json", "deno.json", "deno.jsonc"];
-    const PYTHON: &[&str] = &[
+/// Whether the file name `name` is one a generator puts at a project's root.
+fn is_manifest(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "package.json",
+        "deno.json",
+        "deno.jsonc",
+        "Cargo.toml",
         "pyproject.toml",
         "setup.py",
         "requirements.txt",
         "Pipfile",
         "manage.py",
-    ];
-    const JVM: &[&str] = &[
+        "go.mod",
         "pom.xml",
         "build.gradle",
         "build.gradle.kts",
         "settings.gradle",
         "settings.gradle.kts",
-    ];
-    // An entry starting with a dot is an extension: the project names it.
-    const STACKS: [(&str, &[&str]); 10] = [
-        ("registry.npmjs.org", NODE),
-        ("crates.io", &["Cargo.toml"]),
-        ("index.crates.io", &["Cargo.toml"]),
-        ("pypi.org", PYTHON),
-        ("proxy.golang.org", &["go.mod"]),
-        ("repo.maven.apache.org", JVM),
-        ("repo1.maven.org", JVM),
-        ("api.nuget.org", &[".sln", ".slnx", ".csproj", ".fsproj"]),
-        ("rubygems.org", &["Gemfile"]),
-        ("repo.packagist.org", &["composer.json"]),
-    ];
-    const OTHERS: &[&str] = &[
+        "build.sbt",
+        "Gemfile",
+        "composer.json",
         "Makefile",
         "CMakeLists.txt",
         "build.zig",
@@ -756,23 +810,16 @@ fn root_manifest(file: &str, registries: &[String]) -> bool {
         "pubspec.yaml",
         "index.html",
     ];
-    if file.contains('/') {
-        return false;
-    }
-    let is = |names: &[&str]| {
-        names
-            .iter()
-            .any(|n| file == *n || n.starts_with('.') && file.ends_with(n))
-    };
-    let mut known = STACKS
-        .iter()
-        .filter(|(r, _)| registries.iter().any(|c| c == r))
-        .peekable();
-    if known.peek().is_some() {
-        known.any(|(_, names)| is(names))
-    } else {
-        is(OTHERS) || STACKS.iter().any(|(_, names)| is(names))
-    }
+    // The project names these itself.
+    const EXTENSIONS: &[&str] = &[".sln", ".slnx", ".csproj", ".fsproj"];
+    NAMES.contains(&name) || EXTENSIONS.iter().any(|e| name.ends_with(e))
+}
+
+/// Whether `path` is a manifest below the root. An `index.html` there is an
+/// ordinary asset.
+fn nested_manifest(path: &str) -> bool {
+    path.rsplit_once('/')
+        .is_some_and(|(_, name)| name != "index.html" && is_manifest(name))
 }
 
 fn foundation_gates<'a>(repo: &Repo, cfg: &'a Config) -> impl Iterator<Item = (&'a str, u64)> {
@@ -858,7 +905,7 @@ fn commit(wt: &Path, stack: &str, note: &str) -> Result<()> {
     let path = wt.join(NOTE);
     let write = || -> Result<()> {
         std::fs::create_dir_all(path.parent().expect("in docs/"))?;
-        std::fs::write(&path, format!("# Stack: {stack}\n\n{note}\n"))?;
+        std::fs::write(&path, note_text(stack, note))?;
         git::run(wt, &["add", "--", NOTE])?;
         let message = format!("docs: Pick the stack\n\n{stack}");
         git::run(wt, &["commit", "-q", "-m", &message, "--", NOTE])?;
@@ -1022,6 +1069,11 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "ok  \texample.com/app\t0.215s",
             "--- PASS: TestSmoke (0.00s)",
             "00:01 +1: All tests passed!",
+            "AppTest > smoke() PASSED",
+            "com.example.AppTest > addsTwoNumbers PASSED",
+            "2 examples, 0 failures, 1 pending",
+            "Tests run: 3, Failures: 0, Errors: 0, Skipped: 1",
+            "Ran 2 tests in 0.000s\n\nOK (skipped=1)",
         ] {
             assert!(shows_passing_test(yes), "{yes}");
         }
@@ -1036,6 +1088,13 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "ok  \texample.com/app\t0.2s [no tests to run]",
             "All checks passed!",
             "BUILD SUCCESSFUL in 3s",
+            "> Task :test UP-TO-DATE",
+            "AppTest > smoke() SKIPPED",
+            "1 example, 0 failures, 1 pending",
+            "Tests run: 1, Failures: 0, Errors: 0, Skipped: 1",
+            "1 runs, 0 assertions, 0 failures, 0 errors, 1 skips",
+            "1 test, 0 failures, 1 skipped",
+            "Ran 1 test in 0.000s\n\nOK (skipped=1)",
         ] {
             assert!(!shows_passing_test(no), "{no}");
         }
