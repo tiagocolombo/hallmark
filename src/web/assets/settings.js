@@ -425,12 +425,16 @@ function roleCard([role, table, name, does, writes]) {
   const efforts = p.engine === 'claude' ? ((c || {}).efforts || []).slice() : [];
   if (p.engine === 'claude' && p.effort && !efforts.includes(p.effort)) efforts.unshift(p.effort);
   const set = ['model', 'engine', 'effort', 'tier'].some((k) => isSet(`roles.${table}.${k}`));
+  // An effort from a vendor or tier has no key to remove: it is the default
+  // itself, so "Automatic" would change nothing.
+  const effortSet = [`roles.${table}.effort`, `budget.${table}.effort`].some(isSet);
+  const inherited = !effortSet && p.engine === r.engine && r.effort;
   const note = c && !usable(c) ? `<div class="set-err">${esc(c.title)} isn’t ready: ${esc(STATE[c.state][1].toLowerCase())}. <a href="#/settings/engines">Set it up</a></div>` : '';
   return `<section class="card" data-key="${where}"><div class="row"><h2>${esc(name)}</h2><span class="grow">${savedMark(where)}</span><span class="small muted">${esc(does)}</span></div>
     <div class="pickers"><label class="field">AI engine<select id="${where}-engine" data-pick="${where}" data-part="engine">${engineOptions(p.engine, writes)}</select></label>
       ${modelPicker(where, p)}
       ${efforts.length ? `<label class="field" data-key="${where}-effort-f">Effort<select id="${where}-effort" data-pick="${where}" data-part="effort">
-        <option value="" ${p.effort ? '' : 'selected'}>Automatic</option>${efforts.map((x) => `<option value="${esc(x)}" ${x === p.effort ? 'selected' : ''}>${esc({ low: 'Low: quick', medium: 'Medium', high: 'High: thinks longer', xhigh: 'Very high', max: 'Maximum: slowest' }[x] || x)}</option>`).join('')}</select></label>` : ''}</div>
+        ${inherited ? '' : `<option value="" ${p.effort ? '' : 'selected'}>Automatic</option>`}${efforts.map((x) => `<option value="${esc(x)}" ${x === p.effort ? 'selected' : ''}>${esc({ low: 'Low: quick', medium: 'Medium', high: 'High: thinks longer', xhigh: 'Very high', max: 'Maximum: slowest' }[x] || x)}${inherited && x === r.effort ? ' (default)' : ''}</option>`).join('')}</select></label>` : ''}</div>
     ${note}${errLine(where)}
     ${r.fallbacks && r.fallbacks.length ? `<div class="small muted">If that fails: ${esc(r.fallbacks.join(', then '))}</div>` : ''}
     ${SU.pick[where] && !p.model.trim() ? '<div class="small muted">Not saved yet: type the model’s name to finish.</div>' : ''}
@@ -593,7 +597,7 @@ async function settings(step = 'engines', group) {
     if (step === 'notify') body += '<div class="row" data-key="notify-test"><button type="button" class="btn" data-run="hall notify test">Send a test</button></div>';
   }
   const link = ([id, name], i, more) => `<a href="#/settings/${id}" class="${id === step ? 'on' : ''}" ${id === step ? 'aria-current="step"' : ''}>${more ? '' : `<span class="num">${i + 1}</span>`}${esc(name)}</a>`;
-  const file = (cfg.reply && (step === 'notify' && (entry('notify.desktop') || {}).scope === 'user' ? cfg.reply.user_file : cfg.reply.repo_file)) || '';
+  const file = (cfg.reply && ((step === 'notify' && cfg.reply.notify_file) || cfg.reply.repo_file)) || '';
   return head(at >= 0 ? `Setup · step ${at + 1} of ${SETUP_STEPS.length}` : 'Settings', title) + `
     <nav class="wizard" aria-label="Setup steps">${SETUP_STEPS.map((s, i) => link(s, i)).join('')}<span class="grow"></span>${MORE.map((s, i) => link(s, i, true)).join('')}</nav>
     <p class="muted" style="margin:0" data-key="about-${step}">${esc(about)}</p>
@@ -672,7 +676,13 @@ async function saveAmount(box) {
   const kind = limitKind(key);
   const u = document.getElementById(`${fid(key)}-u`);
   const typed = document.getElementById(`${fid(key)}-n`).value;
-  if (!typed.trim()) return;
+  if (!typed.trim()) {
+    // A cleared amount goes back to the default; a field that showed none
+    // was not cleared.
+    if (now) await saveAll(key, () => box.dataset.keys.split(' ').filter(isSet).map(unsetArgs), 'Back to the default');
+    else if (SU.err[key]) { delete SU.err[key]; await redrawRow(key, false); }
+    return;
+  }
   const v = amountValue(kind, typed, u.value || u.dataset.unit);
   if (v == null) { await refuse(key, kind === 'time' ? 'Type a whole number above zero.' : 'Type a number above zero.'); return; }
   if (v === now) {

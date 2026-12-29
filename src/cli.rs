@@ -1522,11 +1522,18 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Start(_)
             | Cmd::Hud(_),
         ) => true,
-        Some(Cmd::Engines(a)) => !matches!(
+        // By name, so a new action is reachable from the page only once
+        // someone allows it here.
+        Some(Cmd::Engines(a)) => matches!(
             a.action,
-            Some(EnginesAction::Key {
-                action: KeyAction::Set { .. } | KeyAction::Unset { .. }
-            })
+            None | Some(
+                EnginesAction::List
+                    | EnginesAction::Check { .. }
+                    | EnginesAction::Roles
+                    | EnginesAction::Key {
+                        action: KeyAction::List
+                    }
+            )
         ),
         Some(Cmd::Plan(a)) => matches!(
             a.action,

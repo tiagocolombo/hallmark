@@ -7,7 +7,7 @@ description = "Agentic development, automated review, a full record"
 
 [toolchain]
 # Anything else, named as it is in nixpkgs.
-packages = ["cargo", "rustc", "clippy", "rustfmt", "rust-analyzer", "gh"]
+packages = ["cargo", "rustc", "clippy", "rustfmt", "rust-analyzer", "gh", "nodejs"]
 
 [commands]
 test = "cargo test --all-targets"

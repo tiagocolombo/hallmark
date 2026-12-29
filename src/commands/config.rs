@@ -28,6 +28,9 @@ pub struct ConfigOut {
     pub repo_file: Option<String>,
     /// Your user config.
     pub user_file: String,
+    /// list, in a repository: the file a `notify.*` change is written to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify_file: Option<String>,
     /// set and unset: whether the file changed.
     pub changed: bool,
     pub entries: Vec<Entry>,
@@ -216,6 +219,7 @@ impl Files {
             action: action.into(),
             repo_file: self.repo_file.as_deref().map(paths::display),
             user_file: paths::display(&self.user_file),
+            notify_file: None,
             changed,
             entries,
         }
@@ -386,7 +390,15 @@ fn list(cwd: &Path, prefix: Option<&str>, user: bool) -> Result<Response> {
     if f.repo.is_none() && !user {
         next.insert(0, "hall init".into());
     }
-    Ok(Response::new(f.out("list", false, out), next))
+    let mut listed = f.out("list", false, out);
+    if repo_scope {
+        let (scope, _) = route(cwd, "notify.desktop", false)?;
+        listed.notify_file = match scope {
+            Scope::Repo => listed.repo_file.clone(),
+            Scope::User => Some(listed.user_file.clone()),
+        };
+    }
+    Ok(Response::new(listed, next))
 }
 
 /// Settings of the project rather than of its code: they live in the project
