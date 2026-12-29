@@ -1114,6 +1114,13 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
         r#"
 const assert = require('node:assert/strict');
 const known = new Set({known_json});
+// Include leading zeros and high bytes to catch lossy topic encoding.
+const crypto = {{
+  getRandomValues(bytes) {{
+    bytes.set([0, 1, 15, 16, 36, 127, 128, 255]);
+    return bytes;
+  }},
+}};
 const listeners = {{}};
 global.document = {{
   activeElement: null,
@@ -1283,12 +1290,11 @@ global.hall = async (args) => {{
   await leave();
   assert.deepEqual(took(), []);
 
-  if (!globalThis.crypto) global.crypto = require('node:crypto').webcrypto;
   await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ topic: '' }} }}) }} }});
   const topicCall = took();
   assert.equal(topicCall.length, 1);
   assert.deepEqual(topicCall[0].slice(0, 4), ['config', 'set', 'notify.phone', '--']);
-  assert(/^ntfy:\/\/ntfy\.sh\/hallmark-[0-9a-f]{{16}}$/.test(topicCall[0][4]), `unexpected topic: ${{topicCall[0][4]}}`);
+  assert.equal(topicCall[0][4], 'ntfy://ntfy.sh/hallmark-00010f10247f80ff');
 
   // 7. Engines are checked on opening their step and on "Check again" only.
   resetSetup('r');
