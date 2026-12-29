@@ -1049,7 +1049,12 @@ fn a_partial_fixer_with_no_valid_claim_leaves_edits_unstaged() {
         assert!(events(&env, &id, "fix_submitted").is_empty());
         assert_eq!(state(&env, &id), "fixing", "{step}");
         let failed = events(&env, &id, "run_failed");
-        assert!(failed[0]["reason"].as_str().unwrap().contains("Still blocked"));
+        assert!(
+            failed[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Still blocked")
+        );
     }
 }
 
