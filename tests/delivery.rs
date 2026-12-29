@@ -1962,7 +1962,50 @@ fn held_conflicts_follow_the_stacked_pr_base() {
             word == "CONFLICTING",
             "{word}"
         );
+        if word != "UNKNOWN" {
+            let log = gh.parent().unwrap().join("calls.log");
+            let before = std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("pr view "))
+                .count();
+            pass(&env, &gh, "delivery-watch", json!([]));
+            let after = std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("pr view "))
+                .count();
+            assert_eq!(after, before, "{word}");
+        }
     }
+}
+
+#[test]
+fn held_conflicts_ignore_mismatched_base() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    remote_with_main(&env);
+    set_config(&env, "merge.mode", "\"auto\"");
+    let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+    pass(&env, &gh, "shipper", json!([]));
+    append(
+        &env,
+        &id,
+        "merger",
+        Body::Held {
+            kind: hallmark::item::HoldKind::MergeFailed,
+            reason: "merge failed".into(),
+        },
+    );
+    pr(&gh, "OPEN", "CONFLICTING", &sha);
+    let file = gh.parent().unwrap().join("pr.json");
+    let v = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, v.replace("\"main\"", "\"release\"")).unwrap();
+    forget(&env);
+    pass(&env, &gh, "delivery-watch", json!([]));
+    assert!(events(&env, &id, "pr_conflict").is_empty());
+    let status = env.hall(&env.repo, &["status", &id]).json;
+    assert_ne!(status["pr_conflicts"], true, "{status}");
 }
 
 /// It shipped first, and the PR below merged after: the watch sees GitHub

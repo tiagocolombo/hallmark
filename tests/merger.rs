@@ -1131,6 +1131,14 @@ fn a_conflicting_pr_waiting_for_approvals_says_both() {
         "{q}"
     );
 
+    pr(&gh, 1, "MERGEABLE", &sha, "", json!([]));
+    let q = queue(&env, &gh);
+    let row = status_of(&q, &id);
+    assert_eq!(row["status"], "lit", "{q}");
+    let why = row["why"].as_str().unwrap();
+    assert!(!why.contains("conflict"), "{q}");
+    assert_eq!(why.matches("held (lit):").count(), 1, "{q}");
+
     pr(&gh, 1, "CONFLICTING", &sha, "", json!([]));
     for _ in 0..2 {
         pass(&env, &gh);
@@ -1148,6 +1156,33 @@ fn a_conflicting_pr_waiting_for_approvals_says_both() {
     let req = events(&env, &id, "rebase_requested");
     let reason = req[0]["reason"].as_str().unwrap();
     assert!(reason.starts_with("conflicts with"), "{reason}");
+}
+
+#[test]
+fn a_held_pr_with_a_different_base_is_unknown() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    setup(&env);
+    set_config(&env, "merge.one_approval", "[\"charge.rs\"]");
+    let (id, _, sha) = shipped(&env, &gh, 1, "charge.rs");
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id, "held")[0]["kind"], "lit");
+    let v = json!({
+        "state": "OPEN",
+        "mergeable": "CONFLICTING",
+        "headRefOid": sha,
+        "baseRefName": "release",
+        "body": "",
+        "reviews": []
+    });
+    std::fs::write(gh.parent().unwrap().join("pr-1.json"), v.to_string()).unwrap();
+
+    let q = queue(&env, &gh);
+    let row = status_of(&q, &id);
+    assert_eq!(row["status"], "unknown", "{q}");
+    let why = row["why"].as_str().unwrap();
+    assert!(why.contains("GitHub reports base release"), "{q}");
+    assert!(!why.contains("conflict"), "{q}");
 }
 
 #[test]
