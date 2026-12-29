@@ -1,4 +1,4 @@
-# 0100. Headless agy writers run in auto mode, inside a checked sandbox
+# 0101. Headless agy writers run in auto mode, inside a checked sandbox
 
 Accepted. Amends ADR 0099.
 

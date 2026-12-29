@@ -626,7 +626,7 @@ Codex uses `read-only` for review and `workspace-write` for the Builder
 and fixer; Antigravity (`agy`) uses `--sandbox`, with `--mode auto` for the
 Builder and fixer (`accept-edits` when `[sandbox] mode = "off"`). Where
 `agy`'s sandbox doesn't run, a write run is refused unless the mode is `off`
-([ADR 0100](decisions/0100-headless-agy-permissions.md)). Its
+([ADR 0101](decisions/0101-headless-agy-permissions.md)). Its
 `--settings` allow the role's `allowed_tools` as `command(...)` rules (`Grep`
 is `grep`; `Glob` is `ls` and `git ls-files`), and deny reading `deny_read`
 and, for a Builder or fixer whose changes Hall commits, `git add`,

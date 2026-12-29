@@ -1,7 +1,7 @@
 # 0099. Hall commits sandboxed writers’ changes
 
 Accepted. Amends ADR 0053, ADR 0071 and ADR 0078. Amended by
-[0100](0100-headless-agy-permissions.md).
+[0101](0101-headless-agy-permissions.md).
 
 A linked worktree keeps its Git index, branch refs and Hall journal outside
 the checkout. Sharing those directories with a writer would let one item
