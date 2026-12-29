@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.73](https://github.com/tiagocolombo/hallmark/compare/v0.3.72...v0.3.73) - 2026-12-29
+
+### Added
+
+- Fix agy headless command permissions ([#302](https://github.com/tiagocolombo/hallmark/pull/302))
+
 ## [0.3.72](https://github.com/tiagocolombo/hallmark/compare/v0.3.71...v0.3.72) - 2026-12-29
 
 ### Added
