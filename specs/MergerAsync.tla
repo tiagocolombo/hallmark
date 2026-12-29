@@ -109,10 +109,20 @@ PollEnqueued(p) ==
     /\ UNCHANGED <<held, merged, mergedCount, delivered, reopened,
                    activeRequests, headChanged, retargeted>>
 
+\* GitHub finishes merging the PR asynchronously before the merger polls it.
+GitHubMerges(p) ==
+    /\ ghState[p] \in {"active", "enqueued"}
+    /\ ~headChanged[p]
+    /\ ~retargeted[p]
+    /\ ghState' = [ghState EXCEPT ![p] = "merged"]
+    /\ activeRequests' = [activeRequests EXCEPT ![p] = 0]
+    /\ UNCHANGED <<pending, held, merged, mergedCount, delivered, reopened,
+                   headChanged, retargeted>>
+
 \* GitHub reports the PR merged at the shipped head: record `pr_merged` once.
 PollMerged(p) ==
-    /\ pending[p] \in {"polling", "enqueued"}
-    /\ ghState[p] \in {"active", "enqueued"}
+    /\ (  (pending[p] \in {"polling", "enqueued"} /\ ghState[p] \in {"active", "enqueued"})
+       \/ (pending[p] \in {"submitting", "polling", "enqueued"} /\ ghState[p] = "merged"))
     /\ ~headChanged[p]
     /\ ~retargeted[p]
     /\ mergedCount[p] < 2
@@ -127,6 +137,7 @@ PollMerged(p) ==
 \* `pending` so other PRs on the same base can proceed.
 PollFailed(p) ==
     /\ pending[p] \in {"submitting", "polling", "enqueued"}
+    /\ ghState[p] \in {"idle", "active", "enqueued"}
     /\ ~held[p]
     /\ held' = [held EXCEPT ![p] = TRUE]
     /\ pending' = [pending EXCEPT ![p] = "none"]
@@ -144,9 +155,9 @@ Retry(p) ==
     /\ UNCHANGED <<pending, merged, mergedCount, delivered, reopened,
                    activeRequests, headChanged, retargeted>>
 
-\* Delivery watch records `delivered` after `pr_merged`.
+\* Delivery watch records `delivered` when GitHub reports MERGED; fenced by `pending`.
 Deliver(p) ==
-    /\ merged[p]
+    /\ ghState[p] = "merged"
     /\ ~delivered[p]
     /\ IF SafeGuard THEN pending[p] = "none" ELSE TRUE
     /\ delivered' = [delivered EXCEPT ![p] = TRUE]
@@ -199,6 +210,7 @@ Next ==
         \/ GitHubAcceptsCrashBeforeUuid(p)
         \/ RestartReconcile(p)
         \/ PollEnqueued(p)
+        \/ GitHubMerges(p)
         \/ PollMerged(p)
         \/ PollFailed(p)
         \/ Retry(p)
@@ -241,7 +253,12 @@ OnlyShippedHeadAndBaseMerge ==
 
 \* A pending async merge is never discarded by a concurrent reopen.
 NoReopenWhilePending ==
-    \A p \in PRs : (pending[p] # "none") => ~reopened[p]
+    \A p \in PRs :
+        (pending[p] # "none" \/ ghState[p] \in {"active", "enqueued"}) => ~reopened[p]
+
+\* Delivery watch never records `delivered` before the merger records `pr_merged`.
+NoDeliverWhilePending ==
+    \A p \in PRs : delivered[p] => (pending[p] = "none" /\ merged[p])
 
 \* A terminal `merge_failed` hold never leaves the base reserved.
 NoPendingOnHold ==

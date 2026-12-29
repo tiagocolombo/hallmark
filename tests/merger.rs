@@ -413,12 +413,18 @@ fn delivery_watch_cannot_discard_or_deliver_active_pending_merge() {
             r#"  'pr view')
     if [ -f '{d}/inject-pending' ]; then
       rm -f '{d}/inject-pending'
-      printf '%s\n' '{hook_line}' >> '{journal}'
+      cat '{d}/inject-line' >> "$(cat '{d}/inject-journal')"
     fi
     "#
         ),
     );
     std::fs::write(&gh, script).unwrap();
+    std::fs::write(
+        gh.parent().unwrap().join("inject-line"),
+        format!("{hook_line}\n"),
+    )
+    .unwrap();
+    std::fs::write(gh.parent().unwrap().join("inject-journal"), &journal).unwrap();
     std::fs::write(gh.parent().unwrap().join("inject-pending"), "").unwrap();
     let out = env
         .cmd(&env.repo)
@@ -434,22 +440,31 @@ fn delivery_watch_cannot_discard_or_deliver_active_pending_merge() {
         .output()
         .unwrap();
     assert!(out.status.success());
+    assert!(calls(&gh).contains(&format!("pr view {}", url(1))));
     assert!(events(&env, &id, "reopened").is_empty());
     assert!(events(&env, &id, "feedback_requested").is_empty());
 
-    // Case 2: stale watch sees MERGED while pending_merge is still active -> must not
-    // append Delivered before the merger records pr_merged.
-    let state_file = env.repo.join(".git/hallmark/delivery-watch.json");
-    let _ = std::fs::remove_file(&state_file);
-    // Reindex so delivery-watch sees the pending item? Actually simulate a stale index:
-    // watch started before pending_merge was indexed, and `gh pr view` returns MERGED.
+    // Case 2: fresh item with no pr_merge_requested yet is selected by watch_tick, then
+    // while `gh pr view` is in flight, merger journals `pr_merge_requested` and `gh pr view`
+    // returns MERGED. `read_pr`'s Delivered transaction must refuse to append Delivered.
+    let (id2, _, sha2) = shipped(&env, &gh, 2, "b.rs");
+    let journal2 = p(&hall(&env).item_events(id2.parse().unwrap()));
+    let hook_line2 = format!(
+        r#"{{"v":1,"t":"{now}","actor":"merger","item":"{id2}","event":"pr_merge_requested","sha":"{sha2}","uuid":"race-uuid-2"}}"#
+    );
     std::fs::write(
-        gh.parent().unwrap().join("pr-1.json"),
-        json!({"state":"MERGED","mergeable":"UNKNOWN","headRefOid":sha,"baseRefName":"main"})
+        gh.parent().unwrap().join("pr-2.json"),
+        json!({"state":"MERGED","mergeable":"UNKNOWN","headRefOid":sha2,"baseRefName":"main"})
             .to_string(),
     )
     .unwrap();
-    // Temporarily run watch with the stale index (we never reindexed after appending hook_line).
+    std::fs::write(
+        gh.parent().unwrap().join("inject-line"),
+        format!("{hook_line2}\n"),
+    )
+    .unwrap();
+    std::fs::write(gh.parent().unwrap().join("inject-journal"), &journal2).unwrap();
+    std::fs::write(gh.parent().unwrap().join("inject-pending"), "").unwrap();
     let out = env
         .cmd(&env.repo)
         .env("HALL_GH", &gh)
@@ -464,7 +479,13 @@ fn delivery_watch_cannot_discard_or_deliver_active_pending_merge() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert!(events(&env, &id, "delivered").is_empty());
+    assert!(
+        !gh.parent().unwrap().join("inject-pending").exists(),
+        "gh pr view did not run the injection hook"
+    );
+    assert!(calls(&gh).contains(&format!("pr view {}", url(2))));
+    assert_eq!(events(&env, &id2, "pr_merge_requested").len(), 1);
+    assert!(events(&env, &id2, "delivered").is_empty());
 }
 
 /// Verifies `MergerAsync` invariant `NoPendingOnHold`: terminal failure frees the base.
@@ -569,6 +590,102 @@ fn stack_poll_interval_enforced_per_request_across_restarts() {
         .unwrap();
     assert!(out.status.success());
     assert!(!calls(&gh).contains("merge-async/abc"));
+
+    // Now age both `last` and `polled[id]` past EVERY so `poll_merge` actually polls.
+    // Snapshot `merger.json` from inside the `gh` lookup to prove `polled[id]` is
+    // persisted BEFORE issuing the lookup (surviving a crash before end-of-pass save).
+    let d = p(gh.parent().unwrap());
+    let state_str = p(&state_path);
+    let script = std::fs::read_to_string(&gh).unwrap().replace(
+        &format!(
+            r#"  api*merge-async*)
+    cat '{d}/result'
+    test ! -f '{d}/refused'
+    exit $? ;;"#
+        ),
+        &format!(
+            r#"  api*merge-async*)
+    cp '{state_str}' '{d}/merger-during-poll.json'
+    cat '{d}/result'
+    test ! -f '{d}/refused'
+    exit $? ;;"#
+        ),
+    );
+    std::fs::write(&gh, script).unwrap();
+    v["polled"][&id] = json!(old);
+    std::fs::write(&state_path, v.to_string()).unwrap();
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_GH", &gh)
+        .args(["--json", "daemon", "run", "--once", "--only", "merger"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(calls(&gh).matches("merge-async/abc").count(), 1);
+    let during_raw =
+        std::fs::read_to_string(gh.parent().unwrap().join("merger-during-poll.json")).unwrap();
+    let mut during: Value = serde_json::from_str(&during_raw).unwrap();
+    let during_polled = during["polled"][&id]
+        .as_str()
+        .expect("poll_merge must persist polled[id] before issuing lookup");
+    assert_ne!(
+        during_polled, old,
+        "poll_merge must refresh polled[id] before issuing lookup: {during}"
+    );
+    // Simulate interruption before end-of-pass save (or a slow preceding operation on
+    // another base) leaving `last` stale (>20s old), while preserving the mid-poll
+    // `polled[id]`. A follow-up pass must NOT re-poll early.
+    during["last"] = json!(old);
+    std::fs::write(&state_path, during.to_string()).unwrap();
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_GH", &gh)
+        .args(["--json", "daemon", "run", "--once", "--only", "merger"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        calls(&gh).matches("merge-async/abc").count(),
+        1,
+        "follow-up pass with stale last must not re-poll early"
+    );
+}
+
+#[test]
+fn stack_submitting_recovery_refuses_retargeted_pr() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, sha) = shipped(&env, &gh, 1, "a.rs");
+    let d = gh.parent().unwrap();
+    // Simulate crash/lost response on first PUT so `submitting: true` stays pending.
+    std::fs::write(d.join("result"), "").unwrap();
+    std::fs::write(d.join("refused"), "").unwrap();
+    pass(&env, &gh);
+    assert_eq!(calls(&gh).matches("PUT").count(), 1);
+    assert_eq!(
+        events(&env, &id, "pr_merge_requested")[0]["submitting"],
+        true
+    );
+    // Before restart reconciliation, PR is retargeted on GitHub while head stays at `sha`.
+    pr_with_base(&gh, 1, "MERGEABLE", &sha, "unapproved-pr", "", json!([]));
+    std::fs::remove_file(d.join("refused")).unwrap();
+    result(&gh, "pending", "working");
+    // Restart reconciliation (`poll_merge` -> `async_merge`) must refuse the repeat PUT
+    // and hold the item `merge_failed`.
+    pass(&env, &gh);
+    assert_eq!(calls(&gh).matches("PUT").count(), 1);
+    let held = events(&env, &id, "held");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["kind"], "merge_failed");
+    assert!(
+        held[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("unapproved-pr"),
+        "{held:?}"
+    );
+    assert!(events(&env, &id, "pr_merged").is_empty());
 }
 
 #[test]
