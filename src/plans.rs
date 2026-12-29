@@ -968,7 +968,8 @@ pub fn claim(hall: &Hall, id: PlanId) -> Result<Option<std::fs::File>> {
         .read(true)
         .write(true)
         .open(dir(hall, id).join("planning"))?;
-    for _ in 0..5 {
+    // Up to a second: far longer than a probe lasts, even on a busy machine.
+    for _ in 0..100 {
         match lock.try_lock() {
             Ok(()) => return Ok(Some(lock)),
             Err(std::fs::TryLockError::WouldBlock) => {
@@ -1546,6 +1547,25 @@ mod tests {
         assert_eq!(steps[0].after, [After::Decision(3)]);
         assert_eq!(changed.len(), 1, "{changed:?}");
         assert!(changed[0].starts_with("D2 is a new item"), "{changed:?}");
+    }
+
+    #[test]
+    fn a_claim_outlasts_a_readers_probe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hall = Hall {
+            root: tmp.path().join("hallmark"),
+        };
+        let id = PlanId(1);
+        std::fs::create_dir_all(dir(&hall, id)).unwrap();
+        let probe = std::fs::File::create(dir(&hall, id).join("planning")).unwrap();
+        probe.lock_shared().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                crate::daemon::nap(std::time::Duration::from_millis(100));
+                drop(probe);
+            });
+            assert!(claim(&hall, id).unwrap().is_some());
+        });
     }
 
     #[test]
