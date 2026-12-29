@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.77](https://github.com/tiagocolombo/hallmark/compare/v0.3.76...v0.3.77) - 2026-12-29
+
+### Fixed
+
+- *(deps)* upgrade tiny_http to 0.12.2 for two security advisories ([#317](https://github.com/tiagocolombo/hallmark/pull/317))
+
 ## [0.3.76](https://github.com/tiagocolombo/hallmark/compare/v0.3.75...v0.3.76) - 2026-12-29
 
 ### Added
