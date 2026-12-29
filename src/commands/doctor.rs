@@ -155,10 +155,11 @@ fn left_outside(worktrees: &[git::Worktree], dir: &Path, repo_name: &str) -> Opt
 
 fn engine_check(
     config: &crate::config::Config,
-    name: &str,
+    probe: &crate::runner::routing::EngineProbe,
     status: crate::runner::routing::EngineStatus,
 ) -> Check {
-    let (mut detail, fix) = crate::engine::check::doctor::probe(name, config);
+    let name = probe.label(config);
+    let (mut detail, fix) = crate::engine::check::doctor::probe(probe, config);
     let mut fixes: Vec<_> = fix.into_iter().collect();
     if let Some(until) = status.until {
         detail.push_str(&format!(" Hallmark rate-limited until {until}."));
@@ -172,7 +173,12 @@ fn engine_check(
     if fixes.is_empty() {
         detail.push_str(" No reported credit or rate limits.");
     }
-    check(name, fixes.is_empty(), detail, Some(&fixes.join(", then ")))
+    check(
+        &name,
+        fixes.is_empty(),
+        detail,
+        Some(&fixes.join(", then ")),
+    )
 }
 
 /// Formal specs check (ADR 0097): reports the configured TLA+ runner
@@ -366,16 +372,13 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
         )),
     }
     let repo = Repo::discover(cwd);
-    let default;
-    let config = match &repo {
-        Ok(r) => &r.config,
-        Err(_) => {
-            default = crate::config::Config::default();
-            &default
-        }
-    };
-    for (name, status) in crate::runner::routing::configured_engines(repo.as_ref().ok()) {
-        checks.push(engine_check(config, &name, status));
+    // A clone can supply executable paths and endpoints that receive user keys.
+    // Until local initialization, only probe the default Claude CLI.
+    let trusted = repo.as_ref().ok().filter(|r| r.initialized());
+    let default = crate::config::Config::default();
+    let config = trusted.map_or(&default, |r| &r.config);
+    for (probe, status) in crate::runner::routing::configured_engines(trusted) {
+        checks.push(engine_check(config, &probe, status));
     }
 
     let plugin_dir = user_dir()
@@ -848,7 +851,7 @@ mod tests {
             Config::parse("[engines.custom.mine]\ncommand = 'missing-adapter-for-test'").unwrap();
         let row = engine_check(
             &config,
-            "mine",
+            &crate::runner::routing::EngineProbe::Cli("mine".into()),
             crate::runner::routing::EngineStatus {
                 until: Some("2099-01-01T00:00:00Z".parse().unwrap()),
                 ..Default::default()

@@ -1,6 +1,7 @@
 //! Non-generating readiness probes for the engines selected by doctor.
 use super::{CLIS, EngineState, ask, check_cli, keys, locate, lookup_provider, time_limit};
 use crate::config::{ApiKind, Config};
+use crate::runner::routing::EngineProbe;
 use serde_json::Value;
 
 type Problem = (String, String);
@@ -11,7 +12,16 @@ pub(crate) fn plugin_installed() -> bool {
         .is_some_and(|a| a.out.contains("hallmark@hallmark"))
 }
 
-pub(crate) fn probe(name: &str, config: &Config) -> (String, Option<String>) {
+pub(crate) fn probe(engine: &EngineProbe, config: &Config) -> (String, Option<String>) {
+    let name = match engine {
+        EngineProbe::Api(name) => {
+            return match api(name, config) {
+                Ok(detail) => (detail.into(), None),
+                Err((reason, fix)) => (reason, Some(fix)),
+            };
+        }
+        EngineProbe::Cli(name) => name.as_str(),
+    };
     if let Some(tool) = CLIS.into_iter().find(|t| t.name() == name) {
         let c = check_cli(tool, false);
         let detail = match &c.version {
@@ -49,17 +59,13 @@ pub(crate) fn probe(name: &str, config: &Config) -> (String, Option<String>) {
                 return ("Custom command is runnable.".into(), None);
             }
         }
-        return (
-            "Custom command cannot run --version.".into(),
-            Some(format!(
-                "install the adapter or correct engines.custom.{name}.command"
-            )),
-        );
     }
-    match api(name, config) {
-        Ok(detail) => (detail.into(), None),
-        Err((reason, fix)) => (reason, Some(fix)),
-    }
+    (
+        "Custom command cannot run --version.".into(),
+        Some(format!(
+            "install the adapter or correct engines.custom.{name}.command"
+        )),
+    )
 }
 
 fn limited(reset: Option<jiff::Timestamp>) -> Problem {
@@ -76,6 +82,9 @@ pub(super) fn blocked(text: &str) -> Option<Problem> {
 }
 
 fn account_status(status: &Value, text: &str, retry: Option<jiff::Timestamp>) -> Option<Problem> {
+    if status.is_array() {
+        return None;
+    }
     let message = if status.is_object() {
         ["status", "message", "error", "code"]
             .iter()
@@ -135,6 +144,22 @@ fn account_status(status: &Value, text: &str, retry: Option<jiff::Timestamp>) ->
         return Some(limited(reset.or(retry).or(limit.flatten())));
     }
     None
+}
+
+#[test]
+fn doctor_engine_structured_account_limits() {
+    for text in [
+        r#"{"rateLimited":true,"resetAt":"2099-01-01T00:00:00Z"}"#,
+        r#"{"rate_limited":true,"reset_at":4070908800}"#,
+        r#"{"rateLimited":true,"resetsAt":4070908800}"#,
+    ] {
+        let (detail, fix) = blocked(text).unwrap();
+        assert_eq!(detail, "rate-limited until 2099-01-01T00:00:00Z");
+        assert!(fix.contains("2099-01-01T00:00:00Z"));
+    }
+    for text in [r#"{"exhausted":true}"#, r#"{"credits":0}"#] {
+        assert_eq!(blocked(text).unwrap().0, "credits exhausted");
+    }
 }
 
 /// The wait in a Google error body, `"retryDelay": "37s"`, in whole seconds.
@@ -234,24 +259,29 @@ fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
         .read_to_string()
         .unwrap_or_default();
     let json: Value = serde_json::from_str(&body).unwrap_or_default();
+    let after = |secs: u32| {
+        crate::worker::now()
+            .checked_add(jiff::SignedDuration::from_secs(secs.into()))
+            .ok()
+    };
     let retry = response
         .headers()
         .get("retry-after")
         .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.parse::<u32>().ok())
-        .or_else(|| retry_delay(&json))
-        .and_then(|secs| {
-            crate::worker::now()
-                .checked_add(jiff::SignedDuration::from_secs(secs.into()))
+        .and_then(|s| {
+            s.parse()
                 .ok()
-        });
+                .and_then(after)
+                .or_else(|| jiff::Timestamp::try_from(httpdate::parse_http_date(s).ok()?).ok())
+        })
+        .or_else(|| retry_delay(&json).and_then(after));
     if let Some(problem) = account_status(&json, &body, retry) {
         return Err(problem);
     }
     let listed = if openrouter {
         json["data"].is_object()
     } else {
-        json["data"].is_array() || json["models"].is_array()
+        json.is_array() || json["data"].is_array() || json["models"].is_array()
     };
     match code {
         200..=299 if !json["error"].is_null() => Err(auth()),

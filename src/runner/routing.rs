@@ -70,22 +70,45 @@ pub(crate) struct EngineStatus {
     pub exhausted_roles: Vec<&'static str>,
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum EngineProbe {
+    Cli(String),
+    Api(String),
+}
+
+fn is_cli(name: &str, config: &crate::config::Config) -> bool {
+    crate::engine::BUILTIN_CLI_ENGINES.contains(&name)
+        || config
+            .engines
+            .custom
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(name))
+}
+
+impl EngineProbe {
+    pub fn label(&self, config: &crate::config::Config) -> String {
+        match self {
+            Self::Api(name) if is_cli(name, config) => format!("api:{name}"),
+            Self::Api(name) | Self::Cli(name) => name.clone(),
+        }
+    }
+}
+
 /// Doctor reads one snapshot, including fallbacks that aren't active yet.
-pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<String, EngineStatus> {
+pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<EngineProbe, EngineStatus> {
     use crate::config::Role;
-    let mut engines = BTreeMap::from([("claude".into(), EngineStatus::default())]);
+    use EngineProbe::{Api, Cli};
+    let mut engines = BTreeMap::from([(Cli("claude".into()), EngineStatus::default())]);
     let Some(repo) = repo else {
         return engines;
     };
     let config = &repo.config;
     let state = read_state(&repo.hall);
-    for name in config
-        .engines
-        .custom
-        .keys()
-        .chain(config.engines.providers.keys())
-    {
-        engines.entry(name.to_ascii_lowercase()).or_default();
+    for name in config.engines.custom.keys() {
+        engines.entry(Cli(name.to_ascii_lowercase())).or_default();
+    }
+    for name in config.engines.providers.keys() {
+        engines.entry(Api(name.to_ascii_lowercase())).or_default();
     }
     for role in [
         Role::Intake,
@@ -107,20 +130,24 @@ pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<String, Engine
         let exhausted = state.exhausted.contains(role.as_str())
             && chain.iter().all(|t| state.limits.contains_key(&t.engine));
         for target in chain {
-            let name = if target.engine == "api" {
-                crate::engine::api::provider_name(&target.model, config)
+            let probe = if is_cli(&target.engine, config) {
+                Cli(target.engine.clone())
+            } else if target.engine == "api" {
+                Api(crate::engine::api::provider_name(&target.model, config))
             } else {
-                target.engine.clone()
+                Api(target.engine.clone())
             };
-            let status = engines.entry(name).or_default();
+            let status = engines.entry(probe).or_default();
             status.until = status.until.max(state.limits.get(&target.engine).copied());
             if exhausted && !status.exhausted_roles.contains(&role.as_str()) {
                 status.exhausted_roles.push(role.as_str());
             }
         }
     }
-    for (name, status) in &mut engines {
-        status.until = status.until.max(state.limits.get(name).copied());
+    for (probe, status) in &mut engines {
+        status.until = status
+            .until
+            .max(state.limits.get(&probe.label(config)).copied());
     }
     engines
 }
