@@ -1043,7 +1043,7 @@ assert.equal(laneModelBadge('Checks'), '');
     );
 }
 
-/// ADR 0100: every key named in the setup wizard exists in `hall config list`,
+/// ADR 0102: every key named in the setup wizard exists in `hall config list`,
 /// `hall web` exposes `engines roles`/`engines check` and `/settings.js`, and
 /// settings autosave without per-setting Save buttons.
 #[test]
@@ -1054,7 +1054,7 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
     let web = start_with(&env, &[("HALL_CODEX", &missing)]);
 
     // `hall config list` includes defaults, and `config get` / `engines roles` work via /api/run
-    // while `engines key set` is refused from the web app (ADR 0100).
+    // while `engines key set` is refused from the web app (ADR 0102).
     let cfg = env.hall(&env.repo, &["config", "list"]);
     assert_eq!(cfg.code, 0, "{}", cfg.stdout);
     let entries = cfg.json["entries"].as_array().unwrap();

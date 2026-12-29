@@ -1,4 +1,4 @@
-# 0100. The web app's settings are a setup wizard
+# 0102. The web app's settings are a setup wizard
 
 Status: Accepted, 2026-12-28. Amends 0052, 0078.
 
