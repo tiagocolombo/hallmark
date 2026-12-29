@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.75](https://github.com/tiagocolombo/hallmark/compare/v0.3.74...v0.3.75) - 2026-12-29
+
+### Added
+
+- Default added repositories to autopilot ([#307](https://github.com/tiagocolombo/hallmark/pull/307))
+
 ## [0.3.74](https://github.com/tiagocolombo/hallmark/compare/v0.3.73...v0.3.74) - 2026-12-29
 
 ### Added
