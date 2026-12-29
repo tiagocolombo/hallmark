@@ -70,7 +70,7 @@ impl Writer {
             }
         };
         schema["properties"]["files"] = json!({"type":"array","items":{"type":"string"},"description":"Exact individual worktree-relative paths to commit, including deletions."});
-        schema["properties"]["complete"] = json!({"type":"boolean","description":"True only when ready to submit. False leaves all edits for a retry."});
+        schema["properties"]["complete"] = json!({"type":"boolean","description":"True only when ready to submit. False leaves all edits for a retry, unless a fix report names a finding it fixed or disputes."});
         schema["required"]
             .as_array_mut()
             .ok_or_else(|| HallError::internal("missing writer schema"))?
@@ -79,6 +79,9 @@ impl Writer {
         run.allowed_tools.retain(|t| !is_forbidden_tool(t));
         run.denied_tools = MEDIATED.map(String::from).to_vec();
         run.prompt.push_str("\n\nMediated submission protocol (overrides instructions to commit or submit): edit files in the worktree and run tests where the sandbox allows. Do not stage, commit, or run hall fixed or propose-ready. Hall validates the worktree, commits the reported files, and runs the full gates after your report. List every changed file to commit, including deletions and earlier partial work for this task. Return complete=false if blocked.");
+        if run.role == "fixer" {
+            run.prompt.push_str(" Findings you fixed or dispute are submitted even when others stay open, so list only those whose edits are finished.");
+        }
         Ok(Some(Self {
             id,
             head: git::head(&run.cwd)?,
@@ -93,8 +96,18 @@ impl Writer {
         run: &RunRequest,
         report: &serde_json::Value,
     ) -> Result<()> {
-        if report["complete"] != true {
-            return Err(HallError::usage("the writer did not finish the change"));
+        // A fixer stuck on one finding still submits the others: the checks
+        // and the next review judge them, and that one stays open (ADR 0107).
+        let settles = |key: &str| report[key].as_array().is_some_and(|ids| !ids.is_empty());
+        let partial = run.role == "fixer" && (settles("fixed") || settles("disputed"));
+        if report["complete"] != true && !partial {
+            let mut why = String::from("the writer did not finish the change");
+            let summary = report["summary"].as_str().unwrap_or_default().trim();
+            if !summary.is_empty() {
+                why.push_str(": ");
+                why.push_str(&crate::output::clip(summary, 240));
+            }
+            return Err(HallError::usage(why));
         }
         let files: Vec<String> = serde_json::from_value(report["files"].clone())?;
         let summary = report["summary"].as_str().unwrap_or_default().trim();

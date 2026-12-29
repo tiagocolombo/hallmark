@@ -663,7 +663,9 @@ non-`claude` fixer engine are not confined.
 - commits, and records which findings each commit fixes;
 - runs the tests related to its fix and the quick gates; the checks after it
   run every gate in full, once per round (ADR 0095);
-- can dispute a finding with a reason;
+- can dispute a finding with a reason, including one that asks for evidence
+  only a merge can give;
+- submits what it fixed even when other findings stay open (ADR 0107);
 - can never approve.
 
 **The Builder** (ADR 0084, off unless `builder = true`, which `hall project
