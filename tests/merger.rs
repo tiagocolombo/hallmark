@@ -38,7 +38,7 @@ fn fake_gh(env: &Env) -> PathBuf {
 /// PR `n` as `gh pr view` prints it.
 fn pr(gh: &Path, n: u64, mergeable: &str, oid: &str, body: &str, reviews: Value) {
     let v = json!({"state": "OPEN", "mergeable": mergeable, "headRefOid": oid,
-                   "body": body, "reviews": reviews});
+                   "baseRefName": "main", "body": body, "reviews": reviews});
     std::fs::write(
         gh.parent().unwrap().join(format!("pr-{n}.json")),
         v.to_string(),
@@ -960,6 +960,49 @@ fn a_held_pr_that_starts_to_conflict_says_so_and_stays_held() {
     )
     .unwrap();
     assert!(inbox.text.contains(CONFLICT), "{}", inbox.text);
+    let status =
+        hallmark::commands::status::status(&env.repo, Some(&id), false, false, false).unwrap();
+    let queued = hallmark::commands::queue::queue(&env.repo).unwrap();
+    let replies = json!({
+        "status": status.value,
+        "queue": queued.value,
+        "inbox": inbox.value,
+    });
+    insta::assert_json_snapshot!("held_conflict", replies, {
+        ".status.created_at" => "[time]",
+        ".status.state_since" => "[time]",
+        ".status.hold.since" => "[time]",
+        ".status.now.since" => "[time]",
+        ".status.now.elapsed" => "[age]",
+        ".status.recent[].t" => "[time]",
+        ".status.recent[].sha" => "[sha]",
+        ".status.sha" => "[sha]",
+        ".status.hallmark" => "[sha]",
+        ".status.worktree" => "[worktree]",
+        ".inbox.entries[].since" => "[time]",
+    });
+    let mut text = status
+        .text
+        .replace(&sha[..7], "[sha]")
+        .replace(status.value["worktree"].as_str().unwrap(), "[worktree]")
+        .replace(status.value["now"]["elapsed"].as_str().unwrap(), "[age]");
+    for event in status.value["recent"].as_array().unwrap() {
+        let t: jiff::Timestamp = event["t"].as_str().unwrap().parse().unwrap();
+        text = text.replace(&t.strftime("%m-%d %H:%M").to_string(), "[time]");
+    }
+    let age = inbox
+        .text
+        .lines()
+        .nth(2)
+        .unwrap()
+        .rsplit_once("  ")
+        .unwrap()
+        .1;
+    let waiting = inbox.text.replace(&format!("  {age}\n"), "  [age]\n");
+    insta::assert_snapshot!(
+        "held_conflict_text",
+        format!("{text}\n{}\n{waiting}", queued.text)
+    );
     let notify = || {
         let result = env.hall(&env.repo, &["daemon", "run", "--once", "--only", "notify"]);
         assert_eq!(result.code, 0, "{}", result.stdout);
@@ -1078,9 +1121,29 @@ fn a_conflicting_pr_waiting_for_approvals_says_both() {
     assert!(events(&env, &id, "released").is_empty());
     assert!(events(&env, &id, "reopened").is_empty());
 
-    // The merger keeps such a wait up to date (ADR 0063); the PR's comment
-    // says why it was rebased, not what it waited for.
+    std::fs::remove_file(gh.parent().unwrap().join("pr-1.json")).unwrap();
+    let q = queue(&env, &gh);
+    let row = status_of(&q, &id);
+    assert_eq!(row["status"], "unreadable");
+    let why = row["why"].as_str().unwrap();
+    assert!(
+        why.contains("held (lit): ready to merge, needs 1") && why.contains(CONFLICT),
+        "{q}"
+    );
+
     pr(&gh, 1, "CONFLICTING", &sha, "", json!([]));
+    for _ in 0..2 {
+        pass(&env, &gh);
+        assert_eq!(state(&env, &id), "closed");
+        for kind in ["released", "reopened", "rebase_requested", "pr_merged"] {
+            assert!(events(&env, &id, kind).is_empty(), "{kind}");
+        }
+    }
+    assert_eq!(
+        env.hall(&env.repo, &["retry", &id, "--reason", "approved"])
+            .code,
+        0
+    );
     pass(&env, &gh);
     let req = events(&env, &id, "rebase_requested");
     let reason = req[0]["reason"].as_str().unwrap();

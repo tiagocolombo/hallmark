@@ -609,6 +609,15 @@ impl<'a> Look<'a> {
                 );
             }
         }
+        // Until a definitive live read, keep the approval wait and the
+        // watch's last observation alongside any other reason to wait.
+        let none = |status, why: String| match &item.hold {
+            Some(h) => Judged::wait(
+                status,
+                format!("held (lit): {}{}; {why}", h.reason, item.conflict_notice()),
+            ),
+            None => Judged::wait(status, why),
+        };
         if let Some(sha) = &item.merged {
             let waiting = format!("merged at {}; waiting for GitHub to say so", short(sha));
             // A command that exits 0 without merging (a merge queue, `--auto`)
@@ -697,11 +706,29 @@ impl<'a> Look<'a> {
                 ),
             );
         }
+        if item.hold.is_some() && pr.base != item.base {
+            return none(Status::Unknown, format!("GitHub reports base {}", pr.base));
+        }
         let Some(target) = self.target(&item.base) else {
             return none(
                 Status::Unreadable,
                 format!("no {} branch to compare with", item.base),
             );
+        };
+        if let Some(h) = &item.hold
+            && pr.mergeable == "CONFLICTING"
+        {
+            return Judged::wait(
+                Status::Lit,
+                format!("held (lit): {}; conflicts with {}", h.reason, target.name),
+            );
+        }
+        let none = |status, why| {
+            if pr.mergeable == "MERGEABLE" {
+                Judged::wait(status, why)
+            } else {
+                none(status, why)
+            }
         };
         // Only the PR's own commits, not the base's history.
         let own = format!("{}..{head}", target.git_ref);
@@ -981,17 +1008,6 @@ impl<'a> Look<'a> {
                 mut verdict,
                 stalled,
             } = judged;
-            // Approval waits are judged live. An inconclusive read leaves
-            // the watch's last known conflict visible.
-            if let Some(h) = &item.hold {
-                match status {
-                    Status::Conflicting => why = format!("{}{why}", wait_prefix(item)),
-                    Status::Unknown => {
-                        why = format!("held (lit): {}{}; {why}", h.reason, item.conflict_notice());
-                    }
-                    _ => {}
-                }
-            }
             // An older PR GitHub hasn't finished checking goes first.
             if unknown_ahead && matches!(verdict, Some(Verdict::Merge(_))) {
                 status = Status::Queued;
@@ -1235,13 +1251,6 @@ fn entry(item: &Item, status: Status, why: String, waits_for: Vec<String>) -> En
     }
 }
 
-/// What a PR waiting for approvals says before anything else it waits for.
-fn wait_prefix(item: &Item) -> String {
-    item.hold.as_ref().map_or_else(String::new, |h| {
-        format!("held ({}): {}; ", h.kind.as_str(), h.reason)
-    })
-}
-
 /// `#64` for a PR URL.
 fn pr_name(url: &str) -> String {
     number(url).map_or_else(|| url.to_string(), |n| format!("#{n}"))
@@ -1406,12 +1415,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
                 None => continue,
                 Some(Verdict::Lit(why)) => hold(repo, item.id, HoldKind::Lit, why)?,
                 Some(Verdict::Stuck(why)) => hold(repo, item.id, HoldKind::MergeFailed, why)?,
-                Some(Verdict::Rebase(files, head)) => {
-                    // The PR's comment says why it was rebased, not its wait.
-                    let prefix = wait_prefix(item);
-                    let why = entry.why.strip_prefix(&prefix).unwrap_or(&entry.why);
-                    rebase(repo, item, &head, files, why)?
-                }
+                Some(Verdict::Rebase(files, head)) => rebase(repo, item, &head, files, &entry.why)?,
                 Some(Verdict::Merge(head)) => merge(repo, item, &head, &ctx.holder)?,
             };
             match acted {

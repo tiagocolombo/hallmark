@@ -520,6 +520,8 @@ pub fn pr_merge(dir: &Path, pr: &str) -> Result<GhMerge> {
 /// What the merger reads of a PR in one call (ADR 0048).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GhQueue {
+    #[serde(default, rename = "baseRefName")]
+    pub base: String,
     /// OPEN, CLOSED or MERGED.
     #[serde(default)]
     pub state: String,
@@ -534,7 +536,7 @@ pub struct GhQueue {
     pub reviews: Vec<GhComment>,
 }
 
-/// `gh pr view <pr> --json state,mergeable,headRefOid,body,reviews`.
+/// `gh pr view <pr> --json state,mergeable,headRefOid,baseRefName,body,reviews`.
 pub fn pr_queue(dir: &Path, pr: &str) -> Result<GhQueue> {
     let out = crate::process::command(gh()?)
         .current_dir(dir)
@@ -543,7 +545,7 @@ pub fn pr_queue(dir: &Path, pr: &str) -> Result<GhQueue> {
             "view",
             pr,
             "--json",
-            "state,mergeable,headRefOid,body,reviews",
+            "state,mergeable,headRefOid,baseRefName,body,reviews",
         ])
         .output()?;
     if !out.status.success() {

@@ -1496,7 +1496,10 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             Body::CiFixDeclined { reason, .. } => item.ci_declined = Some(reason.clone()),
             Body::PrConflict { conflicts, .. } => item.pr_conflicts = *conflicts,
             Body::PrMerged { sha, .. } => item.merged = Some(sha.clone()),
-            Body::Retargeted { base, .. } => item.base = base.clone(),
+            Body::Retargeted { base, .. } => {
+                item.base = base.clone();
+                item.pr_conflicts = false;
+            }
             Body::MergedLocally { sha, .. } => {
                 item.merged = Some(sha.clone());
                 item.delivered = Some("merged".into());

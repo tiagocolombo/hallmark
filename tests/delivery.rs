@@ -1845,6 +1845,126 @@ fn a_stacked_item_ships_onto_main_once_the_pr_below_merged() {
     only_its_own_commit_on_main(&wt);
 }
 
+// Inject a concurrent journal write during the watch's GitHub read, after
+// the index snapshot and before the transaction. No timing or sleeps.
+#[test]
+fn held_conflicts_recheck_the_journal_before_writing() {
+    use hallmark::item::HoldKind;
+    let hold = || Body::Held {
+        kind: HoldKind::MergeFailed,
+        reason: "merge failed".into(),
+    };
+    let delivered = || Body::Delivered {
+        pr_url: URL.into(),
+        outcome: "merged".into(),
+    };
+    let conflict = Body::PrConflict {
+        pr_url: URL.into(),
+        conflicts: true,
+    };
+    // HeldObservationOnly and NoDuplicateObservation, then SafeReopen.
+    for (held, concurrent) in [
+        (
+            true,
+            Body::Released {
+                reason: None,
+                granted_tokens: None,
+            },
+        ),
+        (true, conflict),
+        (true, delivered()),
+        (
+            true,
+            Body::Retargeted {
+                base: "other".into(),
+                below: None,
+            },
+        ),
+        (false, hold()),
+        (false, delivered()),
+    ] {
+        let env = Env::initialized();
+        let gh = fake_gh(&env);
+        remote_with_main(&env);
+        set_config(&env, "merge.mode", "\"off\"");
+        let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+        pass(&env, &gh, "shipper", json!([]));
+        if held {
+            append(&env, &id, "merger", hold());
+        }
+        let before = env.journal(&id).len();
+        let item = id.parse().unwrap();
+        let path = hall(&env).item_events(item);
+        let event = hallmark::event::Event::new("other", Some(item), concurrent);
+        let line = serde_json::to_string(&event).unwrap();
+        let script = std::fs::read_to_string(&gh).unwrap();
+        let inject = format!("echo '{line}' >> '{}'", path.display());
+        std::fs::write(
+            &gh,
+            script.replacen("#!/bin/sh", &format!("#!/bin/sh\n{inject}"), 1),
+        )
+        .unwrap();
+        pr(&gh, "OPEN", "CONFLICTING", &sha);
+        forget(&env);
+        pass(&env, &gh, "delivery-watch", json!([]));
+        let journal = env.journal(&id);
+        assert_eq!(journal[before], serde_json::to_value(event).unwrap());
+        assert_eq!(journal.len(), before + 1, "{line}");
+        assert!(events(&env, &id, "reopened").is_empty());
+    }
+}
+
+#[test]
+fn held_conflicts_follow_the_stacked_pr_base() {
+    for word in ["UNKNOWN", "MERGEABLE", "CONFLICTING"] {
+        let env = Env::initialized();
+        let gh = fake_gh(&env);
+        let (_, id, wt) = stack_with_merged_lower(&env, &gh, false);
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        let url = URL.replace("/1", "/2");
+        append(
+            &env,
+            &id,
+            "shipper",
+            Body::Shipped {
+                sha: head.clone(),
+                pr_url: Some(url.clone()),
+            },
+        );
+        append(
+            &env,
+            &id,
+            "merger",
+            Body::Held {
+                kind: hallmark::item::HoldKind::MergeFailed,
+                reason: "merge failed".into(),
+            },
+        );
+        if word != "CONFLICTING" {
+            append(
+                &env,
+                &id,
+                "delivery",
+                Body::PrConflict {
+                    pr_url: url,
+                    conflicts: true,
+                },
+            );
+        }
+        pr(&gh, "OPEN", word, &head);
+        forget(&env);
+        pass(&env, &gh, "delivery-watch", json!([]));
+        let status = env.hall(&env.repo, &["status", &id]).json;
+        assert_eq!(status["base"], "main");
+        assert_eq!(status["hold"]["kind"], "merge_failed");
+        assert_eq!(
+            status["pr_conflicts"] == true,
+            word == "CONFLICTING",
+            "{word}"
+        );
+    }
+}
+
 /// It shipped first, and the PR below merged after: the watch sees GitHub
 /// point its PR at `main`, and rebases it like any other from then on.
 #[test]
