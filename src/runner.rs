@@ -1485,8 +1485,10 @@ pub fn run_metered(
     // What the prompt already names, so that a fallback's can name instead
     // what the engine before it left.
     let named = match &fixing {
-        Some(it) => crate::leftovers::section(&crate::leftovers::sort(repo, it)?.ours),
-        None => String::new(),
+        Some(it) if req.prompt.contains("\n## Uncommitted changes to finish\n") => {
+            crate::leftovers::section(&crate::leftovers::sort(repo, it)?.ours)
+        }
+        _ => String::new(),
     };
     let mut attempts = 0;
     let outcome = routing::run(repo, item, req, |candidate| {
@@ -1503,13 +1505,14 @@ pub fn run_metered(
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
         // Recorded before the report is checked: a refused one leaves its
         // edits to the next run (ADR 0105).
-        let mut result = match &fixing {
-            Some(it) => crate::leftovers::around(repo, it, || runner.run(&run))?,
-            None => runner.run(&run),
+        let (mut result, snap) = match &fixing {
+            Some(it) => crate::leftovers::around(repo, it, writer.is_some(), || runner.run(&run))?,
+            None => (runner.run(&run), Ok(())),
         };
         keep_stderr(&run, &result);
         say_left_running(repo, item, &run, &result);
         record_usage(&result)?;
+        snap?;
         if result.failure.is_none()
             && let Some(writer) = writer
             && let Some(report) = result.structured()

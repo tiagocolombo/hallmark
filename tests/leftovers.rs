@@ -294,3 +294,188 @@ fn an_external_engine_is_told_what_its_failed_run_left() {
     let brief: Value = serde_json::from_str(&brief).unwrap();
     assert_eq!(brief["left_uncommitted"], json!(["retry.rs"]));
 }
+
+#[test]
+fn a_retry_for_a_later_budget_hold_does_not_hand_over_an_earlier_refused_file() {
+    let env = Env::initialized();
+    let (id, wt, _) = fixing_item(&env, "Retry webhooks");
+    std::fs::write(wt.join("README.md"), "first hand edit\n").unwrap();
+    // Two dirty stops hold the item over README.md.
+    fixer_pass(&env, finishes());
+    let step = fixer_pass(&env, finishes());
+    assert!(step.to_string().contains("held"), "{step}");
+    // Person commits it and submits the fix, lifting the hold.
+    git(&wt, &["add", "README.md"]);
+    git(&wt, &["commit", "-qm", "commit README"]);
+    let r = env.hall(&wt, &["fixed", "F1", "--item", &id]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    // Round 2 sends it back to fixing, then a budget hold stops it before any
+    // fix run starts.
+    let sha = git(&wt, &["rev-parse", "HEAD"]);
+    append(&env, &id, "assayer", checks(&sha, 2, true, vec![]));
+    append(
+        &env,
+        &id,
+        "assayer",
+        verdict(
+            &sha,
+            2,
+            vec![finding(
+                "F2",
+                2,
+                hallmark::findings::Severity::Major,
+                hallmark::findings::Lens::Correctness,
+                "Still broken",
+            )],
+            vec![],
+            counts(0, 1, 0, 0),
+        ),
+    );
+    append(
+        &env,
+        &id,
+        "fixer",
+        hallmark::event::Body::Held {
+            kind: hallmark::item::HoldKind::Budget,
+            reason: "item budget reached".into(),
+        },
+    );
+    // Person edits README.md again and runs `hall retry` to lift the budget hold.
+    std::fs::write(wt.join("README.md"), "second hand edit\n").unwrap();
+    let r = env.hall(&env.repo, &["retry", &id, "--reason", "more budget"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let step = fixer_pass(&env, finishes());
+    assert!(step.to_string().contains("README.md"), "{step}");
+    assert!(env.fake_calls().is_empty(), "no fixer run should start");
+}
+
+#[test]
+fn a_refused_retry_does_not_consume_the_refused_list() {
+    let env = Env::initialized();
+    let (id, wt, _) = fixing_item(&env, "Retry webhooks");
+    std::fs::write(wt.join("README.md"), "by hand\n").unwrap();
+    fixer_pass(&env, finishes());
+    let step = fixer_pass(&env, finishes());
+    assert!(step.to_string().contains("held"), "{step}");
+    // `--tokens` on a non-budget hold is refused and must not consume `refused`.
+    let bad = env.hall(
+        &env.repo,
+        &["retry", &id, "--tokens", "2M", "--reason", "wrong flag"],
+    );
+    assert_ne!(bad.code, 0, "{}", bad.stdout);
+    // A plain retry then hands over README.md as expected.
+    let ok = env.hall(&env.repo, &["retry", &id, "--reason", "go on"]);
+    assert_eq!(ok.code, 0, "{}", ok.stdout);
+    fixer_pass(&env, finishes());
+    assert_eq!(state(&env, &id), "checks");
+    assert_eq!(git(&wt, &["show", "HEAD:README.md"]).trim(), "by hand");
+}
+
+#[test]
+fn a_codex_run_finishes_staged_leftovers_from_claude() {
+    let env = Env::initialized();
+    let (id, wt, _) = fixing_item(&env, "Retry webhooks");
+    // Step 1: Claude stages retry.rs and times out before committing.
+    fixer_pass(
+        &env,
+        json!([{
+            "role": "fixer",
+            "fail": "timeout",
+            "files": {"retry.rs": "half a fix\n"},
+            "run": ["git add retry.rs"]
+        }]),
+    );
+    assert_eq!(git(&wt, &["show", ":retry.rs"]).trim(), "half a fix");
+    // Step 2: Codex inherits the staged file, Hallmark unstages it, and Codex
+    // reports complete.
+    set_config(&env, "roles.fix.engine", r#""codex""#);
+    let report = json!({
+        "complete": true,
+        "files": ["retry.rs"],
+        "summary": "fix: lock",
+        "fixed": ["F1"],
+        "disputed": []
+    });
+    fixer_pass(&env, json!([{"role": "fixer", "structured": report}]));
+    assert_eq!(state(&env, &id), "checks");
+    assert_eq!(git(&wt, &["show", "HEAD:retry.rs"]).trim(), "half a fix");
+}
+
+#[test]
+fn a_file_replaced_by_a_directory_is_recorded_and_handed_over() {
+    let env = Env::initialized();
+    let (id, wt, _) = fixing_item(&env, "Retry webhooks");
+    // Person replaces tracked retry.rs with a directory.
+    std::fs::remove_file(wt.join("retry.rs")).unwrap();
+    std::fs::create_dir(wt.join("retry.rs")).unwrap();
+    fixer_pass(&env, finishes());
+    let step = fixer_pass(&env, finishes());
+    assert!(step.to_string().contains("held"), "{step}");
+    let r = env.hall(&env.repo, &["retry", &id, "--reason", "go on"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let item = hall(&env).load_item(id.parse().unwrap()).unwrap();
+    let sorted = hallmark::leftovers::sort(&repo, &item).unwrap();
+    assert_eq!(sorted.ours, ["retry.rs"]);
+    assert!(sorted.theirs.is_empty());
+}
+
+#[test]
+fn a_changed_submodule_is_recorded_and_handed_over() {
+    let env = Env::initialized();
+    let sub_src = env.root.join("sub-src");
+    std::fs::create_dir_all(&sub_src).unwrap();
+    git(&sub_src, &["init", "-q", "-b", "main"]);
+    git(&sub_src, &["config", "user.email", "t@t"]);
+    git(&sub_src, &["config", "user.name", "t"]);
+    git(&sub_src, &["config", "commit.gpgSign", "false"]);
+    std::fs::write(sub_src.join("lib.rs"), "v1\n").unwrap();
+    git(&sub_src, &["add", "-A"]);
+    git(&sub_src, &["commit", "-qm", "v1"]);
+    let (id, wt, _) = fixing_item(&env, "Retry webhooks");
+    git(
+        &wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub_src.to_str().unwrap(),
+            "vendor/lib",
+        ],
+    );
+    git(&wt, &["commit", "-qm", "add submodule"]);
+    // Move the submodule to a new commit.
+    let sub_wt = wt.join("vendor/lib");
+    std::fs::write(sub_wt.join("lib.rs"), "v2\n").unwrap();
+    git(&sub_wt, &["add", "-A"]);
+    git(&sub_wt, &["commit", "-qm", "v2"]);
+    // Held as a person's edit, then handed over by `hall retry`.
+    fixer_pass(&env, finishes());
+    let step = fixer_pass(&env, finishes());
+    assert!(step.to_string().contains("held"), "{step}");
+    let r = env.hall(&env.repo, &["retry", &id, "--reason", "go on"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let item = hall(&env).load_item(id.parse().unwrap()).unwrap();
+    let sorted = hallmark::leftovers::sort(&repo, &item).unwrap();
+    assert_eq!(sorted.ours, ["vendor/lib"]);
+    assert!(sorted.theirs.is_empty());
+}
+
+#[test]
+fn around_returns_the_runs_outcome_when_post_snapshot_fails() {
+    let env = Env::initialized();
+    let (id, wt, _) = fixing_item(&env, "Retry webhooks");
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let item = hall(&env).load_item(id.parse().unwrap()).unwrap();
+    let (out, snap) = hallmark::leftovers::around(&repo, &item, false, || {
+        // Simulate `hall drop` removing the worktree mid-run.
+        std::fs::remove_dir_all(&wt).unwrap();
+        42
+    })
+    .unwrap();
+    assert_eq!(out, 42);
+    assert!(snap.is_err());
+}

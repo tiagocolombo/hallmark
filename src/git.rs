@@ -144,29 +144,74 @@ pub fn dirty_files(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The uncommitted files, each by its exact name; with `new`, untracked ones
-/// too.
-pub fn changed(dir: &Path, new: bool) -> Result<Vec<String>> {
+/// The uncommitted files, each as `(tracked, path)`; with `new`, untracked
+/// ones too.
+pub fn changed_status(dir: &Path, new: bool) -> Result<Vec<(bool, String)>> {
     let untracked = format!("--untracked-files={}", if new { "all" } else { "no" });
     let args = [
         "--no-optional-locks",
         "status",
         "--porcelain",
+        "--no-renames",
         "-z",
         &untracked,
     ];
     let out = run(dir, &args)?;
-    let mut entries = out.split('\0');
     let mut files = Vec::new();
-    while let Some(e) = entries.next() {
+    for e in out.split_terminator('\0') {
         let Some(file) = e.get(3..) else { continue };
-        files.push(file.to_string());
-        // A rename or copy is followed by where it came from.
-        if e.starts_with(['R', 'C']) {
-            entries.next();
-        }
+        let tracked = !e.starts_with("??");
+        files.push((tracked, file.to_string()));
     }
     Ok(files)
+}
+
+/// The uncommitted files, each by its exact name; with `new`, untracked ones
+/// too.
+pub fn changed(dir: &Path, new: bool) -> Result<Vec<String>> {
+    Ok(changed_status(dir, new)?
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect())
+}
+
+/// Hashes `files` in one `git hash-object --no-filters --stdin-paths` process,
+/// returning one object ID per path in the same order. None if git fails or
+/// the count doesn't match.
+pub fn hash_objects(dir: &Path, files: &[&str]) -> Option<Vec<String>> {
+    use std::io::Write;
+    use std::process::Stdio;
+    if files.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut child = command(dir)
+        .args(["hash-object", "--no-filters", "--stdin-paths"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let out = std::thread::scope(|s| {
+        let writer = s.spawn(move || {
+            for f in files {
+                let _ = writeln!(stdin, "{f}");
+            }
+            drop(stdin);
+        });
+        let out = child.wait_with_output();
+        let _ = writer.join();
+        out
+    })
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let hashes: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (hashes.len() == files.len()).then_some(hashes)
 }
 
 pub fn branch_exists(dir: &Path, branch: &str) -> bool {

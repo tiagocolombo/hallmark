@@ -109,16 +109,27 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     let events = repo.hall.read_item(id)?;
     let left = crate::leftovers::sort(repo, item)?;
     if !left.theirs.is_empty() {
-        crate::leftovers::refuse(repo, item, &left.theirs)?;
-        return failed(
+        let cant_hand_over = if left.unreadable.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; `hall retry` can't hand over unreadable paths: {}",
+                left.unreadable.join(", ")
+            )
+        };
+        let res = failed(
             repo,
             id,
             format!(
-                "{LEFT_OVER} ({}){}",
+                "{LEFT_OVER} ({}){}{}",
                 left.theirs.join(", "),
+                cant_hand_over,
                 after_failure(&events)
             ),
-        );
+        )?;
+        let now = repo.hall.load_item(id)?;
+        crate::leftovers::refuse(repo, &now, &left.theirs)?;
+        return Ok(res);
     }
     let ledger = Ledger::from_events(&events);
     repo.hall
@@ -247,7 +258,8 @@ fn run_external(
     let mut env: Vec<(String, String)> = vec![("HALL_ACTOR".into(), ACTOR.into())];
     env.extend(path_with_hall());
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let run = crate::leftovers::around(repo, item, || run_command(&cmd, wt, timeout, &env))?;
+    let (run, snap) =
+        crate::leftovers::around(repo, item, false, || run_command(&cmd, wt, timeout, &env))?;
     let runs = repo.hall.item_runs(id);
     std::fs::create_dir_all(&runs)?;
     let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S");
@@ -255,6 +267,7 @@ fn run_external(
         runs.join(format!("{stamp}-fixer-engine.log")),
         format!("$ {cmd}\n{}\n{}", run.stdout, run.stderr),
     );
+    snap?;
     if let Some(why) = run.failure() {
         // The engine may still have submitted before it failed.
         if repo.hall.load_item(id)?.state != State::Fixing {

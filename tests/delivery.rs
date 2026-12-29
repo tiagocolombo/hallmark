@@ -1362,6 +1362,89 @@ fn uncommitted_changes_are_finished_before_the_rebase() {
 }
 
 #[test]
+fn a_cleanup_run_leaves_the_persons_words_for_the_rebase_run() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (id, wt) = waits_for_a_rebase(&env, &gh);
+    std::fs::write(wt.join("README.md"), "by hand\n").unwrap();
+    let step = pass(&env, &gh, "delivery", json!([]));
+    assert!(step["what"].as_str().unwrap().contains("held"), "{step}");
+    let r = env.hall(
+        &env.repo,
+        &[
+            "retry",
+            &id,
+            "--reason",
+            "when you rebase, keep main's retry.rs",
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let commits =
+        json!([{"role": "fixer", "run": ["git commit -qam 'Finish it'"], "result": "done"}]);
+    let step = pass(&env, &gh, "delivery", commits);
+    assert!(
+        step["what"].as_str().unwrap().contains("rebased next"),
+        "{step}"
+    );
+    // Words must still be pending for the rebase run.
+    assert!(
+        events(&env, &id, "reasons_delivered").is_empty(),
+        "clean-up run must not consume the person's words"
+    );
+    let step = pass(&env, &gh, "delivery", resolving_run());
+    assert!(
+        step["what"].as_str().unwrap().contains("sent to review"),
+        "{step}"
+    );
+    let prompt = last_prompt(&env);
+    assert!(
+        prompt.contains("when you rebase, keep main's retry.rs"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_pr_comment_fix_already_committed_goes_to_review_after_cleanup() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    remote_with_main(&env);
+    let (id, wt, sha) = hallmarked_item(&env, "Retry webhooks");
+    pass(&env, &gh, "shipper", json!([]));
+    let comments = json!([{"author": {"login": "ana"}, "authorAssociation": "MEMBER", "body": "Cap retries at 6.", "createdAt": at(1)}]);
+    pr_with(&gh, "OPEN", "MERGEABLE", &sha, json!([]), comments);
+    pass(&env, &gh, "delivery-watch", json!([]));
+    assert_eq!(state(&env, &id), "development");
+
+    // First run commits the fix but leaves a new scratch file behind.
+    let first = json!([{
+        "role": "fixer",
+        "files": {"retry.rs": "fn retry() {\n    deliver_at_most(6);\n}\n", "repro.txt": "scratch\n"},
+        "run": ["git add retry.rs", "git commit -qm 'Cap retries at 6'"],
+        "result": "fixed"
+    }]);
+    let step = pass(&env, &gh, "delivery", first);
+    assert!(
+        step["what"].as_str().unwrap().contains("uncommitted"),
+        "{step}"
+    );
+    assert_eq!(state(&env, &id), "development");
+
+    // Second run deletes the scratch file and commits nothing new.
+    let second = json!([{
+        "role": "fixer",
+        "run": ["rm repro.txt"],
+        "result": "cleaned up"
+    }]);
+    let step = pass(&env, &gh, "delivery", second);
+    assert!(
+        step["what"].as_str().unwrap().contains("sent to review"),
+        "{step}"
+    );
+    assert_eq!(state(&env, &id), "checks");
+    assert!(!wt.join("repro.txt").exists());
+}
+
+#[test]
 fn a_new_file_alone_is_finished_before_the_rebase() {
     let env = Env::initialized();
     let gh = fake_gh(&env);

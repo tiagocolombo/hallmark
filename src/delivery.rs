@@ -260,7 +260,6 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         );
     }
     if !left.theirs.is_empty() {
-        crate::leftovers::refuse(repo, item, &left.theirs)?;
         // Held as what the item was doing, so the inbox explains the right
         // problem.
         let kind = if item.rebase.is_some() {
@@ -270,18 +269,28 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         } else {
             HoldKind::CiFailed
         };
-        return hold(
+        let hand_over = if left.unreadable.is_empty() {
+            format!("Commit or undo them, or `hall retry {id}` hands them to the next run")
+        } else {
+            format!(
+                "Commit or undo them (`hall retry {id}` can't hand over unreadable paths: {})",
+                left.unreadable.join(", ")
+            )
+        };
+        let res = hold(
             repo,
             id,
             kind,
             format!(
                 "the worktree has uncommitted changes ({}); they aren't the Delivery office's \
-                 to commit. Commit or undo them, or `hall retry {id}` hands them to the next \
-                 run{}",
+                 to commit. {hand_over}{}",
                 left.theirs.join(", "),
                 crate::fixer::after_failure(&events)
             ),
-        );
+        )?;
+        let now = repo.hall.load_item(id)?;
+        crate::leftovers::refuse(repo, &now, &left.theirs)?;
+        return Ok(res);
     }
     // Conflicts first: comments and CI are addressed on top of the current
     // base.
@@ -537,6 +546,7 @@ fn address(
             nothing: "the dev run changed nothing for the PR's comments",
             hold: HoldKind::Feedback,
             note: "addresses the PR's comments",
+            deliver_words: true,
         },
     )
 }
@@ -613,6 +623,7 @@ fn fix_ci(
             nothing: "the dev run changed nothing for the PR's failing CI",
             hold: HoldKind::CiFailed,
             note: "fixes the PR's failing CI",
+            deliver_words: true,
         },
     )
 }
@@ -656,6 +667,7 @@ fn finish(
             nothing: "the dev run changed nothing",
             hold: HoldKind::Conflict,
             note: "finished uncommitted changes",
+            deliver_words: false,
         },
     )
 }
@@ -793,6 +805,9 @@ struct Task {
     hold: HoldKind,
     /// The `ready` note when it committed.
     note: &'static str,
+    /// Whether this run consumes the person's pending words (false for a
+    /// pre-rebase clean-up run, so the rebase run gets them too).
+    deliver_words: bool,
 }
 
 /// A headless dev run in the item's worktree that may edit, commit and run
@@ -848,7 +863,9 @@ fn dev_run(
             )));
         }
         Metered::Done(outcome) => {
-            crate::words::delivered(repo, id, ACTOR, words.as_ref(), events)?;
+            if task.deliver_words {
+                crate::words::delivered(repo, id, ACTOR, words.as_ref(), events)?;
+            }
             outcome
                 .result
                 .as_ref()
@@ -876,9 +893,9 @@ fn dev_run(
         )));
     }
     let head = git::head(wt)?;
-    // A CI fix can be on the branch already, not yet on the PR: a run that
-    // finds nothing to add sends that one to review.
-    let ahead = item.ci_fix.is_some()
+    // A fix for CI or PR comments can be on the branch already, not yet on
+    // the PR: a run that finds nothing to add sends that one to review.
+    let ahead = (item.ci_fix.is_some() || item.feedback.is_some())
         && item
             .pr_head
             .as_ref()

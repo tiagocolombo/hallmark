@@ -452,12 +452,6 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
         .per_item
         .as_deref()
         .and_then(crate::budget::Cap::parse);
-    // Letting go of an item stopped over uncommitted changes hands them to the
-    // next run (ADR 0105). Before the hold lifts, so the daemon can't get in
-    // first.
-    if item.hold.is_some() {
-        crate::leftovers::release(&repo, &item)?;
-    }
     // A grant is in weighted tokens: it raises a token `per_item` only.
     let (per_item, dollar_cap) = match per_item {
         Some(crate::budget::Cap::Tokens(t)) => (Some(t), false),
@@ -504,6 +498,9 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
         }
         match item.state {
             State::Escalated => {
+                if item.hold.is_some() {
+                    crate::leftovers::release(&repo, item)?;
+                }
                 let mut events = vec![ev(
                     &actor,
                     Some(item.id),
@@ -535,6 +532,7 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
             // A hold (budget, run_failed, ship_failed, other) is lifted; the
             // item stays where it is and the loop picks it up again (ADR 0016).
             _ if item.hold.is_some() => {
+                crate::leftovers::release(&repo, item)?;
                 let granted = if budget_hold {
                     tokens.or(per_item)
                 } else {
