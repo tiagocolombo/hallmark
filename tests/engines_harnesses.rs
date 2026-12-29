@@ -58,6 +58,29 @@ api_key_env = "TEST_DOCTOR_KEY"
     assert_eq!(doctor_engine(&report, "repo")["ok"], false);
     assert!(!env.repo.join("started").exists());
     assert!(server.try_recv().unwrap().is_none());
+
+    // `hall setup --defaults` runs `hall init` before `hall doctor`; that
+    // automatic initialization must not trust a cloned `.hallmark.toml`.
+    let setup_out = env
+        .std_cmd(&env.repo)
+        .env("HOME", &env.root)
+        .env("TEST_DOCTOR_KEY", "private")
+        .args([
+            "setup",
+            "--defaults",
+            "--no-daemon",
+            "--no-notify",
+            "--no-statusline",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        setup_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup_out.stdout)
+    );
+    assert!(!env.repo.join("started").exists());
+    assert!(server.try_recv().unwrap().is_none());
 }
 
 #[cfg(unix)]
@@ -86,6 +109,20 @@ fn doctor_engine_failed_version_and_custom_limit_need_repairs() {
     let custom = doctor_engine(&report, "mine");
     assert_eq!(custom["ok"], false);
     assert_eq!(custom["detail"], "credits exhausted");
+
+    // A custom adapter returning a JSON array containing a suspension message
+    // must still be caught (only successful API model catalogues skip arrays).
+    fs::write(&stub, "#!/bin/sh\necho '[\"account suspended\"]'\n").unwrap();
+    let out = env
+        .std_cmd(&env.repo)
+        .env("HALL_CLAUDE", "/usr/bin/false")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&out.stdout).unwrap();
+    let custom = doctor_engine(&report, "mine");
+    assert_eq!(custom["ok"], false);
+    assert_eq!(custom["detail"], "account suspended");
 }
 
 #[test]
@@ -128,6 +165,68 @@ base_url = "http://{}"
             .iter()
             .any(|c| c["name"] == "gemini")
     );
+    handle.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_engine_cooldown_isolated_between_cli_and_same_named_api() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::initialized();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let stub = env.root.join("gemini");
+    fs::write(&stub, "#!/bin/sh\necho v1\n").unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        format!(
+            r#"[roles.fix]
+engine = "gemini"
+[roles.review]
+model = "api:gemini/model"
+[engines.providers.gemini]
+base_url = "http://{}"
+"#,
+            server.server_addr()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        env.repo.join(".git/hallmark/engine-limits.json"),
+        r#"{"limits":{"gemini":"2099-01-01T00:00:00Z"},"last":{}}"#,
+    )
+    .unwrap();
+    let handle = std::thread::spawn(move || {
+        let req = server
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.url(), "/models");
+        req.respond(tiny_http::Response::from_string(r#"{"data":[]}"#))
+            .unwrap();
+    });
+    let home = env.root.join("empty-home");
+    let out = env
+        .std_cmd(&env.repo)
+        .env("HALL_GEMINI", &stub)
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", &home)
+        .env_remove("GEMINI_API_KEY")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&out.stdout).unwrap();
+    let cli = doctor_engine(&report, "gemini");
+    assert_eq!(cli["ok"], false, "{cli}");
+    assert!(
+        cli["detail"]
+            .as_str()
+            .unwrap()
+            .contains("rate-limited until 2099-01-01"),
+        "{cli}"
+    );
+    let api = doctor_engine(&report, "api:gemini");
+    assert_eq!(api["ok"], true, "{api}");
     handle.join().unwrap();
 }
 

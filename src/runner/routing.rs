@@ -860,4 +860,28 @@ mod tests {
                 .all(|r| r.status == "exhausted" && r.until == Some(until))
         );
     }
+
+    #[test]
+    fn configured_engines_isolates_cooldown_between_cli_and_same_named_api() {
+        let (_tmp, mut repo) = init_repo();
+        repo.config = crate::config::Config::parse(
+            r#"[roles.fix]
+engine = "gemini"
+[roles.review]
+model = "api:gemini/model"
+[engines.providers.gemini]
+base_url = "http://127.0.0.1:1"
+"#,
+        )
+        .unwrap();
+        let until = crate::worker::now() + SignedDuration::from_mins(30);
+        update(&repo.hall, |s| {
+            s.limits.insert("gemini".into(), until);
+        });
+        let engines = configured_engines(Some(&repo));
+        let cli = &engines[&EngineProbe::Cli("gemini".into())];
+        let api = &engines[&EngineProbe::Api("gemini".into())];
+        assert_eq!(cli.until, Some(until));
+        assert_eq!(api.until, None);
+    }
 }

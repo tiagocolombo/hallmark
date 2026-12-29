@@ -82,9 +82,6 @@ pub(super) fn blocked(text: &str) -> Option<Problem> {
 }
 
 fn account_status(status: &Value, text: &str, retry: Option<jiff::Timestamp>) -> Option<Problem> {
-    if status.is_array() {
-        return None;
-    }
     let message = if status.is_object() {
         ["status", "message", "error", "code"]
             .iter()
@@ -275,7 +272,8 @@ fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
                 .or_else(|| jiff::Timestamp::try_from(httpdate::parse_http_date(s).ok()?).ok())
         })
         .or_else(|| retry_delay(&json).and_then(after));
-    if let Some(problem) = account_status(&json, &body, retry) {
+    let model_catalogue = matches!(code, 200..=299) && !openrouter && json.is_array();
+    if !model_catalogue && let Some(problem) = account_status(&json, &body, retry) {
         return Err(problem);
     }
     let listed = if openrouter {

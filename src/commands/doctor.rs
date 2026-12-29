@@ -338,6 +338,14 @@ fn extensions_check(repo: &Repo) -> Option<Check> {
 }
 
 pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
+    doctor_with_repo_probes(cwd, a, true)
+}
+
+pub(crate) fn doctor_with_repo_probes(
+    cwd: &Path,
+    a: DoctorArgs,
+    allow_repo_probes: bool,
+) -> Result<Response> {
     let mut checks = Vec::new();
 
     // Being behind isn't unhealthy: the detail says what's newer.
@@ -373,8 +381,16 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
     }
     let repo = Repo::discover(cwd);
     // A clone can supply executable paths and endpoints that receive user keys.
-    // Until local initialization, only probe the default Claude CLI.
-    let trusted = repo.as_ref().ok().filter(|r| r.initialized());
+    // Until local initialization (and outside `hall setup`'s automatic first-time
+    // init, or from an untrusted linked worktree), only probe the default Claude CLI.
+    let trusted = repo.as_ref().ok().filter(|r| {
+        allow_repo_probes
+            && r.initialized()
+            && r.config_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .is_none_or(|d| d == r.main_root)
+    });
     let default = crate::config::Config::default();
     let config = trusted.map_or(&default, |r| &r.config);
     for (probe, status) in crate::runner::routing::configured_engines(trusted) {

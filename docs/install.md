@@ -107,7 +107,14 @@ That one command does every step and reports each one; it is safe to repeat:
    channel yet, with how to subscribe.
 8. **`hall doctor`**, whose fixes go in `next`. Text and JSON show Claude
    and each engine selected by a role, vendor, budget or fallback once,
-   plus every declared custom CLI and API provider.
+   plus every declared custom CLI and API provider. Repository-defined
+   engines are probed only once the repository is initialized (`hall init`);
+   in an uninitialized checkout, `hall doctor` checks only Claude, and when
+   `hall setup` initializes a repository for the first time, its built-in
+   `hall doctor` step also checks only Claude so a newly cloned
+   `.hallmark.toml` cannot run custom commands or send keys before you
+   review it. Run `hall doctor` afterwards to probe the repository's
+   configured engines.
 
    Doctor checks CLI versions and sign-in status (saved credentials for
    Gemini and OpenCode). A CLI that answers but whose sign-in can't be told
