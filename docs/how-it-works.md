@@ -21,7 +21,10 @@ and `hall web` read (ADR 0080).
   **foundation** (the stack the brief names, or the simplest that suits it,
   something that starts, and its tests), and everything else waits for it.
   Nothing is created until `hall plan apply`. If planning fails, the project
-  and the brief stay, and the same command plans it again.
+  and the brief stay, and the same command plans it again. Before the Builder
+  starts on the foundation, the Architect picks the stack, and its design note
+  is committed as `docs/stack.md`
+  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
 - `hall project add <path>` registers a repository you have; `hall init` in
   a repository registers it too.
 - Each project records where finished work goes (`target`: `local`, merged
@@ -54,7 +57,7 @@ and `hall web` read (ADR 0080).
 | Room | What happens there | Who works there |
 | --- | --- | --- |
 | Front Desk | A request is planned against the open items: the Product Manager writes what done means, and the Lead makes it a new item (with a branch and a worktree), adds it to an open item, follows one up, or finds it already covered | `hall new`, `hall adopt`; the Product Manager and the Lead |
-| Workshop | You and the dev agent build it; each bench is a worktree. With `builder = true`, a headless run builds an item no session works on ([The Builder](configuration.md#the-builder)) | your Claude Code session, or the Builder |
+| Workshop | You and the dev agent build it; each bench is a worktree. With `builder = true`, a headless run builds an item no session works on ([The Builder](configuration.md#the-builder)) | your Claude Code session, or the Builder; first the Architect, on a new project's foundation |
 | Your Office | Questions, "looks done?", escalations: your inbox | you (`hall inbox`) |
 | Post Room | Every handoff passes through and is recorded | the `hall` CLI, the watchman |
 | Records | The journal: every prompt, commit, check, verdict and decision | `hall log` |

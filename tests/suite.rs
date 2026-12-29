@@ -9,6 +9,7 @@ mod common;
 mod accept;
 #[cfg(unix)]
 mod adopt;
+mod architect;
 mod assayer;
 mod backlog;
 mod brief;

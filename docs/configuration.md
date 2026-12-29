@@ -412,6 +412,14 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
 - **Off by default**, since it spends model usage with nobody watching.
   `hall project new` turns it on in the project it makes, with
   `per_item = "2M"`; `hall init` and `hall project add` leave it off.
+- **A new project's first item:** before the Builder starts on the foundation
+  of a brief's plan, the Architect, a read-only run, picks the stack (the one
+  the brief names, or the simplest that suits it). Hallmark commits its design
+  note to the item's branch as `docs/stack.md`, and the Builder builds on it.
+  It runs under `[budget.intake]` ($0.50 per run by default), and not again
+  once the note is committed. A foundation that already has code gets no run,
+  and neither does any other item or a repository you added
+  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
 - **You can take over:** open a Claude Code session in the item's worktree
   while the Builder works on it, and its run stops within seconds. Its commits
   stay on the branch, and what it hadn't committed stays in the worktree. It
@@ -807,7 +815,8 @@ max_usd = 1.50
 ```
 
 Each role has a table with the same keys: `[budget.review]`, `[budget.fix]`,
-`[budget.intake]` (the Front Desk: the Product Manager and the Lead),
+`[budget.intake]` (the Front Desk: the Product Manager and the Lead; and the
+Architect),
 `[budget.librarian]` and `[budget.build]` (the Builder). A table's
 `model` wins over `<role>_model`, and its `fallback` is used when `model` is
 unavailable (a run that fails fast without tokens is retried once with it) or
@@ -820,7 +829,7 @@ Every run has a per-run cap, `max_usd`, passed to Claude as
 | --- | --- |
 | `[budget.review]` | 6.00 |
 | `[budget.fix]` | 2.00 |
-| `[budget.intake]` | 0.50 (each of its two runs) |
+| `[budget.intake]` | 0.50 (each run) |
 | `[budget.librarian]` | 0.20 |
 | `[budget.build]` | 5.00 |
 

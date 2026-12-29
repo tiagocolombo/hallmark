@@ -45,6 +45,14 @@ pub const FILES: &[(&str, &str)] = &[
     ),
     ("agents/fixer.md", include_str!("../plugin/agents/fixer.md")),
     (
+        "agents/architect.md",
+        include_str!("../plugin/agents/architect.md"),
+    ),
+    (
+        "schemas/architect.json",
+        include_str!("../plugin/schemas/architect.json"),
+    ),
+    (
         "agents/builder.md",
         include_str!("../plugin/agents/builder.md"),
     ),

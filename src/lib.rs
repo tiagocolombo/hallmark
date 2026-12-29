@@ -5,6 +5,7 @@
 //! isn't a terminal, a `next` list in every reply, errors as data with
 //! documented exit codes.
 
+pub mod architect;
 pub mod assayer;
 pub mod autopilot;
 pub mod backlog;
