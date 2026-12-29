@@ -344,9 +344,9 @@ fn foreign_questions_restart_with_the_request_and_answer() {
     let qid = ask.json["qid"].as_str().unwrap();
     hook(
         &env,
-        &["post-tool-use", "--engine", "codex"],
+        &["post-tool-use", "--engine", "gemini"],
         json!({
-            "session_id":"foreign", "cwd":p(&wt), "tool_name":"Bash",
+            "session_id":"foreign","cwd":p(&wt), "tool_name":"Bash",
             "tool_input":{"command":"hall ask which"}, "tool_response":ask.stdout
         }),
         &[],
@@ -364,7 +364,7 @@ fn foreign_questions_restart_with_the_request_and_answer() {
     let calls = env.fake_calls();
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
-    assert_eq!(call["engine"], "codex");
+    assert_eq!(call["engine"], "gemini");
     assert!(call.get("resume").is_none());
     assert_eq!(p(Path::new(call["cwd"].as_str().unwrap())), p(&wt));
     for expected in [&id, "question", "which?", "blue"] {
@@ -379,6 +379,105 @@ fn foreign_questions_restart_with_the_request_and_answer() {
             .any(|e| e["event"] == "answer_delivered" && e["session"] == "foreign")
     );
     assert!(env.hall(&wt, &["log", &id]).stdout.contains("blue"));
+}
+
+fn resume_tick(env: &Env) -> Value {
+    let script = env.script(json!([{"role":"resume"}]));
+    let run = env.hall_fake(
+        &env.repo,
+        &script,
+        &["daemon", "run", "--once", "--only", "resume"],
+    );
+    run.json["steps"][0]["progress"].clone()
+}
+
+#[test]
+fn answers_no_run_may_take_are_left_for_you() {
+    let env = Env::initialized();
+    let (_, wt) = env.new_item("question");
+    // Codex can't commit for an item; nothing else knows a repo question.
+    let asked = [
+        ("codex", &wt, "which colour?"),
+        ("codex", &wt, "which size?"),
+        ("gemini", &env.repo, "Delete the old migrations?"),
+        ("opencode", &env.repo, "Drop the table?"),
+    ];
+    let mut qids = Vec::new();
+    for (engine, dir, text) in asked {
+        let ask = env.hall(dir, &["ask", text]);
+        qids.push(ask.json["qid"].as_str().unwrap().to_string());
+        hook(
+            &env,
+            &["post-tool-use", "--engine", engine],
+            json!({
+                "session_id":engine, "cwd":p(dir), "tool_name":"Bash",
+                "tool_input":{"command":"hall ask x"}, "tool_response":ask.stdout
+            }),
+            &[],
+        );
+    }
+    for qid in &qids {
+        assert_eq!(env.hall(&env.repo, &["answer", qid, "yes"]).code, 0);
+    }
+    for _ in &qids {
+        assert_eq!(resume_tick(&env), "worked");
+    }
+    assert_eq!(resume_tick(&env), "idle");
+    assert!(env.fake_calls().is_empty());
+    let inbox = env.hall(&env.repo, &["inbox"]).stdout;
+    // Each answer is shown, though two share a session.
+    for qid in &qids {
+        assert!(
+            inbox.contains(&format!("{qid} is answered: yes")),
+            "{inbox}"
+        );
+    }
+    assert!(
+        inbox.contains("return to your Codex session codex"),
+        "{inbox}"
+    );
+    assert!(!inbox.contains("claude --resume"), "{inbox}");
+}
+
+#[test]
+fn antigravity_questions_resume_the_conversation() {
+    let env = Env::initialized();
+    let (_, wt) = env.new_item("question");
+    let step = json!({ "conversationId": "agy", "workspacePaths": [p(&wt)], "stepIdx": 4,
+        "toolCall": { "name": "run_command",
+            "args": { "CommandLine": "hall ask 'Is it \"blue\"?'", "Cwd": p(&wt) } } });
+    hook(&env, &["PreToolUse"], step, &[]);
+    let ask = env.hall(&wt, &["ask", "Is it \"blue\"?"]);
+    let qid = ask.json["qid"].as_str().unwrap();
+    // PostToolUse carries neither the command nor what it printed.
+    hook(
+        &env,
+        &["PostToolUse"],
+        json!({ "conversationId": "agy", "workspacePaths": [p(&wt)], "stepIdx": 4 }),
+        &[],
+    );
+    assert_eq!(env.hall(&wt, &["answer", qid, "yes"]).code, 0);
+    assert_eq!(resume_tick(&env), "worked");
+    let calls = env.fake_calls();
+    assert_eq!(calls[0]["engine"], "antigravity");
+    assert_eq!(calls[0]["resume"], "agy");
+}
+
+#[test]
+fn other_engines_notifications_offer_no_claude_command() {
+    let env = Env::initialized();
+    hook(
+        &env,
+        &["Notification", "--engine", "gemini"],
+        json!({ "session_id": "gem", "cwd": p(&env.repo), "message": "May I?" }),
+        &[],
+    );
+    let inbox = env.hall(&env.repo, &["inbox", "--notices"]).stdout;
+    assert!(
+        inbox.contains("return to your Gemini CLI session gem"),
+        "{inbox}"
+    );
+    assert!(!inbox.contains("claude --resume"), "{inbox}");
 }
 
 #[test]

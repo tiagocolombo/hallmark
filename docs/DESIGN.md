@@ -408,7 +408,7 @@ $ echo $?
 | `hall retry [<id>] --reason [--tokens <n>]` | Allows an escalated item one more round, or releases a held item. When it was stopped over uncommitted changes, those files, as they are then, go to the next run (ADR 0105). A budget hold also grants that item another `per_item` (or `--tokens`); the budget is unchanged. |
 | `hall propose-ready [<id>] --summary [--why] [--how] [--tested] [--revert] [--ask]` | The agent says the work is done: straight to review when nothing is left to confirm, else (or with `--ask`) it waits for you. The flags are the PR description's What, Why, How, Testing and How to revert (ADR 0039, 0057). An item with acceptance criteria is refused (`USAGE`, exit 2) until `--tested` says how each is met (ADR 0068). Refused like `ready` while a rebase is pending and the branch isn't on its base (ADR 0043). |
 | `hall ask <q> [--item] [--options] [--default] [--wait] [--session]` | Records a question. |
-| `hall answer <qid> <answer>` | Records the answer; the daemon resumes the asking session with it (Claude Code, Antigravity), or starts a new run of that engine with the request and the answer (Codex, Gemini CLI, OpenCode). |
+| `hall answer <qid> <answer>` | Records the answer; the daemon resumes the asking session with it (Claude Code, Antigravity), or starts a new run of that engine with the request and the answer (Gemini CLI and OpenCode, on an item). Otherwise (Codex, or a question about no item) the inbox asks you to pass the answer to the session. |
 | `hall usage [--by item\|room\|role\|model\|day] [--since] [--item]` | Shows tokens and list-price cost. |
 | `hall reindex` | Rebuilds the SQLite index from the journals. |
 | `hall help --json`, `hall schema <cmd>` | Self-description for agents. |

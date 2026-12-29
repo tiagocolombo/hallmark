@@ -408,7 +408,9 @@ pub fn status(tool: Tool, exe: &Path, installed: bool) -> Integration {
     }
     let ok = parts.iter().all(|p| p.state == "ok");
     // Setup keeps a disabled server disabled, so it is no fix for one.
-    let fixable = parts.iter().any(|p| p.state != "ok" && p.state != "disabled");
+    let fixable = parts
+        .iter()
+        .any(|p| p.state != "ok" && p.state != "disabled");
     Integration {
         engine: tool.name().into(),
         ok,

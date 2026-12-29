@@ -993,23 +993,26 @@ impl Ctx {
             }
         }
         // `hall ask` → remember which session to resume with the answer.
-        if mentions(&cmd, &["ask"])
-            && let Some(qid) = reply
+        if mentions(&cmd, &["ask"]) {
+            let asked = match reply
                 .as_ref()
-                .and_then(|v| v.get("qid"))
-                .and_then(Value::as_str)
-        {
-            let item = reply
-                .as_ref()
-                .and_then(|v| v.get("item"))
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse().ok());
-            if self.session_id().is_some() {
+                .and_then(|v| Some((v, v.get("qid")?.as_str()?)))
+            {
+                Some((v, qid)) => {
+                    let item = v.get("item").and_then(Value::as_str);
+                    Some((qid.to_string(), item.and_then(|s| s.parse().ok())))
+                }
+                None if self.harness == Harness::Antigravity => self.asked(&cmd)?,
+                None => None,
+            };
+            if let Some((qid, item)) = asked
+                && self.session_id().is_some()
+            {
                 self.record(
                     item,
                     "hook",
                     Body::QuestionSession {
-                        qid: qid.to_string(),
+                        qid,
                         engine: (self.harness != Harness::Claude).then_some(self.harness),
                     },
                 )?;
@@ -1043,6 +1046,34 @@ impl Ctx {
                         fixes: vec![],
                     },
                 )?;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Antigravity doesn't say what `hall ask` printed: the newest open
+    /// question without a session whose words are in the command.
+    fn asked(&self, cmd: &str) -> Result<Option<(String, Option<ItemId>)>> {
+        // Quoting differs between the command line and the journal.
+        let plain = |s: &str| s.replace(['\'', '"', '\\'], "");
+        let cmd = plain(cmd);
+        let ix = self.repo.index()?;
+        let mut stmt = ix.conn().prepare(
+            "SELECT qid, item, text FROM questions
+             WHERE answer IS NULL AND (session IS NULL OR session = '')
+             ORDER BY asked_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (qid, item, text) = row?;
+            if cmd.contains(&plain(&text)) {
+                return Ok(Some((qid, item.and_then(|s| s.parse().ok()))));
             }
         }
         Ok(None)
@@ -1114,12 +1145,13 @@ impl Ctx {
             .input
             .message
             .clone()
-            .unwrap_or_else(|| "Claude Code needs you".into());
+            .unwrap_or_else(|| format!("{} needs you", self.harness.label()));
         self.record(
             item,
             "hook",
             Body::Notification {
                 message,
+                engine: (self.harness != Harness::Claude).then_some(self.harness),
                 notification_type: self.input.notification_type.clone(),
             },
         )?;

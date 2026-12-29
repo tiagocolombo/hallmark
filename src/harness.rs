@@ -33,6 +33,19 @@ pub enum Harness {
     OpenCode,
 }
 
+impl Harness {
+    /// The tool's name, as you know it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude Code",
+            Harness::Antigravity => "Antigravity",
+            Harness::Codex => "Codex",
+            Harness::Gemini => "Gemini CLI",
+            Harness::OpenCode => "OpenCode",
+        }
+    }
+}
+
 const SHELLS: &[&str] = &[
     "Bash",
     "bash",

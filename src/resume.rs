@@ -35,6 +35,10 @@ pub const RESUME_TIMEOUT_SECS: u64 = 1200;
 /// The `notification_type` that marks a resume Hallmark gave up on.
 pub const GAVE_UP: &str = "resume_failed";
 
+/// The `notification_type` of an answer no run may take to its session: you
+/// pass it on. Unlike [`GAVE_UP`], it settles only the question it names.
+pub const HANDED_BACK: &str = "answer_handed_back";
+
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
     let ix = repo.index()?;
@@ -209,6 +213,13 @@ pub fn pending_from(q: &QuestionRow, events: &[Event]) -> Option<Pending> {
                 failures = 0;
             }
             Body::AnswerDelivered { qid } if *qid == q.qid => return None,
+            Body::Notification {
+                message,
+                notification_type: Some(t),
+                ..
+            } if t == HANDED_BACK && message.starts_with(&format!("{} ", q.qid)) => {
+                return None;
+            }
             // Given up: the session is filed as waiting for you.
             Body::Notification {
                 notification_type: Some(t),
@@ -286,6 +297,17 @@ fn gated_words(
     Some((w, events))
 }
 
+/// Whether no run may carry the answer. Codex's sandbox can't commit or
+/// submit what such a run would do (ADR 0099), and without an item, a tool
+/// that can't resume a session would start knowing only the answer.
+fn handed_back(p: &Pending) -> bool {
+    match p.engine {
+        Harness::Claude | Harness::Antigravity => false,
+        Harness::Codex => true,
+        Harness::Gemini | Harness::OpenCode => p.q.item.is_none(),
+    }
+}
+
 /// The resume run: in the item's worktree when it still exists, else the
 /// main checkout. Claude Code finds a session by its ID from any directory
 /// (checked 2026-10-09), and the worktree is where the item's work is.
@@ -343,6 +365,30 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     let Some(p) = pending(repo, ix)?.into_iter().next() else {
         return Ok(None);
     };
+    if handed_back(&p) {
+        let tool = p.engine.label();
+        record(
+            repo,
+            p.q.item,
+            Some(&p.session),
+            Body::Notification {
+                message: format!(
+                    "{} is answered: {} (\"{}\"). Hallmark doesn't start a {tool} run for it: \
+                     pass the answer to your {tool} session.",
+                    p.q.qid,
+                    p.answer,
+                    crate::output::clip(&p.q.text, 60),
+                ),
+                engine: Some(p.engine),
+                notification_type: Some(HANDED_BACK.into()),
+            },
+        )?;
+        return Ok(Some(Progress::worked(format!(
+            "answer left for you to pass on: {} {}",
+            label(p.q.item),
+            p.q.qid
+        ))));
+    }
     let said = gated_words(repo, &p);
     let req = request(repo, &p)?;
     let what = format!(
@@ -397,6 +443,7 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
                         p.answer,
                         failure.describe()
                     ),
+                    engine: (p.engine != Harness::Claude).then_some(p.engine),
                     notification_type: Some(GAVE_UP.into()),
                 },
             )?;
@@ -497,6 +544,7 @@ mod tests {
         // Given up for this session.
         let gave_up = ev(Body::Notification {
             message: "x".into(),
+            engine: None,
             notification_type: Some(GAVE_UP.into()),
         })
         .with_session(Some("s-1".into()));

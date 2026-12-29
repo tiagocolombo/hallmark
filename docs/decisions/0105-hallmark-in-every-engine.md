@@ -34,8 +34,11 @@ CLI nothing.
   directory with you, so a same-named skill without Hallmark's mark stops the
   setup.
 - **Answers reach the engine that asked.** Claude Code and Antigravity resume
-  the session. Codex, Gemini CLI and OpenCode start a new run with the item's
-  request and the answer.
+  the session. Antigravity's hooks don't say what `hall ask` printed, so the
+  question is linked by its words. Gemini CLI and OpenCode start a new run with
+  the item's request and the answer. No run starts for Codex, whose sandbox
+  can't commit or submit its work (ADR 0099), or for their questions about no
+  item, which would have no context: the inbox asks you to pass the answer on.
 - **The web app** may run `hall setup <engine>`, and no other setup.
 
 ## Consequences

@@ -382,9 +382,13 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         engine: Option<crate::harness::Harness>,
     },
-    /// Claude Code's Notification hook: a session needs you.
+    /// A session needs you: a coding tool's notification, or an answer
+    /// Hallmark couldn't take to it.
     Notification {
         message: String,
+        /// The session's tool, when it isn't Claude Code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<crate::harness::Harness>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notification_type: Option<String>,
     },

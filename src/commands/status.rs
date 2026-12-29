@@ -634,7 +634,7 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
             (why, ev, acts)
         }
         "session_waiting" => (
-            "A Claude Code session waits for you: a permission prompt, or a reply.".into(),
+            "A coding session waits for you: a permission prompt, or a reply.".into(),
             vec![],
             entry
                 .answer_with
