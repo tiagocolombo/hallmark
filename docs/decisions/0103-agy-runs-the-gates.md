@@ -56,7 +56,8 @@ command's program, count wherever they stand, since the typed line may print
 more after them. Another shell line counts only as the last one. A test that
 prints "operation not permitted" while failing isn't a refusal.
 A sandbox refusal counts when the command is typed some other way too, if its
-program is one that a permitted command starts with.
+program is one that a permitted command starts with. A retry that `agy` denies
+ran nothing, so it clears no earlier refusal.
 
 ## Unverified
 

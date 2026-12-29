@@ -303,16 +303,23 @@ fn sandbox_refusal<'a>(output: &'a str, programs: &[&str]) -> Option<&'a str> {
             programs.iter().any(|p| Path::new(p).file_name() == name)
         })
     };
-    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    let lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
     let last = lines.clone().next_back()?;
-    lines.rfind(|line| {
+    // As nix and cargo print it: a test's own `Error:` isn't theirs.
+    let error = |line: &str| line.starts_with("error:");
+    let first_error = lines.clone().position(error);
+    let refusal = |(at, line): &(usize, &str)| {
         let l = line.to_ascii_lowercase();
-        l.starts_with("operation not permitted (os error 1)")
+        // Cargo's cause, under its own error.
+        (l.starts_with("operation not permitted (os error 1)")
+            && first_error.is_some_and(|e| e < *at))
             || (l.contains("operation not permitted")
-                && (l.starts_with("error:")
+                && (error(line)
                     || (SHELLS.iter().any(|p| l.starts_with(p))
                         && (*line == last || names_one(line)))))
-    })
+    };
+    let found = lines.enumerate().filter(refusal).last();
+    found.map(|(_, line)| line)
 }
 
 /// Notes in `blocked` whether a finished tool call was a gate the sandbox or
@@ -350,6 +357,9 @@ fn note_gate<'a>(req: &'a RunRequest, blocked: &mut BTreeMap<&'a str, String>, i
                 blocked.insert(key, why.to_string());
             }
         }
+        // `agy` denied this spelling, so nothing ran and the note stands.
+        None if text("error")
+            .is_some_and(|e| e.to_ascii_lowercase().starts_with("permission denied")) => {}
         None => {
             for key in gate.into_iter().chain(programs) {
                 blocked.remove(key);
@@ -1654,6 +1664,22 @@ mod tests {
                 "output",
                 "/bin/sh: /Users/me/.last-check: Operation not permitted\n42 passed\n",
             )],
+            // A test's own error, as Rust's harness and Node print them.
+            vec![(
+                TEST,
+                "output",
+                "Error: Os { code: 1, message: \"Operation not permitted\" }\n41 passed; 1 failed",
+            )],
+            vec![(
+                TEST,
+                "output",
+                "Error: EPERM: operation not permitted, mkdir '/x'\n42 passing",
+            )],
+            vec![(
+                TEST,
+                "output",
+                "Operation not permitted (os error 1)\n42 passed",
+            )],
         ] {
             let o = after_calls(&req, &calls);
             assert!(o.failure.is_none(), "{calls:?}: {:?}", o.failure);
@@ -1663,6 +1689,15 @@ mod tests {
         let lock = "error: opening lock file '/x.lock': Operation not permitted";
         let o = after_calls(&req, &[(TEST, "output", lock), (&retried, "output", "ok")]);
         assert!(o.failure.is_none(), "{:?}", o.failure);
+        // A retry `agy` denies ran nothing: alone it is no failure, and it
+        // leaves an earlier refusal noted.
+        let no = "permission denied: command";
+        for retry in [retried.as_str(), "nix develop -c cargo test"] {
+            let o = after_calls(&req, &[(retry, "error", no)]);
+            assert!(o.failure.is_none(), "{retry}: {:?}", o.failure);
+            let o = after_calls(&req, &[(TEST, "output", lock), (retry, "error", no)]);
+            assert!(o.failure.is_some(), "{retry}");
+        }
         // Another gate that ran doesn't excuse a blocked one.
         let fmt = "nix develop --command cargo fmt --check";
         let o = after_calls(&req, &[(TEST, "output", REFUSED), (fmt, "output", "")]);
