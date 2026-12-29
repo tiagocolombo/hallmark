@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::common::{Env, commit_file, p};
+use crate::common::{Env, p};
 use crate::web::{Web, http, start_in};
 use serde_json::{Value, json};
 
@@ -569,7 +569,37 @@ fn applying_a_plan_through_the_web_runs_once_even_concurrently() {
 #[test]
 fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     let env = env();
-    let web = serve(&env, questioned(&[]));
+    let mut steps = questioned(&[]);
+    steps.as_array_mut().unwrap().extend([
+        json!({"role": "architect", "structured": {
+            "stack": "HTML", "note": "A static recipe site."
+        }}),
+        json!({
+            "role": "builder",
+            "files": {"app.txt": "hello\n"},
+            "run": [
+                "git add app.txt",
+                "git commit -qm \"feat: start the app\"",
+                "{hall} propose-ready --summary Built. --tested \"It starts.\""
+            ]
+        }),
+        json!({"role": "reviewer", "structured": {
+            "summary": "Looks good.", "findings": [], "prior": [], "learnings": []
+        }}),
+    ]);
+    let runner = format!("fake:{}", env.script(steps).display());
+    // Advance only the workers' clock past the Builder's one-minute grace period.
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let web = start_in(
+        &env,
+        &env.root,
+        &[
+            ("HALL_RUNNER", &runner),
+            ("HALL_WORKER_NOW", &now.to_string()),
+            ("HALL_DAEMON_POLL", "200ms"),
+            ("HALL_DAEMON_SERVICE_DRY", "1"),
+        ],
+    );
     post(&web, json!({ "name": "box", "brief": BRIEF }));
     let v = wait_for(&web, "planned");
     let dir = root(&env).join("box");
@@ -577,7 +607,7 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     let question = &v["plan"]["stories"][2]["question"];
     let qid = question["qid"].as_str().unwrap().to_string();
 
-    // Every human step goes through hall web: answer, replan, apply, start, ready, accept.
+    // Every human step goes through hall web, including starting the daemon.
     let (code, r) = web.run(&repo, &["answer", &qid, "--", "Email"]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
     let (code, r) = web.run(&repo, &["plan", "again", "P-0001"]);
@@ -593,30 +623,23 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
 
     let (code, r) = web.run(&repo, &["start", &id]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
-    let wt = PathBuf::from(r["reply"]["worktree"].as_str().unwrap());
-    commit_file(&wt, "app.txt", "hello\n");
-    let (code, r) = web.run(&repo, &["ready", &id]);
+    let (code, r) = web.run(&repo, &["daemon", "start"]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
-
-    // The daemon runs checks, review and local merge.
-    let review = env.root.join("review.json");
-    let approve = json!({
-        "steps": [{
-            "role": "reviewer",
-            "structured": {
-                "summary": "Looks good.",
-                "findings": [],
-                "prior": [],
-                "learnings": []
-            }
-        }]
-    });
-    std::fs::write(&review, approve.to_string()).unwrap();
-    for only in ["assayer", "assayer", "shipper"] {
-        let args = ["daemon", "run", "--once", "--only", only];
-        let r = env.hall_fake(&dir, &review, &args);
-        assert_eq!(r.code, 0, "{only}: {}", r.stdout);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let (_, history) = web.run(&repo, &["history"]);
+        if history["reply"]["items"][0]["delivered"] == "merged" {
+            break;
+        }
+        hallmark::daemon::nap(Duration::from_millis(200));
     }
+    let (code, stopped) = web.run(&repo, &["daemon", "stop"]);
+    assert_eq!((code, stopped["exit"].as_i64()), (200, Some(0)), "{stopped}");
+    assert_eq!(r["reply"]["running"], true, "{r}");
+    let calls = env.fake_calls();
+    assert!(calls.iter().any(|c| c["role"] == "builder"), "{calls:?}");
+    assert!(calls.iter().any(|c| c["role"] == "reviewer"), "{calls:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("app.txt")).unwrap(), "hello\n");
 
     let (code, r) = web.run(&repo, &["history"]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
@@ -629,6 +652,26 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     let (code, r) = web.run(&repo, &["status", &id]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
     assert!(r["reply"]["accepted"]["at"].is_string(), "{r}");
+}
+
+fn run_node(args: &[&str]) {
+    let result = std::process::Command::new("node").args(args).output();
+    if let Err(e) = &result
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return;
+    }
+    let output = result.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn welcome_page_actions() {
+    run_node(&["tests/welcome.js"]);
 }
 
 #[test]
@@ -731,6 +774,8 @@ const htmlReady = welcomePlan(readyPlan);
 assert(htmlReady.includes('data-welcome-apply="P-0001"'));
 
 (async () => {
+  S.repo = '/a';
+  S.welcome = { ...readyPlan, path: S.repo };
   const first = applyWelcome('P-0001', null);
   const second = applyWelcome('P-0001', null);
   assert.equal(calls.length, 1);
@@ -740,18 +785,5 @@ assert(htmlReady.includes('data-welcome-apply="P-0001"'));
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 "#
     );
-    let result = std::process::Command::new("node")
-        .args(["-e", &script])
-        .output();
-    if let Err(e) = &result
-        && e.kind() == std::io::ErrorKind::NotFound
-    {
-        return;
-    }
-    let output = result.unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    run_node(&["-e", &script]);
 }

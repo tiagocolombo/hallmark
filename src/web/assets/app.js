@@ -135,7 +135,10 @@ function said(reply) {
   if (!reply) return 'done';
   for (const k of ['message', 'note', 'summary', 'doing']) if (typeof reply[k] === 'string') return reply[k];
   if (reply.now && reply.now.doing) return reply.now.doing;
-  if (reply.plan && reply.plan.id) return reply.changed === false ? `${reply.plan.id} was already applied` : `Applied ${reply.plan.id}`;
+  if (reply.plan && reply.plan.id) {
+    if (typeof reply.changed !== 'boolean') return `Updated ${reply.plan.id}`;
+    return reply.changed ? `Applied ${reply.plan.id}` : `${reply.plan.id} was already applied`;
+  }
   if (reply.id && reply.state) return `${reply.id} is ${String(reply.state).replace(/_/g, ' ')}`;
   return 'done';
 }
@@ -1375,6 +1378,8 @@ function welcomePlan(w) {
 }
 
 async function submitAnswer(qid, answer, button, keepOnError) {
+  // The repository selector changes before the old Welcome controls disappear.
+  if (route()[0] === 'welcome' && S.welcome?.path !== S.repo) return;
   const r = await run('hall answer', { args: ['answer', qid, '--', answer], button, keepOnError, noRefresh: true });
   if (!r || errorOf(r)) {
     if (!keepOnError) { draw(); sidebar(); }
@@ -1389,7 +1394,7 @@ async function submitAnswer(qid, answer, button, keepOnError) {
 }
 
 async function replanWelcome(id) {
-  if (S.replanning === id) return;
+  if (S.welcome?.path !== S.repo || S.replanning === id) return;
   S.replanning = id;
   draw();
   const r = await hall(['plan', 'again', id]);
@@ -1401,7 +1406,7 @@ async function replanWelcome(id) {
 }
 
 async function applyWelcome(id, btn) {
-  if (S.applying) return;
+  if (S.welcome?.path !== S.repo || S.applying) return;
   S.applying = true;
   const r = await run(`hall plan apply ${id}`, { args: ['plan', 'apply', id], button: btn, noRefresh: true });
   S.applying = false;

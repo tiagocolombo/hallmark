@@ -28,8 +28,10 @@ and `hall web` read (ADR 0080).
 - With no project registered, `hall` opens the web app on **Welcome**, which
   does the same from a page: a name, what you want to build, the progress,
   the Product Manager's questions with their options and recommended answer,
-  the updated plan and a button to apply it and open the board, so getting to
-  an accepted story needs no terminal after `hall`
+  the updated plan and a button to apply it and open the board. Reloading
+  follows the same plan while it updates. If the daemon is stopped, click
+  **Start** in the top bar. Once a story merges, open it from **Records**
+  and accept it without returning to the terminal
   ([ADR 0100](decisions/0100-welcome-makes-the-first-project.md)).
 - `hall project add <path>` registers a repository you have; `hall init` in
   a repository registers it too.

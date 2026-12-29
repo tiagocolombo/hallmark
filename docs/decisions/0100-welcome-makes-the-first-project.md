@@ -25,10 +25,9 @@ reload, and a second one would pay for the plan twice.
   dir>/welcome` is held while the run goes. On Unix the run holds it too, as
   its stdin, so it still counts when the server that started it has ended.
 - **Where it is, is read, not stored.** `welcome/state.json` keeps only what
-  was asked and how the last run ended. The registry says the project exists,
-  its journal has the plan, and the plan's `planning` lock says when answered
-  stories are being planned again (`replanning`), so a reload, a second
-  `hall web` or a crash can't show something else or start a second run.
+  was asked and how the last run ended. The registry says the project exists
+  and its journal has the plan, so a reload, a second `hall web` or a crash
+  can't show something else.
 - **The page reads only that state,** every three seconds and only during a
   run.
 - **Welcome stays the first page** until any of the plan is applied or
@@ -37,11 +36,9 @@ reload, and a second one would pay for the plan twice.
 
 ## Consequences
 
-- A first project needs no terminal after `hall`: answering the Product
-  Manager's questions (`hall answer`), updating the plan (`hall plan again`),
-  applying it (`hall plan apply`, idempotent under the repository lock),
-  starting the daemon and accepting merged stories (`hall accept`) all go
-  through `/api/run`.
+- A first project needs no terminal after `hall`. Answering the plan's
+  questions and applying it from the page come in the next slice; until then,
+  `hall answer` and `hall plan apply` do it.
 - Ctrl-C in the terminal ends the run with the server. Welcome then says it
   stopped and offers to try again, which goes on with the same project.
 - On Windows a run whose server was killed reads as stopped while it still
