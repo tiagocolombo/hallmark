@@ -634,12 +634,19 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
         hallmark::daemon::nap(Duration::from_millis(200));
     }
     let (code, stopped) = web.run(&repo, &["daemon", "stop"]);
-    assert_eq!((code, stopped["exit"].as_i64()), (200, Some(0)), "{stopped}");
+    assert_eq!(
+        (code, stopped["exit"].as_i64()),
+        (200, Some(0)),
+        "{stopped}"
+    );
     assert_eq!(r["reply"]["running"], true, "{r}");
     let calls = env.fake_calls();
     assert!(calls.iter().any(|c| c["role"] == "builder"), "{calls:?}");
     assert!(calls.iter().any(|c| c["role"] == "reviewer"), "{calls:?}");
-    assert_eq!(std::fs::read_to_string(dir.join("app.txt")).unwrap(), "hello\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("app.txt")).unwrap(),
+        "hello\n"
+    );
 
     let (code, r) = web.run(&repo, &["history"]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
