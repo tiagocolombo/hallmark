@@ -186,6 +186,27 @@ fn builds() -> Value {
     builds_with(&["git --version"], &["registry.npmjs.org"])
 }
 
+/// What the pass that ran `builds*` did. No Builder is confined on Windows,
+/// so there the foundation is held and a person passes the flag.
+fn reviewed(project: &Project, did: &[String]) {
+    if !cfg!(windows) {
+        assert!(did[0].contains("built and sent to review"), "{did:?}");
+        return;
+    }
+    assert!(did[0].contains("held"), "{did:?}");
+    ok(project.env.hall(
+        &project.wt,
+        &[
+            "propose-ready",
+            "--allow-foundation-gates",
+            "--summary",
+            "Set-up.",
+            "--tested",
+            "it starts and tests pass",
+        ],
+    ));
+}
+
 fn approve() -> Value {
     json!({
         "role": "reviewer",
@@ -253,7 +274,7 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
     // The Builder gets the stack note, the scaffold rules and the registries,
     // and the Architect doesn't run again.
     let did = project.passes(json!([builds()]), 1);
-    assert!(did[0].contains("built and sent to review"), "{did:?}");
+    reviewed(&project, &did);
     let bcall = &project.calls("builder")[0];
     assert_confined(bcall);
     let prompt = bcall["prompt"].as_str().unwrap();
@@ -496,6 +517,67 @@ fn a_foundation_is_refused_without_the_stacks_package_cache() {
     }
 }
 
+#[test]
+fn a_held_builder_is_not_told_the_consent_command() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    let wt = &project.wt;
+    crate::common::commit_file(wt, "app.test.js", "test()");
+    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
+    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+    for changed in [true, false] {
+        let out = project
+            .env
+            .cmd(wt)
+            .env("HALL_ACTOR", "builder")
+            .env("HALL_HEADLESS", "1")
+            .env_remove("HALL_FOUNDATION_GATES")
+            .args(["propose-ready", "--summary", "App", "--tested", "test"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{text}");
+        assert!(!text.contains("--allow-foundation-gates"), "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["changed"], changed, "{text}");
+        let note = v["note"].as_str().unwrap();
+        assert!(note.contains("held for a person"), "{text}");
+    }
+    assert_eq!(project.events("held").len(), 1);
+}
+
+/// The Builder's `hall propose-ready` can't read the main checkout, so it
+/// loads the worktree's config: the run's own `allow_read` still counts.
+#[test]
+fn a_shorter_allow_read_holds_when_the_main_config_is_unreadable() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    let settings = project.dir.join(".hallmark.toml");
+    let short = "base = 'main'\nbuilder = true\nsandbox.allow_read = ['~/.cargo/bin']\n";
+    std::fs::write(&settings, short).unwrap();
+    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]).replace(
+        &format!("allow_read = {}", allow_read_with(&["~/.npm"])),
+        "allow_read = ['~/.cargo/bin', '~/.npm']",
+    );
+    project.passes(json!([{"role": "builder", "result": "Not yet."}]), 1);
+    let wt = &project.wt;
+    crate::common::commit_file(wt, "app.test.js", "test()");
+    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+    std::fs::remove_file(settings).unwrap();
+
+    ok(project.env.hall(
+        wt,
+        &[
+            "propose-ready",
+            "--allow-foundation-gates",
+            "--summary",
+            "App",
+            "--tested",
+            "test",
+        ],
+    ));
+}
+
 /// A Builder with no sandbox isn't told to pass the flag: it waits for a
 /// person, who is offered the command with the Builder's own words.
 #[test]
@@ -728,7 +810,7 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
     // Architect picks stack + registry; Builder scaffolds and proposes H-0001.
     project.passes(json!([picks_with("SvelteKit", &[reg])]), 1);
     let did = project.passes(json!([builds_with(&[gate], &[reg])]), 1);
-    assert!(did[0].contains("built and sent to review"), "{did:?}");
+    reviewed(&project, &did);
     assert_eq!(project.state("H-0001"), "checks");
 
     // Review approves H-0001 and local shipper merges it into `main`.

@@ -105,9 +105,11 @@ A reason or note you give (`hall retry --reason`, `hall continue --reason` when 
 
 For a foundation, `hall propose-ready` requires `--allow-foundation-gates`.
 The commands run with the caller's privileges. The sandboxed Claude Builder
-can run them inside its sandbox. For a mediated writer or an MCP session,
-inspect the committed branch, including the scripts its gates call, before
-using this flag yourself in the CLI. The daemon never grants permission on
+can run them inside its sandbox, and is the only Builder that can use the flag
+itself. Any other Builder's foundation (Codex, Gemini, OpenCode or a custom
+engine, or Claude with no sandbox) is held for a person. For one of those, or
+for an MCP session, inspect the committed branch, including the scripts its
+gates call, before using this flag yourself in the CLI. The daemon never grants permission on
 the writer's behalf. Each gate uses the main checkout's `gates_timeout`,
 with a 20-minute limit if that setting is missing or zero.
 

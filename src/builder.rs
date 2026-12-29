@@ -134,6 +134,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         // generator, move files up from `_scaffold`, and run its new tests
         // inside the sandbox.
         req.allowed_tools.push("Bash".into());
+        architect::save_allow_read(repo, id, &sandbox(repo).allow_read)?;
         runner::allow_domains(&mut req, &registries);
         runner::allow_paths(&mut req, &architect::caches(&sandbox(repo), &registries));
         req.sandboxed_claude_suffix = "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \

@@ -39,6 +39,10 @@ pub const SCAFFOLD_DIR: &str = "_scaffold";
 /// the base.
 const CHOICE_FILE: &str = "architect.json";
 
+/// The `allow_read` the foundation Builder's last run had, under
+/// `items/<id>/`: its own `hall propose-ready` can't read the main checkout.
+const ALLOW_READ_FILE: &str = "allow_read.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Choice {
     registries: Vec<String>,
@@ -122,6 +126,23 @@ pub fn registries(repo: &Repo, id: ItemId) -> Vec<String> {
     out
 }
 
+/// Records the `allow_read` a foundation Builder run starts with.
+pub fn save_allow_read(repo: &Repo, id: ItemId, list: &[String]) -> Result<()> {
+    let path = repo.hall.item_dir(id).join(ALLOW_READ_FILE);
+    std::fs::write(path, serde_json::to_string_pretty(list)?)?;
+    Ok(())
+}
+
+/// The list [`save_allow_read`] recorded, or this caller's own when no
+/// Builder ran.
+fn run_allow_read(repo: &Repo, id: ItemId) -> Vec<String> {
+    let path = repo.hall.item_dir(id).join(ALLOW_READ_FILE);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| crate::builder::sandbox(repo).allow_read)
+}
+
 /// The package manager caches a run needs, read and written, to install from
 /// `registries` in the sandbox. One that `deny_read` covers is left out.
 pub fn caches(sandbox: &Sandbox, registries: &[String]) -> Vec<String> {
@@ -139,9 +160,10 @@ pub fn caches(sandbox: &Sandbox, registries: &[String]) -> Vec<String> {
                 "~/go/pkg/mod",
                 "~/.cache/go-build",
                 "~/Library/Caches/go-build",
+                "~/go/pkg/sumdb",
             ],
             "repo.maven.apache.org" | "repo1.maven.org" => &["~/.m2/repository"],
-            "api.nuget.org" => &["~/.nuget/packages"],
+            "api.nuget.org" => &["~/.nuget/packages", "~/.local/share/NuGet"],
             _ => &[],
         };
         for dir in dirs {
@@ -473,8 +495,7 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
 
     // A list in the file replaces the default: one without the toolchain
     // folders this run had would break every later run.
-    let dropped: Vec<String> = crate::builder::sandbox(repo)
-        .allow_read
+    let dropped: Vec<String> = run_allow_read(repo, item.id)
         .into_iter()
         .filter(|p| !cfg.sandbox.allow_read.contains(p))
         .collect();
@@ -719,6 +740,7 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "~/go/pkg/mod",
             "~/.cache/go-build",
             "~/Library/Caches/go-build",
+            "~/go/pkg/sumdb",
         ];
         let cases: [(&[&str], &[&str]); 7] = [
             (&["registry.npmjs.org"], &["~/.npm"]),
@@ -729,7 +751,10 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             (&["PyPI.org", "files.pythonhosted.org"], pypi),
             (&["proxy.golang.org"], go),
             (&["repo.maven.apache.org"], &["~/.m2/repository"]),
-            (&["api.nuget.org"], &["~/.nuget/packages"]),
+            (
+                &["api.nuget.org"],
+                &["~/.nuget/packages", "~/.local/share/NuGet"],
+            ),
             (&["repo.packagist.org"], &[]),
         ];
         let sandbox = Sandbox::default();

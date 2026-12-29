@@ -440,9 +440,10 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   Architect recorded that the stack needs none. The run may also read and
   write the package cache of each registry (`~/.npm`; `~/.cargo/registry` and
   `~/.cargo/git`; `~/.cache/pip`, `~/Library/Caches/pip` and `~/.cache/uv`
-  for PyPI; `~/go/pkg/mod`, `~/.cache/go-build` and `~/Library/Caches/go-build`
-  for `proxy.golang.org`; `~/.m2/repository` for Maven Central;
-  `~/.nuget/packages` for `api.nuget.org`), and the committed file must list
+  for PyPI; `~/go/pkg/mod`, `~/go/pkg/sumdb`, `~/.cache/go-build` and
+  `~/Library/Caches/go-build` for `proxy.golang.org`; `~/.m2/repository` for
+  Maven Central; `~/.nuget/packages` and `~/.local/share/NuGet` for
+  `api.nuget.org`), and the committed file must list
   those in both `[sandbox] allow_write` and `allow_read`, keeping every
   `allow_read` entry the run had. For any other stack, add its cache to both
   lists in your `.hallmark.toml` and `hall retry` the item (see

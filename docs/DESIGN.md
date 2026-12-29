@@ -666,8 +666,9 @@ generator and file moves before the project has command rules. Hall adds the
 Architect's registries to Claude Code's `sandbox.network.allowedDomains`, and
 their package caches to `filesystem.allowWrite` and `allowRead`: `~/.npm` for
 npm, `~/.cargo/registry` and `~/.cargo/git` for crates, the pip and uv caches
-for PyPI (none that `deny_read` covers). The committed `[sandbox]` must carry
-the same paths, so later items can install.
+for PyPI, and the Go, Maven and NuGet folders listed in
+[configuration](configuration.md) (none that `deny_read` covers). The committed
+`[sandbox]` must carry the same paths, so later items can install.
 `PreToolUse` hooks and Hall's `deny_worker` checks still apply. With the
 sandbox enabled, filesystem and network limits remain in force and
 `allowUnsandboxedCommands` stays false. Native Windows in `auto` mode and
