@@ -37,13 +37,32 @@ fn fake_gh(env: &Env) -> PathBuf {
 
 /// PR `n` as `gh pr view` prints it.
 fn pr(gh: &Path, n: u64, mergeable: &str, oid: &str, body: &str, reviews: Value) {
+    pr_with_base(gh, n, mergeable, oid, "main", body, reviews);
+}
+
+fn pr_with_base(
+    gh: &Path,
+    n: u64,
+    mergeable: &str,
+    oid: &str,
+    base: &str,
+    body: &str,
+    reviews: Value,
+) {
     let v = json!({"state": "OPEN", "mergeable": mergeable, "headRefOid": oid,
-                   "body": body, "reviews": reviews});
+                   "baseRefName": base, "body": body, "reviews": reviews});
     std::fs::write(
         gh.parent().unwrap().join(format!("pr-{n}.json")),
         v.to_string(),
     )
     .unwrap();
+}
+
+fn set_pr_base(gh: &Path, n: u64, base: &str) {
+    let p = gh.parent().unwrap().join(format!("pr-{n}.json"));
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    v["baseRefName"] = json!(base);
+    std::fs::write(&p, v.to_string()).unwrap();
 }
 
 fn calls(gh: &Path) -> String {
@@ -78,6 +97,7 @@ fn result(gh: &Path, status: &str, message: &str) {
     std::fs::write(gh.parent().unwrap().join("result"), body.to_string()).unwrap();
 }
 
+/// Verifies `MergerAsync` invariants `AtMostOneMergedEvent` and `AtMostOneActiveRequest`.
 #[test]
 fn stack_resumes_one_request_and_blocks_the_base_until_delivery() {
     let env = Env::initialized();
@@ -217,8 +237,456 @@ fn stack_never_adopts_another_heads_request() {
     pass(&env, &gh);
     assert!(calls(&gh).contains("merge_method=merge"));
     assert_eq!(events(&env, &id, "held")[0]["kind"], "merge_failed");
-    assert!(events(&env, &id, "pr_merge_requested").is_empty());
+    assert!(
+        events(&env, &id, "pr_merge_requested")
+            .iter()
+            .all(|e| e["uuid"].is_null())
+    );
     assert!(events(&env, &id, "pr_merged").is_empty());
+}
+
+/// Verifies `MergerAsync` invariant `OnlyShippedHeadAndBaseMerge` on retargeted PRs.
+#[test]
+fn stack_refuses_retargeted_pr_with_unchanged_head() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, sha) = shipped(&env, &gh, 1, "a.rs");
+    // Retargeted on GitHub onto an unapproved branch while head stays at `sha`.
+    pr_with_base(&gh, 1, "MERGEABLE", &sha, "unapproved-pr", "", json!([]));
+    let q = queue(&env, &gh);
+    let e = status_of(&q, &id);
+    assert_eq!(e["status"], "not_ours", "{q}");
+    assert!(e["why"].as_str().unwrap().contains("unapproved-pr"), "{q}");
+    pass(&env, &gh);
+    assert!(!calls(&gh).contains("merge-async"));
+    assert!(events(&env, &id, "pr_merged").is_empty());
+}
+
+#[test]
+fn stack_already_merged_response_verifies_head() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, _sha) = shipped(&env, &gh, 1, "a.rs");
+    let d = p(gh.parent().unwrap());
+    // When PUT runs, simulate another actor having pushed and merged B (`other-head`)
+    // before the PUT: GitHub returns 200 status=merged with no expected_head_sha.
+    let script = std::fs::read_to_string(&gh).unwrap().replace(
+        &format!(
+            r#"  api*merge-async*)
+    cat '{d}/result'
+    test ! -f '{d}/refused'
+    exit $? ;;"#
+        ),
+        &format!(
+            r#"  api*merge-async*)
+    printf '{{"state":"MERGED","mergeable":"UNKNOWN","headRefOid":"other-head","baseRefName":"main"}}' > '{d}/pr-1.json'
+    printf '{{"status":"merged","details":{{"sha":"mergecommit999"}}}}'
+    exit 0 ;;"#
+        ),
+    );
+    std::fs::write(&gh, script).unwrap();
+    pass(&env, &gh);
+    assert!(events(&env, &id, "pr_merged").is_empty());
+    let held = events(&env, &id, "held");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["kind"], "merge_failed");
+    assert!(
+        held[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not shipped head"),
+        "{held:?}"
+    );
+
+    // Same-head immediate already-merged response DOES record pr_merged.
+    let (id2, _, sha2) = shipped(&env, &gh, 2, "b.rs");
+    let script2 = std::fs::read_to_string(&gh)
+        .unwrap()
+        .replace("other-head", &sha2)
+        .replace("pr-1.json", "pr-2.json");
+    std::fs::write(&gh, script2).unwrap();
+    pass(&env, &gh);
+    let merged = events(&env, &id2, "pr_merged");
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0]["sha"], sha2);
+}
+
+/// Verifies `MergerAsync` invariants `SingleBaseMerge`, `AtMostOneActiveRequest`,
+/// and `AtMostOneMergedEvent` across a crash after PUT.
+#[test]
+fn stack_crash_after_put_preserves_base_reservation_and_reconciles() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (first, _, sha1) = shipped(&env, &gh, 1, "a.rs");
+    let (second, _, _) = shipped(&env, &gh, 2, "b.rs");
+    let d = gh.parent().unwrap();
+    // Simulate a lost response / crash right after GitHub accepted PUT:
+    // non-zero exit with no JSON body.
+    std::fs::write(d.join("result"), "").unwrap();
+    std::fs::write(d.join("refused"), "").unwrap();
+    pass(&env, &gh);
+    // Intent was journaled before PUT; no hold and no pr_merged yet.
+    assert!(events(&env, &first, "held").is_empty());
+    assert!(events(&env, &first, "pr_merged").is_empty());
+    assert_eq!(events(&env, &first, "pr_merge_requested").len(), 1);
+    assert_eq!(
+        events(&env, &first, "pr_merge_requested")[0]["submitting"],
+        true
+    );
+    // Even if `first` now looks unready, the base stays reserved so `second` cannot merge.
+    pr(&gh, 1, "CONFLICTING", &sha1, "", json!([]));
+    let q = queue(&env, &gh);
+    assert_eq!(status_of(&q, &first)["status"], "merging", "{q}");
+    assert_eq!(status_of(&q, &second)["status"], "queued", "{q}");
+    // On restart, repeat PUT gets 409 with the existing UUID for the same head and adopts it.
+    std::fs::write(
+        d.join("result"),
+        json!({
+            "status": "pending",
+            "details": {"expected_head_sha": sha1, "uuid": "recovered-uuid"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    pass(&env, &gh);
+    assert!(events(&env, &second, "pr_merged").is_empty());
+    assert!(events(&env, &first, "held").is_empty());
+    // Next poll uses the recovered UUID and records pr_merged once merged.
+    std::fs::remove_file(d.join("refused")).unwrap();
+    result(&gh, "merged", "done");
+    pass(&env, &gh);
+    assert!(calls(&gh).contains("merge-async/recovered-uuid"));
+    let merged = events(&env, &first, "pr_merged");
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0]["sha"], sha1);
+}
+
+/// Verifies `MergerAsync` invariant `NoReopenWhilePending` under concurrent delivery-watch.
+#[test]
+fn delivery_watch_cannot_discard_or_deliver_active_pending_merge() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, sha) = shipped(&env, &gh, 1, "a.rs");
+    let d = p(gh.parent().unwrap());
+    let journal = p(&hall(&env).item_events(id.parse().unwrap()));
+    let now = jiff::Timestamp::now()
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string();
+    let comment_at = (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60))
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string();
+    // Case 1: delivery-watch selects the item before pending_merge exists, then while
+    // `gh pr view` is in flight, merger journals `pr_merge_requested`, and `gh pr view`
+    // returns a new trusted comment. `reopen_by` must refuse to discard pending_merge.
+    let pr_with_comment = json!({
+        "number": 1,
+        "title": "Change a.rs",
+        "url": url(1),
+        "state": "OPEN",
+        "mergeable": "MERGEABLE",
+        "headRefName": "hm/H-0001",
+        "baseRefName": "main",
+        "headRefOid": sha,
+        "reviews": [],
+        "comments": [{
+            "author": {"login": "alice"},
+            "authorAssociation": "MEMBER",
+            "body": "please rename this variable",
+            "createdAt": comment_at
+        }]
+    });
+    std::fs::write(
+        gh.parent().unwrap().join("pr-1.json"),
+        pr_with_comment.to_string(),
+    )
+    .unwrap();
+    let hook_line = format!(
+        r#"{{"v":1,"t":"{now}","actor":"merger","item":"{id}","event":"pr_merge_requested","sha":"{sha}","uuid":"race-uuid"}}"#
+    );
+    let script = std::fs::read_to_string(&gh).unwrap().replace(
+        "  'pr view')",
+        &format!(
+            r#"  'pr view')
+    if [ -f '{d}/inject-pending' ]; then
+      rm -f '{d}/inject-pending'
+      printf '%s\n' '{hook_line}' >> '{journal}'
+    fi
+    "#
+        ),
+    );
+    std::fs::write(&gh, script).unwrap();
+    std::fs::write(gh.parent().unwrap().join("inject-pending"), "").unwrap();
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_GH", &gh)
+        .args([
+            "--json",
+            "daemon",
+            "run",
+            "--once",
+            "--only",
+            "delivery-watch",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(events(&env, &id, "reopened").is_empty());
+    assert!(events(&env, &id, "feedback_requested").is_empty());
+
+    // Case 2: stale watch sees MERGED while pending_merge is still active -> must not
+    // append Delivered before the merger records pr_merged.
+    let state_file = env.repo.join(".git/hallmark/delivery-watch.json");
+    let _ = std::fs::remove_file(&state_file);
+    // Reindex so delivery-watch sees the pending item? Actually simulate a stale index:
+    // watch started before pending_merge was indexed, and `gh pr view` returns MERGED.
+    std::fs::write(
+        gh.parent().unwrap().join("pr-1.json"),
+        json!({"state":"MERGED","mergeable":"UNKNOWN","headRefOid":sha,"baseRefName":"main"})
+            .to_string(),
+    )
+    .unwrap();
+    // Temporarily run watch with the stale index (we never reindexed after appending hook_line).
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_GH", &gh)
+        .args([
+            "--json",
+            "daemon",
+            "run",
+            "--once",
+            "--only",
+            "delivery-watch",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(events(&env, &id, "delivered").is_empty());
+}
+
+/// Verifies `MergerAsync` invariant `NoPendingOnHold`: terminal failure frees the base.
+#[test]
+fn stack_terminal_failure_unblocks_other_prs_on_base() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (first, _, _) = shipped(&env, &gh, 1, "a.rs");
+    let (second, _, sha2) = shipped(&env, &gh, 2, "b.rs");
+    // Pass 1: first submits async merge -> pending; second is queued.
+    pass(&env, &gh);
+    assert_eq!(status_of(&queue(&env, &gh), &first)["status"], "merging");
+    assert_eq!(status_of(&queue(&env, &gh), &second)["status"], "queued");
+    // Pass 2: first returns definitive failed -> held merge_failed and pending cleared.
+    result(&gh, "failed", "branch rules blocked");
+    pass(&env, &gh);
+    assert_eq!(events(&env, &first, "held")[0]["kind"], "merge_failed");
+    assert_eq!(status_of(&queue(&env, &gh), &first)["status"], "held");
+    assert_eq!(status_of(&queue(&env, &gh), &second)["status"], "ready");
+    // Pass 3: WITHOUT retrying or closing first, second can merge on the same base!
+    result(&gh, "merged", "done");
+    std::fs::write(
+        gh.parent().unwrap().join("pr-2.json"),
+        json!({"state":"MERGED","mergeable":"UNKNOWN","headRefOid":sha2,"baseRefName":"main"})
+            .to_string(),
+    )
+    .unwrap();
+    // Keep pr-2 OPEN for judge, then switch to MERGED during PUT? Simpler: second gets pending then merged!
+    pr(&gh, 2, "MERGEABLE", &sha2, "", json!([]));
+    result(&gh, "pending", "working");
+    pass(&env, &gh);
+    result(&gh, "merged", "done");
+    pass(&env, &gh);
+    assert_eq!(events(&env, &second, "pr_merged").len(), 1);
+    assert_eq!(events(&env, &second, "pr_merged")[0]["sha"], sha2);
+}
+
+#[cfg(unix)]
+#[test]
+fn stack_stalled_gh_call_is_bounded_by_deadline() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, _) = shipped(&env, &gh, 1, "a.rs");
+    pass(&env, &gh);
+    // Age the pending request to 1 second before the 10-minute deadline.
+    edit_journal(&env, &id, |v| {
+        if v["event"] == "pr_merge_requested" {
+            v["t"] = json!(jiff::Timestamp::now() - jiff::SignedDuration::from_secs(599));
+        }
+    });
+    let d = p(gh.parent().unwrap());
+    let script = std::fs::read_to_string(&gh).unwrap().replace(
+        &format!(
+            r#"  api*merge-async*)
+    cat '{d}/result'
+    test ! -f '{d}/refused'
+    exit $? ;;"#
+        ),
+        "  api*merge-async*)\n    sleep 30\n    exit 0 ;;",
+    );
+    std::fs::write(&gh, script).unwrap();
+    let start = std::time::Instant::now();
+    pass(&env, &gh);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "stalled gh call was not bounded by remaining deadline"
+    );
+    let held = events(&env, &id, "held");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["kind"], "merge_failed");
+    assert!(held[0]["reason"].as_str().unwrap().contains("10 minutes"));
+}
+
+#[test]
+fn stack_poll_interval_enforced_per_request_across_restarts() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, _) = shipped(&env, &gh, 1, "a.rs");
+    pass(&env, &gh);
+    // Simulate a slow preceding pass: `last` is 25s old, but `polled[id]` was just saved.
+    let state_path = env.repo.join(".git/hallmark/merger.json");
+    let mut v: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert!(
+        v["polled"].get(&id).is_some(),
+        "per-request poll timestamp must be persisted: {v}"
+    );
+    let old = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(25))
+        .display_with_offset(jiff::tz::Offset::UTC)
+        .to_string();
+    v["last"] = json!(old);
+    std::fs::write(&state_path, v.to_string()).unwrap();
+    // Next pass runs (since `last` is >20s old), but must NOT poll `id` again!
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_GH", &gh)
+        .args(["--json", "daemon", "run", "--once", "--only", "merger"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(!calls(&gh).contains("merge-async/abc"));
+}
+
+#[test]
+fn stack_preserves_non_default_github_host() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, sha) = shipped(&env, &gh, 1, "a.rs");
+    let ghe_url = "https://ghe.example.com/acme/app/pull/1";
+    edit_journal(&env, &id, |v| {
+        if v["pr_url"].is_string() {
+            v["pr_url"] = json!(ghe_url);
+        }
+    });
+    pass(&env, &gh);
+    result(&gh, "merged", "done");
+    pass(&env, &gh);
+    let log = calls(&gh);
+    let put = log.lines().find(|l| l.contains("PUT")).unwrap();
+    let get = log.lines().find(|l| l.contains("merge-async/abc")).unwrap();
+    assert!(put.contains("--hostname ghe.example.com"), "{put}");
+    assert!(get.contains("--hostname ghe.example.com"), "{get}");
+    assert_eq!(events(&env, &id, "pr_merged").len(), 1);
+    assert_eq!(events(&env, &id, "pr_merged")[0]["sha"], sha);
+}
+
+#[test]
+fn stack_accepted_same_head_409_and_enqueued_edge_cases() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let d = gh.parent().unwrap();
+
+    // 1. `accepted` status on PUT and on GET poll.
+    let (id1, _, sha1) = shipped(&env, &gh, 1, "a.rs");
+    std::fs::write(
+        d.join("result"),
+        json!({"status": "accepted", "details": {"uuid": "acc-1"}}).to_string(),
+    )
+    .unwrap();
+    pass(&env, &gh);
+    assert!(events(&env, &id1, "pr_merged").is_empty());
+    assert_eq!(status_of(&queue(&env, &gh), &id1)["status"], "merging");
+    pass(&env, &gh);
+    assert!(calls(&gh).contains("merge-async/acc-1"));
+    assert!(events(&env, &id1, "pr_merged").is_empty());
+    assert!(events(&env, &id1, "held").is_empty());
+    result(&gh, "merged", "done");
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id1, "pr_merged").len(), 1);
+    assert_eq!(events(&env, &id1, "pr_merged")[0]["sha"], sha1);
+    delivered(&env, &id1, 1);
+
+    // 2. Same-head 409 on PUT reuses the existing UUID and finishes cleanly.
+    let (id2, _, sha2) = shipped(&env, &gh, 2, "b.rs");
+    std::fs::write(d.join("refused"), "").unwrap();
+    std::fs::write(
+        d.join("result"),
+        json!({
+            "status": "pending",
+            "details": {"expected_head_sha": sha2, "uuid": "reuse-9"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    pass(&env, &gh);
+    assert!(events(&env, &id2, "held").is_empty());
+    assert!(events(&env, &id2, "pr_merged").is_empty());
+    std::fs::remove_file(d.join("refused")).unwrap();
+    result(&gh, "merged", "done");
+    pass(&env, &gh);
+    assert!(calls(&gh).contains("merge-async/reuse-9"));
+    assert_eq!(events(&env, &id2, "pr_merged").len(), 1);
+    delivered(&env, &id2, 2);
+
+    // 3. `enqueued` PR that stays OPEN waits without premature pr_merged, then times out.
+    let (id3, _, sha3) = shipped(&env, &gh, 3, "c.rs");
+    result(&gh, "enqueued", "queued");
+    pass(&env, &gh);
+    pr(&gh, 3, "UNKNOWN", &sha3, "", json!([]));
+    pass(&env, &gh);
+    assert!(events(&env, &id3, "pr_merged").is_empty());
+    assert!(events(&env, &id3, "held").is_empty());
+    edit_journal(&env, &id3, |v| {
+        if v["event"] == "pr_merge_requested" {
+            v["t"] = json!(jiff::Timestamp::now() - jiff::SignedDuration::from_mins(11));
+        }
+    });
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id3, "held")[0]["kind"], "merge_failed");
+    assert!(events(&env, &id3, "pr_merged").is_empty());
+
+    // 4. `enqueued` PR whose head changes holds merge_failed and never records pr_merged.
+    let (id4, _, _) = shipped(&env, &gh, 4, "d.rs");
+    result(&gh, "enqueued", "queued");
+    pass(&env, &gh);
+    std::fs::write(
+        d.join("pr-4.json"),
+        json!({"state":"MERGED","headRefOid":"different-head","mergeable":"UNKNOWN","baseRefName":"main"}).to_string(),
+    )
+    .unwrap();
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id4, "held")[0]["kind"], "merge_failed");
+    assert!(events(&env, &id4, "pr_merged").is_empty());
+
+    // 5. `enqueued` PR that closes holds merge_failed and never records pr_merged.
+    let (id5, _, sha5) = shipped(&env, &gh, 5, "e.rs");
+    result(&gh, "enqueued", "queued");
+    pass(&env, &gh);
+    std::fs::write(
+        d.join("pr-5.json"),
+        json!({"state":"CLOSED","headRefOid":sha5,"mergeable":"UNKNOWN","baseRefName":"main"})
+            .to_string(),
+    )
+    .unwrap();
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id5, "held")[0]["kind"], "merge_failed");
+    assert!(events(&env, &id5, "pr_merged").is_empty());
 }
 
 /// One pass of the merger, as the daemon runs it. Forgets when it last
@@ -228,6 +696,7 @@ fn pass(env: &Env, gh: &Path) -> Value {
     if let Ok(text) = std::fs::read_to_string(&state) {
         let mut v: Value = serde_json::from_str(&text).unwrap();
         v.as_object_mut().unwrap().remove("last");
+        v.as_object_mut().unwrap().remove("polled");
         std::fs::write(&state, v.to_string()).unwrap();
     }
     let out = env
@@ -1046,6 +1515,7 @@ fn a_stacked_pr_waits_for_the_pr_below_it() {
     let branch = git(&lower_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
     // A follow-up stacked on the lower PR's branch.
     let (upper, _, _) = shipped(&env, &gh, 2, "b.rs");
+    set_pr_base(&gh, 2, &branch);
     let p = hall(&env).item_events(upper.parse().unwrap());
     let text = std::fs::read_to_string(&p).unwrap();
     // Its journal says it was made on the lower branch.
@@ -1382,6 +1852,7 @@ fn a_stacked_pr_whose_parent_merged_says_a_person_retargets_it() {
     let (lower, lower_wt, _) = shipped(&env, &gh, 1, "a.rs");
     let branch = git(&lower_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
     let (upper, _, _) = shipped(&env, &gh, 2, "b.rs");
+    set_pr_base(&gh, 2, &branch);
     stack_on(&env, &upper, &branch);
     delivered(&env, &lower, 1);
 
@@ -1445,6 +1916,7 @@ fn hall_queue_json_is_pinned() {
     let (_, _, s4) = shipped(&env, &gh, 4, "ci.yml");
     let (stacked, _, s5) = shipped(&env, &gh, 5, "d.rs");
     let branch = git(&first_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    set_pr_base(&gh, 5, &branch);
     stack_on(&env, &stacked, &branch);
     // An item of main reopened and in review, and a PR on its file.
     let (back, back_wt, s6) = shipped(&env, &gh, 6, "e.rs");

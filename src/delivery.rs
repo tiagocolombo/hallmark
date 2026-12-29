@@ -1318,9 +1318,16 @@ fn read_pr(
         "MERGED" | "CLOSED" => {
             let outcome = pr.state.to_lowercase();
             // Under the journal's lock, and only once: the index may lag
-            // behind the journal.
+            // behind the journal. Do not record Delivered while the merger
+            // owns an active pending merge on this PR.
             let (_, recorded) = repo.hall.transact(id, |it, _| {
                 if it.delivered.is_some() {
+                    return Ok((vec![], false));
+                }
+                if it.pending_merge.is_some()
+                    && it.hold.is_none()
+                    && repo.config.merge.mode == crate::config::MergeMode::Auto
+                {
                     return Ok((vec![], false));
                 }
                 let body = Body::Delivered {
@@ -1683,7 +1690,11 @@ pub(crate) fn reopen_by(
     let id = item.id;
     let base = item.base.clone();
     let (_, reopened) = repo.hall.transact(id, |it, _| {
-        if it.state != State::Closed {
+        if it.state != State::Closed
+            || it.delivered.is_some()
+            || it.merged.is_some()
+            || (it.pending_merge.is_some() && it.hold.is_none())
+        {
             return Ok((vec![], false));
         }
         let mut events = vec![];

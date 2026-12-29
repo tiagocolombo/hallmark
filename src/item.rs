@@ -185,11 +185,16 @@ pub struct Issue {
     pub url: Option<String>,
 }
 
-/// An accepted merge. Once enqueued, only the PR itself can show completion.
+/// An accepted merge, or one being submitted. Once enqueued (`!submitting` and
+/// `uuid.is_none()`), only the PR itself can show completion.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PendingMerge {
     pub since: Timestamp,
     pub uuid: Option<String>,
+    /// Intent persisted before issuing the PUT; outcome is uncertain until
+    /// reconciled with GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub submitting: bool,
 }
 
 /// An item as folded from its journal. `item.json` holds a copy.

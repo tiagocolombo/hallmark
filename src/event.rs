@@ -552,10 +552,14 @@ pub enum Body {
         pr_url: String,
         reason: String,
     },
-    /// GitHub accepted a merge, or moved it to the merge queue (no UUID).
+    /// Intent to submit an asynchronous merge (`submitting: true`), an
+    /// accepted request (`uuid: Some(_)`), or a PR moved to the merge queue
+    /// (`uuid: None, submitting: false`).
     PrMergeRequested {
         sha: String,
         uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        submitting: bool,
     },
     /// The merger merged the shipped PR at its hallmarked head (ADR 0048).
     /// The Delivery office's watch then records `delivered`.
@@ -1386,6 +1390,9 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             }
             Body::Hallmarked { sha, .. } => item.hallmark_sha = Some(sha.clone()),
             Body::Held { kind, reason } => {
+                if *kind == HoldKind::MergeFailed {
+                    item.pending_merge = None;
+                }
                 item.hold = Some(Hold {
                     kind: *kind,
                     reason: reason.clone(),
@@ -1487,10 +1494,15 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 })
             }
             Body::CiFixDeclined { reason, .. } => item.ci_declined = Some(reason.clone()),
-            Body::PrMergeRequested { sha, uuid } if item.pr_head.as_ref() == Some(sha) => {
+            Body::PrMergeRequested {
+                sha,
+                uuid,
+                submitting,
+            } if item.pr_head.as_ref() == Some(sha) => {
                 item.pending_merge = Some(crate::item::PendingMerge {
                     since: item.pending_merge.as_ref().map_or(e.t, |p| p.since),
                     uuid: uuid.clone(),
+                    submitting: *submitting,
                 });
             }
             Body::PrMerged { sha, .. } => {
