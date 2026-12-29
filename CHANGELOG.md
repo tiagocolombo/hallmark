@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.79](https://github.com/tiagocolombo/hallmark/compare/v0.3.78...v0.3.79) - 2026-12-29
+
+### Added
+
+- Guided setup and settings in the web app, starting with engines ([#309](https://github.com/tiagocolombo/hallmark/pull/309))
+
 ## [0.3.78](https://github.com/tiagocolombo/hallmark/compare/v0.3.77...v0.3.78) - 2026-12-29
 
 ### Added
