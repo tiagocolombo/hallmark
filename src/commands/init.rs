@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::InitArgs;
 use crate::config::{self, CaptureMode, Config};
-use crate::error::Result;
+use crate::error::{HallError, Result};
 use crate::index::Index;
 use crate::output::{Mode, Render, Response};
 use crate::paths;
@@ -175,12 +175,14 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     if !a.no_claude_md {
         for target in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
             let path = root.join(target);
+            crate::integrations::check_path(&root, &path)?;
             let before = match fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
                 Err(e) => return Err(e.into()),
             };
-            let after = upsert_section(&before);
+            let after =
+                upsert_section(&before).map_err(|e| HallError::usage(format!("{target} {e}")))?;
             if after == before {
                 unchanged.push(target.into());
             } else {
@@ -274,20 +276,30 @@ fn write_initial(
 }
 
 /// Adds or refreshes the Hallmark section between its markers.
-pub fn upsert_section(text: &str) -> String {
+pub fn upsert_section(text: &str) -> std::result::Result<String, String> {
     upsert(text, CLAUDE_SECTION)
 }
 
 /// [`upsert_section`] with another `body`.
-pub fn upsert(text: &str, body: &str) -> String {
+pub fn upsert(text: &str, body: &str) -> std::result::Result<String, String> {
     let block = format!("{MARK_START}\n{body}\n{MARK_END}");
-    if let (Some(s), Some(e)) = (text.find(MARK_START), text.find(MARK_END))
-        && s < e
-    {
-        return format!("{}{block}{}", &text[..s], &text[e + MARK_END.len()..]);
+    let mut starts = text.match_indices(MARK_START);
+    let mut ends = text.match_indices(MARK_END);
+    match (starts.next(), ends.next()) {
+        (None, None) => {}
+        (Some((s, _)), Some((e, _)))
+            if s < e && starts.next().is_none() && ends.next().is_none() =>
+        {
+            return Ok(format!(
+                "{}{block}{}",
+                &text[..s],
+                &text[e + MARK_END.len()..]
+            ));
+        }
+        _ => return Err("has unmatched, reversed or duplicate Hallmark markers".into()),
     }
     if text.trim().is_empty() {
-        return format!("{block}\n");
+        return Ok(format!("{block}\n"));
     }
     let sep = if text.ends_with("\n\n") {
         ""
@@ -296,7 +308,7 @@ pub fn upsert(text: &str, body: &str) -> String {
     } else {
         "\n\n"
     };
-    format!("{text}{sep}{block}\n")
+    Ok(format!("{text}{sep}{block}\n"))
 }
 
 /// The project registry (`<user data dir>/hallmark/repos.json`, ADR 0080):
@@ -506,13 +518,13 @@ mod tests {
 
     #[test]
     fn section_is_added_once_and_refreshed() {
-        let once = upsert_section("# Repo\n\nRules.\n");
+        let once = upsert_section("# Repo\n\nRules.\n").unwrap();
         assert!(once.starts_with("# Repo\n\nRules.\n\n<!-- hallmark:start -->"));
-        assert_eq!(upsert_section(&once), once);
+        assert_eq!(upsert_section(&once).unwrap(), once);
         let stale = once.replace("Never push", "Push freely");
-        assert_eq!(upsert_section(&stale), once);
+        assert_eq!(upsert_section(&stale).unwrap(), once);
         assert_eq!(
-            upsert_section(""),
+            upsert_section("").unwrap(),
             format!("{MARK_START}\n{CLAUDE_SECTION}\n{MARK_END}\n")
         );
     }

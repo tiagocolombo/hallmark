@@ -404,6 +404,9 @@ pub struct SessionState {
     /// PostToolUse doesn't name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<(String, PathBuf)>,
+    /// Antigravity can start several shell steps before any of them finish.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub steps: std::collections::BTreeMap<String, (String, PathBuf)>,
 }
 
 /// A ready item waiting for the assayer.

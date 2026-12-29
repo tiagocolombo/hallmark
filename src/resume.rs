@@ -22,6 +22,7 @@ use jiff::Timestamp;
 
 use crate::error::Result;
 use crate::event::{Body, Event};
+use crate::harness::Harness;
 use crate::index::{Index, QuestionRow};
 use crate::item::{ItemId, State};
 use crate::repo::Repo;
@@ -134,6 +135,7 @@ fn append_once(repo: &Repo, item: Option<ItemId>, qid: &str, body: Body) -> Resu
 pub struct Pending {
     pub q: QuestionRow,
     pub session: String,
+    pub engine: Harness,
     pub answer: String,
     pub defaulted: bool,
     /// Resume failures in a row for this question.
@@ -174,6 +176,20 @@ pub fn pending(repo: &Repo, ix: &Index) -> Result<Vec<Pending>> {
         }
     }
     Ok(out)
+}
+
+/// Older journals and explicit --session arguments refer to Claude.
+pub fn origin(q: &QuestionRow, events: &[Event]) -> Harness {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match &e.body {
+            Body::QuestionSession { qid, engine } if qid == &q.qid && e.session == q.session => {
+                Some(engine.unwrap_or(Harness::Claude))
+            }
+            _ => None,
+        })
+        .unwrap_or(Harness::Claude)
 }
 
 /// Reads one question's state from its journal: the answer, whether it was
@@ -217,6 +233,7 @@ pub fn pending_from(q: &QuestionRow, events: &[Event]) -> Option<Pending> {
     let (answer, defaulted) = answer?;
     Some(Pending {
         q: q.clone(),
+        engine: origin(q, events),
         session,
         answer,
         defaulted,
@@ -280,16 +297,35 @@ pub fn request(repo: &Repo, p: &Pending) -> Result<RunRequest> {
             .filter(|w| w.is_dir())
             .unwrap_or_else(|| repo.main_root.clone());
     let confined = runner::confinement(repo);
+    let native = matches!(p.engine, Harness::Claude | Harness::Antigravity);
+    let mut message = prompt(p);
+    // Adapters without session resume start clean with the work order (ADR 0086).
+    if !native && let Some(id) = p.q.item {
+        let item = repo.hall.load_item(id)?;
+        let events = repo.hall.read_item(id)?;
+        let request = crate::event::request_with_criteria(&events).unwrap_or_default();
+        message = format!(
+            "Continue {id} ({}) in its worktree on {}. Read hall log {id} for prior work and answers.\n{request}\n\n{message}",
+            item.title, item.branch
+        );
+    }
     Ok(RunRequest {
         role: "resume".into(),
+        engine: match p.engine {
+            Harness::Claude => None,
+            Harness::Antigravity => Some("antigravity".into()),
+            Harness::Gemini => Some("gemini".into()),
+            Harness::Codex => Some("codex".into()),
+            Harness::OpenCode => Some("opencode".into()),
+        },
         room: "workshop".into(),
         prompt: match words(repo, p) {
-            Some(w) => w.after(prompt(p)),
-            None => prompt(p),
+            Some(w) => w.after(message),
+            None => message,
         },
         timeout_secs: RESUME_TIMEOUT_SECS,
         cwd,
-        resume: Some(p.session.clone()),
+        resume: native.then(|| p.session.clone()),
         plugin_dir: Some(crate::plugin::runtime_dir()?),
         env: vec![
             ("HALL_ACTOR".into(), "agent".into()),

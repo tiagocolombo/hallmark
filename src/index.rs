@@ -1360,7 +1360,7 @@ fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Ev
                 params![qid, answer, t, e.actor],
             )?;
         }
-        Body::QuestionSession { qid } => {
+        Body::QuestionSession { qid, .. } => {
             tx.execute(
                 "UPDATE questions SET session = ?2 WHERE qid = ?1",
                 params![qid, e.session],

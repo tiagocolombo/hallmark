@@ -88,7 +88,7 @@ const JOBS = [
 const SU = { repo: null, queue: Promise.resolve(), fresh: new Set() };
 function resetSetup(repo) {
   Object.assign(SU, {
-    repo, checks: null, at: 0, checking: new Set(), checkErr: null, entries: [], routes: [],
+    repo, doctor: null, checks: null, at: 0, checking: new Set(), checkErr: null, entries: [], routes: [],
     err: {}, setupErr: {}, setting: new Set(), saved: null, pick: {}, mode: {}, q: '',
   });
 }
@@ -366,7 +366,7 @@ async function setupEngine(name) {
 }
 
 const PARTS = { hooks: 'Hooks', plugin: 'Plugin and skills', mcp: 'MCP tools' };
-const PART_STATE = { ok: ['ok', 'Ready'], missing: ['', 'Not set up'], outdated: ['you', 'Out of date'], broken: ['you', 'Can’t read'] };
+const PART_STATE = { ok: ['ok', 'Ready'], missing: ['', 'Not set up'], outdated: ['you', 'Out of date'], disabled: ['you', 'Disabled'], broken: ['you', 'Can’t read'] };
 
 function integrationRows(c) {
   const i = c.integration;
@@ -579,7 +579,8 @@ function allBody() {
 }
 
 async function systemStep() {
-  const [daemon, doctor, ext] = await Promise.all([hall(['daemon', 'status']), hall(['doctor']), hall(['extensions'])]);
+  const [daemon, ext] = await Promise.all([hall(['daemon', 'status']), hall(['extensions'])]);
+  const doctor = SU.doctor || {};
   const dm = daemon.reply || {};
   const paused = dm.state && dm.state.paused;
   const checks = (doctor.reply && doctor.reply.checks) || [];
@@ -591,7 +592,7 @@ async function systemStep() {
       <div class="row">${dm.running ? '<button type="button" class="btn" data-run="hall daemon stop">Stop</button>' : '<button type="button" class="btn primary" data-run="hall daemon start">Start</button>'}
         ${paused ? '<button type="button" class="btn" data-run="hall daemon resume">Lift the pause</button>' : ''}
         ${dm.at_login ? '<button type="button" class="btn" data-run="hall daemon stop --at-login">Don\'t start at login</button>' : '<button type="button" class="btn" data-run="hall daemon start --at-login">Start at login</button>'}</div></section>
-    <section class="card"><div class="row"><h2 class="grow">Health checks</h2><button type="button" class="btn sm" data-refresh>Check again</button></div>
+    <section class="card"><div class="row"><h2 class="grow">Health checks</h2><button type="button" class="btn sm" data-doctor>${SU.doctor ? 'Check again' : 'Run checks'}</button></div>
       ${failure(doctor, 'hall doctor')}
       ${checks.map((c) => `<div class="small" style="display:grid;grid-template-columns:16px minmax(0,1fr);gap:4px 6px;overflow-wrap:anywhere">
         <span style="color:var(${c.ok ? '--ok' : '--stop'})">${c.ok ? '✓' : '✗'}</span>
@@ -646,7 +647,14 @@ document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button');
   if (!b || !$('#main').contains(b)) return;
   const d = b.dataset;
-  if ('check' in d) {
+  if ('doctor' in d) {
+    const repo = SU.repo;
+    const result = await hall(['doctor']);
+    if (SU.repo === repo) {
+      SU.doctor = result;
+      await draw(true);
+    }
+  } else if ('check' in d) {
     const going = checkEngines(d.check);
     await draw(true);
     await going;

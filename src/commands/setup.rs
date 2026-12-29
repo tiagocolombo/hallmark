@@ -315,12 +315,15 @@ fn claude(a: &SetupArgs) -> Result<Response> {
     )];
     // Only here: the workers' own copy of the plugin starts no server.
     let mcp_file = dir.join("plugins").join(PLUGIN).join(".mcp.json");
+    for rel in &plugin_files {
+        integrations::check_path(&dir, &dir.join(rel))?;
+    }
     let mcp = planned_mcp(&mcp_file, &exe.to_string_lossy())?;
     if !a.dry_run {
         plugin::extract(&dir, &exe)?;
         write_atomic(&mcp_file, &mcp)?;
         // Files a newer plugin dropped don't linger.
-        prune(&dir, &dir, &plugin_files)?;
+        prune_skills(&dir, &plugin_files)?;
     }
 
     // (arguments, required). `add` and `install` report "already" when there
@@ -458,15 +461,19 @@ fn claude(a: &SetupArgs) -> Result<Response> {
     Ok(Response::new(out, next))
 }
 
-/// Deletes every file under `dir` that isn't in `keep`, paths relative to
-/// `root`.
-fn prune(root: &Path, dir: &Path, keep: &[String]) -> Result<()> {
-    for e in std::fs::read_dir(dir)? {
-        let p = e?.path();
-        if p.is_dir() {
-            prune(root, &p, keep)?;
-        } else if !keep.contains(&paths::display(p.strip_prefix(root).unwrap_or(&p))) {
-            std::fs::remove_file(&p)?;
+/// Only obsolete skill entry points inside our plugin belong to us.
+fn prune_skills(root: &Path, keep: &[String]) -> Result<()> {
+    let skills = root.join("plugins").join(PLUGIN).join("skills");
+    for entry in std::fs::read_dir(skills)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let file = entry.path().join("SKILL.md");
+        if !keep.contains(&paths::display(file.strip_prefix(root).unwrap_or(&file)))
+            && file.symlink_metadata().is_ok_and(|m| m.is_file())
+        {
+            std::fs::remove_file(file)?;
         }
     }
     Ok(())

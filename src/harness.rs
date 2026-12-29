@@ -8,7 +8,18 @@ use serde_json::{Value, json};
 use crate::hooks::{HookEvent, HookInput};
 
 /// The coding tool a hook runs in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Harness {
     Claude,
     /// Antigravity: camelCase protojson, `toolCall {name, args}`.
@@ -72,6 +83,10 @@ pub fn parse(raw: &str, engine: Option<Harness>) -> (HookInput, Harness) {
     }
     let text = |keys: &[&str]| first(&v, keys).map(String::from);
     let mut input = HookInput {
+        step: v
+            .get("stepIdx")
+            .filter(|n| n.is_number() || n.is_string())
+            .map(|n| n.as_str().map_or_else(|| n.to_string(), String::from)),
         session_id: text(&["session_id", "conversationId", "sessionID"]),
         transcript_path: text(&["transcript_path", "transcriptPath"]),
         cwd: text(&["cwd"]),
@@ -114,8 +129,17 @@ pub fn parse(raw: &str, engine: Option<Harness>) -> (HookInput, Harness) {
         }
         None => {}
     }
+    if harness == Harness::Antigravity
+        && let Some(file) = input
+            .files
+            .first()
+            .filter(|f| std::path::Path::new(f).is_absolute())
+        && let Some(root) = workspace(&v, Some(file))
+    {
+        input.cwd = Some(root);
+    }
     if input.cwd.is_none() {
-        input.cwd = workspace(&v, input.files.first().map(String::as_str));
+        input.cwd = workspace(&v, None);
     }
     if let Some(r) = v.get("tool_response") {
         input.tool_response = Some(json!({ "stdout": output(r) }));
@@ -150,10 +174,17 @@ fn workspace(v: &Value, file: Option<&str>) -> Option<String> {
         .collect();
     file.and_then(|f| {
         all.iter()
-            .find(|w| std::path::Path::new(f).starts_with(w))
+            .filter(|w| std::path::Path::new(f).starts_with(w))
+            .max_by_key(|w| w.len())
             .copied()
     })
-    .or_else(|| all.first().copied())
+    .or_else(|| {
+        if file.is_none() {
+            all.first().copied()
+        } else {
+            None
+        }
+    })
     .map(String::from)
 }
 

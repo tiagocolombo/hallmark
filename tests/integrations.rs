@@ -81,6 +81,91 @@ fn hook_schema_describes_each_reply_shape() {
 }
 
 #[test]
+fn malformed_sections_are_never_replaced() {
+    let env = Env::initialized();
+    let start = "<!-- hallmark:start -->";
+    let end = "<!-- hallmark:end -->";
+    for (file, args) in [
+        (env.repo.join("GEMINI.md"), vec!["init"]),
+        (
+            env.root.join("engines/.codex/AGENTS.md"),
+            vec!["setup", "codex"],
+        ),
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for text in [
+            format!("{start}\nmy rules"),
+            format!("{end}\nmy rules"),
+            format!("{end}\nmy rules\n{start}"),
+            format!("{start}{end}my rules{start}{end}"),
+        ] {
+            fs::write(&file, &text).unwrap();
+            for _ in 0..2 {
+                assert_ne!(env.hall(&env.repo, &args).code, 0);
+                assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_skill_conflicts_preserve_user_files() {
+    let env = Env::initialized();
+    for (engine, root) in [("codex", ".codex"), ("opencode", ".config/opencode")] {
+        let file = env
+            .root
+            .join("engines")
+            .join(root)
+            .join("skills/principal-review/SKILL.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "personal reviewer").unwrap();
+        assert_ne!(env.hall(&env.repo, &["setup", engine]).code, 0);
+        assert_eq!(fs::read_to_string(file).unwrap(), "personal reviewer");
+    }
+}
+
+#[test]
+fn antigravity_uses_the_target_workspace_even_with_cwd() {
+    let a = Env::initialized();
+    let b = Env::initialized();
+    let (_, wt) = a.new_item("first");
+    let input = json!({"conversationId":"two", "cwd":p(&wt), "workspacePaths":[p(&wt),p(&b.repo)],
+        "toolCall":{"name":"write_file","args":{"Path":p(&b.repo.join("x.rs"))}}});
+    let result = hook(&a, &["PreToolUse"], input, &[]).unwrap();
+    assert_eq!(result["decision"], "deny");
+    assert!(result["reason"].as_str().unwrap().contains("NO_ITEM"));
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_respects_external_links_and_marketplace_files() {
+    use std::os::unix::fs::symlink;
+    let env = Env::initialized();
+    let market = env.home.join("claude-plugin");
+    let plugin = market.join("plugins/hallmark");
+    fs::create_dir_all(&plugin).unwrap();
+    let shared = env.root.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("mine"), "private").unwrap();
+    fs::write(market.join("other"), "unrelated").unwrap();
+    symlink(&shared, plugin.join("linked")).unwrap();
+    env.hall(&env.repo, &["setup", "claude"]);
+    assert!(market.join("other").is_file());
+    assert!(plugin.join("linked/mine").is_file());
+
+    let file = env.repo.join("GEMINI.md");
+    fs::remove_file(&file).unwrap();
+    symlink(shared.join("mine"), file).unwrap();
+    assert_ne!(env.hall(&env.repo, &["init"]).code, 0);
+    assert_eq!(fs::read_to_string(shared.join("mine")).unwrap(), "private");
+    let old = r#"{"hooks":{"Stop":[{"command":"hall hook stop"}]},"mine":true}"#;
+    fs::write(shared.join("hooks.json"), old).unwrap();
+    symlink(&shared, env.repo.join(".agents")).unwrap();
+    assert_ne!(env.hall(&env.repo, &["setup", "antigravity"]).code, 0);
+    assert_eq!(fs::read_to_string(shared.join("hooks.json")).unwrap(), old);
+}
+
+#[test]
 fn every_engines_edits_and_pushes_go_through_the_gate() {
     let env = Env::initialized();
     for (engine, edit, push) in calls(&env.repo) {
@@ -139,7 +224,17 @@ fn antigravity_sessions_start_bind_and_record() {
     // PostToolUse doesn't name the command; the commit is recorded still.
     let run = json!({ "toolCall": { "name": "run_command",
         "args": { "CommandLine": "git commit -m x", "Cwd": p(&wt) } } });
-    assert_eq!(hook(&env, &["PreToolUse"], agy(run), &[]), None);
+    assert_eq!(hook(&env, &["PreToolUse"], agy(run.clone()), &[]), None);
+    fs::write(wt.join("first.txt"), "first").unwrap();
+    crate::common::git(&wt, &["add", "first.txt"]);
+    crate::common::git(&wt, &["commit", "-q", "-m", "unkeyed agy"]);
+    hook(&env, &["PostToolUse"], agy(json!({"stepIdx":1})), &[]);
+    let mut commit = run;
+    commit["stepIdx"] = json!(2);
+    hook(&env, &["PreToolUse"], agy(commit), &[]);
+    let ls = json!({"stepIdx":3,"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}});
+    hook(&env, &["PreToolUse"], agy(ls), &[]);
+    hook(&env, &["PostToolUse"], agy(json!({"stepIdx":3})), &[]);
     fs::write(wt.join("a.txt"), "a").unwrap();
     crate::common::git(&wt, &["add", "a.txt"]);
     crate::common::git(&wt, &["commit", "-q", "-m", "from agy"]);
@@ -151,6 +246,7 @@ fn antigravity_sessions_start_bind_and_record() {
 
     let log = env.hall(&env.repo, &["log", &id]).stdout;
     assert_eq!(log.matches("build it").count(), 1, "{log}");
+    assert!(log.contains("unkeyed agy"), "{log}");
     assert!(log.contains("from agy"), "{log}");
 }
 
@@ -204,6 +300,244 @@ fn gemini_and_codex_bind_from_the_reply_and_record_the_turn() {
         let log = env.hall(&env.repo, &["log", &id]).stdout;
         assert!(log.contains(&format!("ask {engine}")), "{log}");
         assert!(log.contains(&format!("done by {engine}")), "{log}");
+    }
+}
+
+#[test]
+fn foreign_questions_restart_with_the_request_and_answer() {
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("question");
+    let ask = env.hall(&wt, &["ask", "which?"]);
+    let qid = ask.json["qid"].as_str().unwrap();
+    hook(
+        &env,
+        &["post-tool-use", "--engine", "codex"],
+        json!({
+            "session_id":"foreign", "cwd":p(&wt), "tool_name":"Bash",
+            "tool_input":{"command":"hall ask which"}, "tool_response":ask.stdout
+        }),
+        &[],
+    );
+    let answer = env.hall(&wt, &["answer", qid, "blue"]);
+    assert_eq!(answer.code, 0);
+    assert!(answer.json.get("resume").is_none());
+    let script = env.script(json!([{"role":"resume"}]));
+    let run = env.hall_fake(
+        &env.repo,
+        &script,
+        &["daemon", "run", "--once", "--only", "resume"],
+    );
+    assert_eq!(run.json["steps"][0]["progress"], "worked", "{}", run.stdout);
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!(call["engine"], "codex");
+    assert!(call.get("resume").is_none());
+    assert_eq!(p(Path::new(call["cwd"].as_str().unwrap())), p(&wt));
+    for expected in [&id, "question", "which?", "blue"] {
+        assert!(
+            call["prompt"].as_str().unwrap().contains(expected),
+            "{call}"
+        );
+    }
+    assert!(
+        env.journal(&id)
+            .iter()
+            .any(|e| e["event"] == "answer_delivered" && e["session"] == "foreign")
+    );
+    assert!(env.hall(&wt, &["log", &id]).stdout.contains("blue"));
+}
+
+#[test]
+fn disabled_mcp_is_preserved_and_reported() {
+    let env = Env::initialized();
+    for (engine, file, text) in [
+        (
+            "codex",
+            ".codex/config.toml",
+            "[mcp_servers.hallmark]\nenabled = false\n",
+        ),
+        (
+            "opencode",
+            ".config/opencode/opencode.json",
+            r#"{"mcp":{"hallmark":{"enabled":false}}}"#,
+        ),
+    ] {
+        let path = env.root.join("engines").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        assert_eq!(env.hall(&env.repo, &["setup", engine]).code, 0);
+        assert!(fs::read_to_string(path).unwrap().contains("false"));
+        let d = env.hall(&env.repo, &["doctor"]);
+        let i = d.json["integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["engine"] == engine)
+            .unwrap();
+        assert_eq!(i["ok"], false);
+        assert_eq!(i["parts"][2]["state"], "disabled");
+        assert!(
+            i["parts"][2]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("enabled")
+        );
+        assert_eq!(
+            env.hall(&env.repo, &["engines", "check", engine]).json["checks"][0]["integration"],
+            *i
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn usual_install_location_counts_without_config() {
+    let env = Env::new();
+    let bin = env.root.join(".local/bin/codex");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, "").unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = env
+            .cmd(&env.repo)
+            .env("HOME", &env.root)
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("HALL_CODEX")
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert!(
+        run(&["doctor"])["integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["engine"] == "codex")
+    );
+    run(&["setup", "--defaults", "--no-daemon", "--no-notify"]);
+    assert!(env.root.join("engines/.codex/hooks.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn renamed_hooks_are_quoted_and_replaced_in_place() {
+    let env = Env::new();
+    for name in ["hall-dev", "it's $build hall-dev"] {
+        let bin = env.root.join(name);
+        fs::copy(env!("CARGO_BIN_EXE_hall"), &bin).unwrap();
+        for _ in 0..2 {
+            env.cmd_exe(&bin, &env.repo)
+                .args(["setup", "codex"])
+                .assert()
+                .success();
+            let hooks = read(env.root.join("engines/.codex/hooks.json"));
+            for groups in hooks["hooks"].as_object().unwrap().values() {
+                assert_eq!(groups.as_array().unwrap().len(), 1);
+                let cmd = groups[0]["hooks"][0]["command"].as_str().unwrap();
+                assert_eq!(shlex::split(cmd).unwrap()[0], p(&bin));
+                if name.contains('$') {
+                    assert!(cmd.contains("'\\''"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_hooks_dispatch_every_event() {
+    let env = Env::initialized();
+    let home = env.root.join("engines");
+    let exe = dunce::canonicalize(env!("CARGO_BIN_EXE_hall")).unwrap();
+    for (engine, path, events) in [
+        (
+            "antigravity",
+            home.join(".gemini/config/plugins/hallmark/hooks.json"),
+            vec![
+                ("PreInvocation", "pre-invocation", ""),
+                (
+                    "PreToolUse",
+                    "pre-tool-use",
+                    "run_command|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file",
+                ),
+                ("PostToolUse", "post-tool-use", "run_command"),
+                ("Stop", "stop", ""),
+            ],
+        ),
+        (
+            "gemini",
+            home.join(".gemini/extensions/hallmark/hooks/hooks.json"),
+            vec![
+                ("SessionStart", "session-start", ""),
+                ("BeforeAgent", "user-prompt-submit", ""),
+                (
+                    "BeforeTool",
+                    "pre-tool-use",
+                    "run_shell_command|write_file|replace",
+                ),
+                ("AfterTool", "post-tool-use", "run_shell_command"),
+                ("AfterAgent", "stop", ""),
+                ("Notification", "notification", ""),
+            ],
+        ),
+        (
+            "codex",
+            home.join(".codex/hooks.json"),
+            vec![
+                ("SessionStart", "session-start", ""),
+                ("UserPromptSubmit", "user-prompt-submit", ""),
+                (
+                    "PreToolUse",
+                    "pre-tool-use",
+                    "Bash|shell|shell_command|local_shell|exec_command|apply_patch|Edit|Write",
+                ),
+                (
+                    "PostToolUse",
+                    "post-tool-use",
+                    "Bash|shell|shell_command|local_shell|exec_command",
+                ),
+                ("Stop", "stop", ""),
+            ],
+        ),
+        (
+            "claude",
+            env.home
+                .join("claude-plugin/plugins/hallmark/hooks/hooks.json"),
+            vec![
+                ("SessionStart", "session-start", ""),
+                ("UserPromptSubmit", "user-prompt-submit", ""),
+                (
+                    "PreToolUse",
+                    "pre-tool-use",
+                    "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                ),
+                ("PostToolUse", "post-tool-use", "Bash|Edit|Write|MultiEdit"),
+                ("Stop", "stop", ""),
+                ("Notification", "notification", ""),
+            ],
+        ),
+    ] {
+        env.hall(&env.repo, &["setup", engine]);
+        let config = read(path);
+        let agy = engine == "antigravity";
+        let hooks = &config[if agy { "hallmark" } else { "hooks" }];
+        assert_eq!(hooks.as_object().unwrap().len(), events.len());
+        for (event, sub, matcher) in events {
+            let mut command = hallmark::commands::new::shell_quote(&exe.to_string_lossy());
+            command.push_str(&format!(" hook {sub}"));
+            if engine != "claude" {
+                command.push_str(&format!(" --engine {engine}"));
+            }
+            let handler = json!({"type":"command","command":command,"timeout":if engine=="gemini"{10000}else{10}});
+            let expected = if !matcher.is_empty() {
+                json!([{"matcher":matcher,"hooks":[handler]}])
+            } else if agy {
+                json!([handler])
+            } else {
+                json!([{"hooks":[handler]}])
+            };
+            assert_eq!(hooks[event], expected, "{engine} {event}");
+        }
     }
 }
 
@@ -439,6 +773,95 @@ fn doctor_reports_stale_mcp_and_repairs_in_text_and_json() {
                 .any(|l| l.contains("different hall binary") && l.ends_with(&fix)),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn doctor_integration_contracts() {
+    use hallmark::commands::doctor::{Check, DoctorOut};
+    use hallmark::output::Render;
+    let env = Env::initialized();
+    for (engine, dir, hooks) in [
+        ("codex", ".codex", "hooks.json"),
+        ("gemini", ".gemini/extensions/hallmark", "hooks/hooks.json"),
+        (
+            "antigravity",
+            ".gemini/config/plugins/hallmark",
+            "hooks.json",
+        ),
+        ("opencode", ".config/opencode", "plugins/hallmark.js"),
+    ] {
+        let root = env.root.join("engines").join(dir);
+        fs::create_dir_all(&root).unwrap();
+        for state in ["missing", "ok", "outdated"] {
+            let ok = state == "ok";
+            if ok {
+                assert_eq!(env.hall(&env.repo, &["setup", engine]).code, 0);
+            } else if state == "outdated" {
+                let path = root.join(hooks);
+                let text = fs::read_to_string(&path).unwrap();
+                let bin = dunce::canonicalize(env!("CARGO_BIN_EXE_hall")).unwrap();
+                fs::write(
+                    path,
+                    text.replace(&bin.to_string_lossy().replace('\\', "\\\\"), "/old/hall"),
+                )
+                .unwrap();
+            }
+            let report = env.hall(&env.repo, &["doctor"]).json;
+            let find = |key: &str, field: &str| {
+                report[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row[field] == engine)
+                    .unwrap()
+                    .clone()
+            };
+            let other = if state == "missing" {
+                "not installed"
+            } else {
+                "up to date"
+            };
+            let hook = if state == "outdated" {
+                "calls a different hall binary"
+            } else {
+                other
+            };
+            let detail = format!("hooks {hook}, plugin {other}, mcp {other}");
+            let mut integration = json!({"engine":engine,"ok":ok,"parts":[
+                {"name":"hooks","state":state,"detail":hook},
+                {"name":"plugin","state":if state=="missing"{"missing"}else{"ok"},"detail":other},
+                {"name":"mcp","state":if state=="missing"{"missing"}else{"ok"},"detail":other}
+            ]});
+            let mut row = json!({"name":engine,"ok":ok,"detail":detail});
+            if !ok {
+                let fix = format!("hall setup {engine}");
+                integration["fix"] = json!(fix);
+                row["fix"] = json!(fix);
+                assert!(report["next"].as_array().unwrap().contains(&json!(fix)));
+            }
+            assert_eq!(find("integrations", "engine"), integration);
+            let check = find("checks", "name");
+            assert_eq!(check, row);
+            let rendered = DoctorOut {
+                healthy: ok,
+                checks: vec![Check {
+                    name: engine.into(),
+                    ok,
+                    detail: check["detail"].as_str().unwrap().into(),
+                    fix: check["fix"].as_str().map(String::from),
+                }],
+                integrations: vec![],
+                factory: None,
+            }
+            .render();
+            let expected = if ok {
+                format!("✓ {engine}: {detail}\n")
+            } else {
+                format!("✗ {engine}: {detail}  →  hall setup {engine}\n")
+            };
+            assert_eq!(rendered, expected);
+        }
     }
 }
 

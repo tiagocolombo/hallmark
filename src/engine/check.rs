@@ -316,9 +316,7 @@ fn check_cli(tool: Tool, list_models: bool) -> EngineCheck {
     let Some(path) = locate(&bin) else {
         // Installers put programs in folders a running hall may not have on
         // its PATH yet.
-        if tool.configured().is_none()
-            && let Some(p) = usual_places(tool).into_iter().find(|p| p.is_file())
-        {
+        if let Some(p) = usual_install(tool) {
             let shown = crate::paths::display(&p);
             c.state = EngineState::NotFoundByHall;
             c.detail = format!("Installed at {shown}, but hall doesn't look there.");
@@ -550,6 +548,14 @@ pub(crate) fn locate(bin: &str) -> Option<PathBuf> {
 
 fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// Search outside PATH only when the user hasn't selected a specific CLI.
+pub(crate) fn usual_install(tool: Tool) -> Option<PathBuf> {
+    if tool.configured().is_some() {
+        return None;
+    }
+    usual_places(tool).into_iter().find(|p| p.is_file())
 }
 
 /// Where the installers in [`install_step`] put a CLI.

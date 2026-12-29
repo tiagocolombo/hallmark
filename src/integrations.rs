@@ -41,7 +41,7 @@ pub struct Integration {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Part {
     pub name: String,
-    /// `ok`, `missing`, `outdated`, or `broken`: a file hall can't read.
+    /// `ok`, `missing`, `outdated`, `disabled`, or `broken`: a file hall can't read.
     pub state: String,
     pub detail: String,
 }
@@ -86,13 +86,34 @@ impl Wanted {
             let body = text.strip_prefix(header).unwrap_or(text);
             // Earlier installs wrote the rules without markers.
             let body = if body == RULES { "" } else { body };
-            let merged = crate::commands::init::upsert(body, RULES.trim_end());
+            let merged = crate::commands::init::upsert(body, RULES.trim_end())?;
             Ok(format!("{header}{merged}"))
         })
     }
 
     pub fn is_current(&self) -> bool {
         matches!(&self.after, Ok(a) if self.before.as_ref() == Some(a))
+    }
+
+    fn disabled(&self, tool: Tool) -> bool {
+        let Some(text) = &self.before else {
+            return false;
+        };
+        match tool {
+            Tool::Codex => text
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+                .is_some_and(|doc| {
+                    doc.get("mcp_servers")
+                        .and_then(|m| m.get("hallmark"))
+                        .and_then(|h| h.get("enabled"))
+                        .and_then(|v| v.as_bool())
+                        == Some(false)
+                }),
+            Tool::OpenCode => serde_json::from_str::<Value>(text)
+                .is_ok_and(|v| v["mcp"]["hallmark"]["enabled"] == false),
+            _ => false,
+        }
     }
 
     /// Whether Hallmark ever wrote to the file.
@@ -182,18 +203,16 @@ pub fn present(tool: Tool) -> bool {
         }
         _ => root(tool).is_dir(),
     };
-    configured || crate::engine::check::locate(&tool.command()).is_some()
+    configured
+        || crate::engine::check::locate(&tool.command()).is_some()
+        || crate::engine::check::usual_install(tool).is_some()
 }
 
 /// Every file of `tool`'s integration, for hooks and MCP that call `exe`.
 pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
     let dir = root(tool);
     let bin = exe.to_string_lossy().into_owned();
-    let quoted = if bin.contains(' ') {
-        format!("\"{bin}\"")
-    } else {
-        bin.clone()
-    };
+    let quoted = crate::commands::new::shell_quote(&bin);
     let version = env!("CARGO_PKG_VERSION");
     let command = |sub: &str| format!("{quoted} hook {sub} --engine {}", tool.name());
     let servers = |t: &str| {
@@ -217,7 +236,21 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
         .iter()
         .filter(|(p, _)| p.starts_with("skills/"))
     {
-        out.push(Wanted::fixed("plugin", dir.join(rel), text));
+        if matches!(tool, Tool::Codex | Tool::OpenCode) {
+            const OWNER: &str = "\n<!-- managed by hall setup -->\n";
+            let mut skill = Wanted::fixed("plugin", dir.join(rel), &format!("{text}{OWNER}"));
+            if skill.path.is_symlink()
+                || skill
+                    .before
+                    .as_deref()
+                    .is_some_and(|old| old != *text && !old.ends_with(OWNER))
+            {
+                skill.after = Err("already exists and is not managed by Hallmark".into());
+            }
+            out.push(skill);
+        } else {
+            out.push(Wanted::fixed("plugin", dir.join(rel), text));
+        }
     }
     match tool {
         Tool::Antigravity => {
@@ -236,7 +269,7 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
             ));
             let h =
                 |sub: &str| json!({ "type": "command", "command": command(sub), "timeout": 10 });
-            let edits = "write_to_file|replace_file_content|multi_replace_file_content";
+            let edits = "write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file";
             let named = json!({
                 "PreInvocation": [h("pre-invocation")],
                 "PreToolUse": [{ "matcher": format!("run_command|{edits}"), "hooks": [h("pre-tool-use")] }],
@@ -350,6 +383,16 @@ pub fn status(tool: Tool, exe: &Path, installed: bool) -> Integration {
             ("broken", format!("{} {e}", paths::display(&f.path)))
         } else if !of.iter().any(|f| f.has_ours()) || (name == "plugin" && !installed) {
             ("missing", "not installed".to_string())
+        } else if name == "mcp"
+            && let Some(f) = of.iter().find(|f| f.disabled(tool))
+        {
+            (
+                "disabled",
+                format!(
+                    "disabled; set enabled to true for hallmark in {}",
+                    paths::display(&f.path)
+                ),
+            )
         } else if of.iter().all(|f| f.is_current()) {
             ("ok", "up to date".to_string())
         } else if name != "plugin" && of.iter().any(|f| f.wrong_binary(&bin)) {
@@ -392,7 +435,7 @@ pub fn install(
     let _lock = if dry_run { None } else { Some(lock()?) };
     let mut files = wanted(tool, exe);
     if tool == Tool::Antigravity {
-        files.extend(old_antigravity(cwd));
+        files.extend(old_antigravity(cwd)?);
     }
     for f in &files {
         if let Err(e) = &f.after {
@@ -426,9 +469,12 @@ pub fn install(
 
 /// Before ADR 0105 the hooks went in the repository's `.agents/hooks.json`,
 /// in a shape Antigravity doesn't read. Takes them out, and only them.
-fn old_antigravity(cwd: &Path) -> Option<Wanted> {
-    let repo = crate::repo::Repo::discover(cwd).ok()?;
+fn old_antigravity(cwd: &Path) -> Result<Option<Wanted>> {
+    let Ok(repo) = crate::repo::Repo::discover(cwd) else {
+        return Ok(None);
+    };
     let path = repo.main_root.join(".agents").join("hooks.json");
+    check_path(&repo.main_root, &path)?;
     let w = Wanted::new("hooks", path, |t| {
         let Ok(mut v) = serde_json::from_str::<Value>(t) else {
             return Ok(t.to_string());
@@ -449,7 +495,33 @@ fn old_antigravity(cwd: &Path) -> Option<Wanted> {
             Ok(pretty(&v))
         }
     });
-    (w.before.is_some() && !w.is_current()).then_some(w)
+    Ok((w.before.is_some() && !w.is_current()).then_some(w))
+}
+
+/// Refuse links in checkout or marketplace paths before reading, writing or
+/// pruning them. Check parents too, including links to missing directories.
+pub fn check_path(root: &Path, path: &Path) -> Result<()> {
+    let mut current = root.to_path_buf();
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| HallError::usage("outside setup root"))?;
+    for part in std::iter::once(std::ffi::OsStr::new("")).chain(rel.iter()) {
+        if !part.is_empty() {
+            current.push(part);
+        }
+        match current.symlink_metadata() {
+            Ok(m) if m.is_symlink() => {
+                return Err(HallError::usage(format!(
+                    "refusing symbolic link {}",
+                    paths::display(&current)
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 /// Writes through a temporary file and a rename, so no reader sees half a
@@ -556,11 +628,35 @@ fn is_ours(handler: &Value) -> bool {
     hook_binary(handler).is_some()
 }
 
-fn hook_binary(handler: &Value) -> Option<&str> {
-    let (bin, _) = handler.get("command")?.as_str()?.split_once(" hook ")?;
-    let bin = bin.trim().trim_matches('"');
-    let name = bin.rsplit(['/', '\\']).next().unwrap_or(bin);
-    (name == "hall" || name.eq_ignore_ascii_case("hall.exe")).then_some(bin)
+fn hook_binary(handler: &Value) -> Option<String> {
+    let (raw, suffix) = handler.get("command")?.as_str()?.rsplit_once(" hook ")?;
+    let raw = raw.trim();
+    let bin = if cfg!(windows) {
+        raw.trim_matches('"').to_string()
+    } else {
+        let words = shlex::split(raw)?;
+        if words.len() != 1 {
+            return None;
+        }
+        words.into_iter().next()?
+    };
+    let name = bin.rsplit(['/', '\\']).next()?;
+    // Engine-qualified hooks identify our installer even after a rename.
+    let generated = matches!(
+        suffix.split_whitespace().collect::<Vec<_>>().as_slice(),
+        [
+            "session-start"
+                | "pre-invocation"
+                | "user-prompt-submit"
+                | "pre-tool-use"
+                | "post-tool-use"
+                | "stop"
+                | "notification",
+            "--engine",
+            "codex" | "gemini" | "antigravity"
+        ]
+    );
+    (generated || name == "hall" || name.eq_ignore_ascii_case("hall.exe")).then_some(bin)
 }
 
 fn stale_hook(v: &Value, bin: &str) -> bool {

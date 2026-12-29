@@ -134,10 +134,111 @@ fn dry_run_plan() {
     assert!(!env.home.join("claude-plugin").exists());
     assert!(!settings(&env).exists());
 
-    let mut v = scrub(&env, &r.json);
-    // Grows as the plugin grows; checked above.
-    v["plugin_files"] = json!("[files]");
+    let v = scrub(&env, &r.json);
     assert_json_snapshot!("setup_claude_dry_run", v);
+}
+
+#[test]
+fn engine_plans_pin_files_steps_and_next_actions() {
+    use hallmark::commands::setup::{SetupOut, Step};
+    use hallmark::output::Response;
+    let env = Env::new();
+    for (engine, root, extra) in [
+        (
+            "antigravity",
+            ".gemini/config/plugins/hallmark",
+            vec![
+                "plugin.json",
+                "rules/AGENTS.md",
+                "hooks.json",
+                "mcp_config.json",
+            ],
+        ),
+        (
+            "gemini",
+            ".gemini/extensions/hallmark",
+            vec!["GEMINI.md", "hooks/hooks.json", "gemini-extension.json"],
+        ),
+        (
+            "codex",
+            ".codex",
+            vec!["AGENTS.md", "hooks.json", "config.toml"],
+        ),
+        (
+            "opencode",
+            ".config/opencode",
+            vec!["hallmark/AGENTS.md", "plugins/hallmark.js", "opencode.json"],
+        ),
+    ] {
+        let root = format!("[root]/engines/{root}");
+        let files: Vec<String> = [
+            "hallmark",
+            "principal-review",
+            "hallmark-fix",
+            "hallmark-setup",
+            "hallmark-verify",
+        ]
+        .into_iter()
+        .map(|skill| format!("skills/{skill}/SKILL.md"))
+        .chain(extra.into_iter().map(String::from))
+        .collect();
+        let detail =
+            format!("not on PATH; install it, or `hall config set --user tools.{engine} <path>`");
+        for dry in [true, false] {
+            let mut cmd = env.cmd(&env.repo);
+            cmd.env(format!("HALL_{}", engine.to_uppercase()), "missing-cli")
+                .args(["setup", engine]);
+            if dry {
+                cmd.arg("--dry-run");
+            }
+            let got = scrub(&env, &reply(cmd.output().unwrap()).json);
+            let status = if dry { "planned" } else { "done" };
+            let first = match (dry, engine) {
+                (true, _) => format!("hall setup {engine}"),
+                (false, "codex") => "run /hooks in Codex once, to trust Hallmark's hooks".into(),
+                _ => "restart missing-cli to load it".into(),
+            };
+            let mut steps =
+                vec![json!({"command":"find missing-cli","status":"skipped","detail":detail})];
+            let verb = if dry { "Would set up" } else { "Set up" };
+            let mut text = format!(
+                "{verb} Hallmark integration for {engine} (using [hall]).\n\n  [skipped] find missing-cli\n        {detail}\n"
+            );
+            for file in &files {
+                steps.push(json!({"command":format!("write {root}/{file}"),"status":status}));
+                text.push_str(&format!("  [{status}] write {root}/{file}\n"));
+            }
+            assert_eq!(
+                got,
+                json!({"target":engine,"marketplace_dir":root,"hall":"[hall]","dry_run":dry,
+                "plugin_files":files,"steps":steps,"next":[first,"hall engines check","hall doctor"]})
+            );
+            text.push_str(&format!("\nPlugin files ({}) in {root}:\n  {}\n\nnext:\n  {first}\n  hall engines check\n  hall doctor\n",files.len(),files.join("\n  ")));
+            let plan = SetupOut {
+                target: engine.into(),
+                marketplace_dir: root.clone(),
+                hall: "[hall]".into(),
+                dry_run: dry,
+                plugin_files: files.clone(),
+                statusline: None,
+                settings: vec![],
+                steps: got["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| Step {
+                        command: s["command"].as_str().unwrap().into(),
+                        status: s["status"].as_str().unwrap().into(),
+                        detail: s["detail"].as_str().map(String::from),
+                    })
+                    .collect(),
+            };
+            assert_eq!(
+                Response::new(plan, serde_json::from_value(got["next"].clone()).unwrap()).text,
+                text
+            );
+        }
+    }
 }
 
 #[test]

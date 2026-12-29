@@ -107,6 +107,8 @@ pub struct HookInput {
     /// The files an edit touches, from the other tools (`harness::parse`).
     #[serde(skip)]
     pub files: Vec<String>,
+    #[serde(skip)]
+    pub step: Option<String>,
 }
 
 /// What a hook prints, when it prints anything.
@@ -726,7 +728,12 @@ impl Ctx {
                 && let Some(sess) = self.session.as_mut()
             {
                 let cmd = ti["command"].as_str().unwrap_or_default().to_string();
-                sess.running = Some((cmd, self.dir.clone()));
+                let run = (cmd, self.dir.clone());
+                if let Some(step) = &self.input.step {
+                    sess.steps.insert(step.clone(), run);
+                } else {
+                    sess.running = Some(run);
+                }
                 self.repo.hall.save_session(sess)?;
             }
             return Ok(self.allow.take().map(|r| decision("allow", r)));
@@ -934,7 +941,12 @@ impl Ctx {
     fn post_tool_use(&mut self) -> Result<Option<Value>> {
         if self.harness == Harness::Antigravity
             && let Some(sess) = self.session.as_mut()
-            && let Some((cmd, dir)) = sess.running.take()
+            && let Some((cmd, dir)) = self
+                .input
+                .step
+                .as_ref()
+                .and_then(|step| sess.steps.remove(step))
+                .or_else(|| sess.running.take())
         {
             self.repo.hall.save_session(sess)?;
             if self.input.tool_name.is_none() {
@@ -998,6 +1010,7 @@ impl Ctx {
                     "hook",
                     Body::QuestionSession {
                         qid: qid.to_string(),
+                        engine: (self.harness != Harness::Claude).then_some(self.harness),
                     },
                 )?;
             }
@@ -1050,10 +1063,11 @@ impl Ctx {
             .filter(|_| self.harness == Harness::Claude);
         // The turn is over: the same words again are a new prompt.
         if let Some(sess) = self.session.as_mut()
-            && (sess.last_prompt.is_some() || sess.running.is_some())
+            && (sess.last_prompt.is_some() || sess.running.is_some() || !sess.steps.is_empty())
         {
             sess.last_prompt = None;
             sess.running = None;
+            sess.steps.clear();
             self.repo.hall.save_session(sess)?;
         }
         if let (Some(tp), Some(sess)) = (transcript, self.session.clone()) {

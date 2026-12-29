@@ -1078,6 +1078,11 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
         &["engines", "key", "set", "openai", "--value", "sk-test"][..],
         &["engines", "key", "set", "openai", "--stdin"],
         &["engines", "key", "unset", "openai"],
+        &["setup", "mcp"],
+        &["setup", "git-hooks"],
+        &["setup", "claude", "--statusline"],
+        &["setup", "codex", "--force"],
+        &["setup", "gemini", "--interactive"],
     ] {
         let (code, r) = web.run(&path(&env), args);
         assert_eq!(code, 400, "{args:?}: {r}");
@@ -1318,8 +1323,18 @@ global.hall = async (args) => {{
   // 7. Engines are checked on opening their step and on "Check again" only.
   resetSetup('r');
   const checksRun = () => calls.filter((a) => a[0] === 'engines' && a[1] === 'check');
-  await settings('limits');
-  await tick();
+  for (const [step] of [...SETUP_STEPS, ...MORE]) {{
+    if (step === 'engines') continue;
+    const from = calls.length;
+    await settings(step);
+    await tick();
+    const expected = ['config list'];
+    if (step === 'roles') expected.push('engines roles');
+    if (step === 'system') expected.push('daemon status', 'extensions');
+    assert.deepEqual(calls.slice(from).map(a => a.join(' ')), expected, step);
+  }}
+  await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ doctor: '' }} }}) }} }});
+  assert.deepEqual(calls.at(-1), ['doctor']);
   assert.equal(checksRun().length, 0);
   await settings('engines');
   await tick();
