@@ -1075,7 +1075,10 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
         assert_eq!(code, 400, "{args:?}: {r}");
         assert_eq!(r["error"]["code"], "USAGE", "{args:?}: {r}");
         let msg = r["error"]["message"].as_str().unwrap_or("");
-        assert!(msg.contains("doesn't run from the web app"), "{args:?}: {r}");
+        assert!(
+            msg.contains("doesn't run from the web app"),
+            "{args:?}: {r}"
+        );
     }
     for args in [
         &["engines"][..],
