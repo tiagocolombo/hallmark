@@ -132,6 +132,14 @@ pub struct RunRequest {
     /// which opens its sandbox for those `allowed_tools` permits.
     #[serde(skip)]
     pub commands: Vec<String>,
+    /// Whether this foundation run needs the package registries (ADR 0080),
+    /// for the Codex adapter, which can only open every host or none.
+    #[serde(skip)]
+    pub open_network: bool,
+    /// The package caches this foundation run may also write, for the Codex
+    /// adapter (`~` not expanded).
+    #[serde(skip)]
+    pub writable: Vec<String>,
     /// Prompt suffix for confined Claude attempts only, after fallback routing.
     /// An attempt given one also gets [`FOUNDATION_GATES_ENV`].
     #[serde(skip)]
@@ -317,6 +325,8 @@ pub fn request(
         } else {
             Vec::new()
         },
+        open_network: false,
+        writable: Vec::new(),
         sandboxed_claude_suffix: "",
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
@@ -422,7 +432,9 @@ fn deny_read(s: &crate::config::Sandbox) -> Vec<String> {
 /// duplicates. Used for a new project's foundation run, before its
 /// `.hallmark.toml` is on the base (ADR 0080).
 pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
-    // Engines other than Claude Code read their permissions from `sandbox`.
+    // Engines other than Claude Code read their permissions from `sandbox`,
+    // and Codex from `open_network` and `writable`.
+    req.open_network |= !domains.is_empty();
     if let Some(s) = req.sandbox.as_mut() {
         append_new(&mut s.domains, domains);
     }
@@ -431,6 +443,7 @@ pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
 
 /// Lets the run's sandboxed commands read and write `paths`, for the same run.
 pub fn allow_paths(req: &mut RunRequest, paths: &[String]) {
+    append_new(&mut req.writable, paths);
     if let Some(s) = req.sandbox.as_mut() {
         append_new(&mut s.allow_write, paths);
         append_new(&mut s.allow_read, paths);
