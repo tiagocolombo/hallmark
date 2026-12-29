@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.76](https://github.com/tiagocolombo/hallmark/compare/v0.3.75...v0.3.76) - 2026-12-29
+
+### Added
+
+- Let headless agy runs execute gates and dev commands ([#312](https://github.com/tiagocolombo/hallmark/pull/312))
+
 ## [0.3.75](https://github.com/tiagocolombo/hallmark/compare/v0.3.74...v0.3.75) - 2026-12-29
 
 ### Added
