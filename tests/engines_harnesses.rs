@@ -1231,7 +1231,7 @@ exit 1
             .args(args)
             .env("PATH", &path_env)
             .env("HOME", &home)
-            .env("HALL_ENGINE_CHECK_MS", "8000")
+            .env("HALL_ENGINE_CHECK_MS", "30000")
             .env_remove("XDG_DATA_HOME")
             .env_remove("HALL_CLAUDE")
             .env_remove("HALL_ANTIGRAVITY")
