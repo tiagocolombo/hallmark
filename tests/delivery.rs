@@ -1157,6 +1157,56 @@ fn ci_failed(env: &Env, id: &str) {
 }
 
 #[test]
+fn a_held_pr_is_not_reopened_until_its_hold_is_released() {
+    use hallmark::item::HoldKind;
+    for (mode, kind, reason) in [
+        ("auto", HoldKind::MergeFailed, "the merge command exited 1"),
+        ("off", HoldKind::MergeFailed, "the merge command exited 1"),
+        ("auto", HoldKind::Lit, "ready to merge, needs 1 approval"),
+    ] {
+        let env = Env::initialized();
+        let gh = fake_gh(&env);
+        remote_with_main(&env);
+        set_config(&env, "merge.mode", &format!("\"{mode}\""));
+        let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
+        pass(&env, &gh, "shipper", json!([]));
+        ci_failed(&env, &id);
+        append(
+            &env,
+            &id,
+            "merger",
+            Body::Held {
+                kind,
+                reason: reason.into(),
+            },
+        );
+        // Red CI, a new comment and a conflict: each reopens a PR that
+        // isn't held.
+        let comment = json!([{"author": {"login": "ana"}, "authorAssociation": "MEMBER",
+                              "body": "Please rename this.", "createdAt": at(5)}]);
+        for mergeable in ["MERGEABLE", "CONFLICTING", "UNKNOWN"] {
+            pr_with(&gh, "OPEN", mergeable, &sha, json!([]), comment.clone());
+            forget(&env);
+            pass(&env, &gh, "delivery-watch", json!([]));
+            assert_eq!(state(&env, &id), "closed", "{mode} {mergeable}");
+            let s = env.hall(&env.repo, &["status", &id]);
+            assert_eq!(s.json["hold"]["kind"], kind.as_str(), "{}", s.stdout);
+            assert_eq!(s.json["hold"]["reason"], reason);
+        }
+        assert_eq!(events(&env, &id, "pr_conflict").len(), 1, "{mode}");
+        assert!(events(&env, &id, "reopened").is_empty(), "{mode}");
+
+        // Released: the comment it kept is addressed.
+        let r = env.hall(&env.repo, &["retry", &id, "--reason", "go on"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        forget(&env);
+        pass(&env, &gh, "delivery-watch", json!([]));
+        assert_eq!(state(&env, &id), "development", "{mode}");
+        assert_eq!(events(&env, &id, "feedback_requested").len(), 1);
+    }
+}
+
+#[test]
 fn red_ci_on_an_open_pr_is_fixed_and_reviewed_again() {
     let env = Env::initialized();
     let gh = fake_gh(&env);

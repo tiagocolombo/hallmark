@@ -591,15 +591,21 @@ impl<'a> Look<'a> {
         if let Some(h) = &item.hold {
             // A PR waiting for people's approvals (ADR 0063) is judged
             // again every pass: an approval on GitHub lifts the wait.
-            let tier_wait = h.kind == HoldKind::Lit && h.reason.starts_with(TIER_WAIT);
-            if !tier_wait {
+            // Any other hold costs no GitHub call: the delivery watch
+            // records whether the PR conflicts (`Item::pr_conflicts`).
+            if !h.waits_for_approvals() {
                 return none(
                     if h.kind == HoldKind::Lit {
                         Status::Lit
                     } else {
                         Status::Held
                     },
-                    format!("held ({}): {}", h.kind.as_str(), h.reason),
+                    format!(
+                        "held ({}): {}{}",
+                        h.kind.as_str(),
+                        h.reason,
+                        item.conflict_notice()
+                    ),
                 );
             }
         }
@@ -975,6 +981,17 @@ impl<'a> Look<'a> {
                 mut verdict,
                 stalled,
             } = judged;
+            // Approval waits are judged live. An inconclusive read leaves
+            // the watch's last known conflict visible.
+            if let Some(h) = &item.hold {
+                match status {
+                    Status::Conflicting => why = format!("{}{why}", wait_prefix(item)),
+                    Status::Unknown => {
+                        why = format!("held (lit): {}{}; {why}", h.reason, item.conflict_notice());
+                    }
+                    _ => {}
+                }
+            }
             // An older PR GitHub hasn't finished checking goes first.
             if unknown_ahead && matches!(verdict, Some(Verdict::Merge(_))) {
                 status = Status::Queued;
@@ -1218,6 +1235,13 @@ fn entry(item: &Item, status: Status, why: String, waits_for: Vec<String>) -> En
     }
 }
 
+/// What a PR waiting for approvals says before anything else it waits for.
+fn wait_prefix(item: &Item) -> String {
+    item.hold.as_ref().map_or_else(String::new, |h| {
+        format!("held ({}): {}; ", h.kind.as_str(), h.reason)
+    })
+}
+
 /// `#64` for a PR URL.
 fn pr_name(url: &str) -> String {
     number(url).map_or_else(|| url.to_string(), |n| format!("#{n}"))
@@ -1382,7 +1406,12 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
                 None => continue,
                 Some(Verdict::Lit(why)) => hold(repo, item.id, HoldKind::Lit, why)?,
                 Some(Verdict::Stuck(why)) => hold(repo, item.id, HoldKind::MergeFailed, why)?,
-                Some(Verdict::Rebase(files, head)) => rebase(repo, item, &head, files, &entry.why)?,
+                Some(Verdict::Rebase(files, head)) => {
+                    // The PR's comment says why it was rebased, not its wait.
+                    let prefix = wait_prefix(item);
+                    let why = entry.why.strip_prefix(&prefix).unwrap_or(&entry.why);
+                    rebase(repo, item, &head, files, why)?
+                }
                 Some(Verdict::Merge(head)) => merge(repo, item, &head, &ctx.holder)?,
             };
             match acted {
@@ -1518,10 +1547,7 @@ fn merge(repo: &Repo, item: &Item, head: &str, holder: &str) -> Result<Progress>
         // The judge found the tier wait over: lift it here (not as your
         // approval, the fold knows the merger's release).
         let mut events = vec![];
-        let tier_wait = it
-            .hold
-            .as_ref()
-            .is_some_and(|h| h.kind == HoldKind::Lit && h.reason.starts_with(TIER_WAIT));
+        let tier_wait = it.hold.as_ref().is_some_and(|h| h.waits_for_approvals());
         if tier_wait && it.pr_head.as_deref() == Some(head) {
             events.push(Event::new(
                 ACTOR,

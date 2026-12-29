@@ -86,6 +86,12 @@ impl Render for StatusList {
 pub struct StatusItem {
     #[serde(flatten)]
     pub item: ItemView,
+    /// The original hold, independent of the PR's current mergeability.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<crate::item::Hold>,
+    /// GitHub last reported a conflict on this held PR.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pr_conflicts: bool,
     /// Total tokens and cost recorded for this item.
     pub usage: UsageRow,
     /// The last few journal events, newest last.
@@ -142,6 +148,8 @@ pub fn status(cwd: &Path, id: Option<&str>, all: bool, open: bool, bare: bool) -
         let next: Vec<String> = now.actions.iter().map(|a| a.command.clone()).collect();
         let out = StatusItem {
             item: view(&ix, &item),
+            hold: item.hold,
+            pr_conflicts: item.pr_conflicts,
             usage,
             recent,
             now,
@@ -318,12 +326,18 @@ impl Render for InboxOut {
                 format!("  {}", letters.join("  "))
             };
             let qid = e.qid.clone().map(|q| format!("{q} ")).unwrap_or_default();
+            // A shipped hold can end with a conflict notice after a long
+            // command error. Keep both visible.
+            let width = match e.kind.as_str() {
+                "merge_failed" | "lit" => usize::MAX,
+                _ => 60,
+            };
             s.push_str(&format!(
                 "  {:15} {:7} {}{}{}  {}\n",
                 e.kind,
                 who,
                 qid,
-                clip(&e.text, 60),
+                clip(&e.text, width),
                 opts,
                 age(e.since)
             ));

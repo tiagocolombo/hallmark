@@ -1207,6 +1207,11 @@ fn read_pr(
         repo.hall.live(&what);
         return Ok(Progress::worked(what));
     }
+    // Held: whatever the PR needs waits until the hold is released. Only a
+    // conflict is noted, next to the hold.
+    if pr.state == "OPEN" && item.hold.is_some() {
+        return note_conflict(repo, item, &url, &pr.mergeable);
+    }
     match pr.state.as_str() {
         "MERGED" | "CLOSED" => {
             let outcome = pr.state.to_lowercase();
@@ -1345,6 +1350,51 @@ fn read_pr(
         }
         _ => Ok(Progress::Idle),
     }
+}
+
+/// Records that a held item's PR started or stopped conflicting, on GitHub's
+/// word and only when that changed. `UNKNOWN` says nothing either way. The
+/// hold stays.
+fn note_conflict(repo: &Repo, item: &Item, url: &str, mergeable: &str) -> Result<Progress> {
+    let conflicts = match mergeable {
+        "CONFLICTING" => true,
+        "MERGEABLE" => false,
+        _ => return Ok(Progress::Idle),
+    };
+    if item.pr_conflicts == conflicts {
+        return Ok(Progress::Idle);
+    }
+    let id = item.id;
+    // Under the journal's lock: the hold may have been released since.
+    let (_, noted) = repo.hall.transact(id, |it, _| {
+        if it.state != State::Closed
+            || it.hold.is_none()
+            || it.pr_url.as_deref() != Some(url)
+            || it.delivered.is_some()
+            || it.pr_conflicts == conflicts
+        {
+            return Ok((vec![], false));
+        }
+        let body = Body::PrConflict {
+            pr_url: url.to_string(),
+            conflicts,
+        };
+        Ok((vec![Event::new(ACTOR, Some(id), body)], true))
+    })?;
+    if !noted {
+        return Ok(Progress::Idle);
+    }
+    let what = format!(
+        "{id} is held, and {url} {} with {}",
+        if conflicts {
+            "conflicts"
+        } else {
+            "no longer conflicts"
+        },
+        item.base
+    );
+    repo.hall.live(&what);
+    Ok(Progress::worked(what))
 }
 
 /// Record that the office can't fix this item's red CI (someone else pushed,
@@ -1576,7 +1626,8 @@ pub(crate) fn reopen_by(
     let id = item.id;
     let base = item.base.clone();
     let (_, reopened) = repo.hall.transact(id, |it, _| {
-        if it.state != State::Closed {
+        // Held since it was read: a reopen would lift the hold.
+        if it.state != State::Closed || it.delivered.is_some() {
             return Ok((vec![], false));
         }
         let mut events = vec![];
@@ -1585,11 +1636,10 @@ pub(crate) fn reopen_by(
         // move does); this event only records why the wait ended, by the
         // merger (not as your approval, the fold knows), before it asks
         // again at the new head (ADR 0063).
-        if actor == crate::merger::ACTOR
-            && it.hold.as_ref().is_some_and(|h| {
-                h.kind == HoldKind::Lit && h.reason.starts_with(crate::merger::TIER_WAIT)
-            })
-        {
+        if let Some(h) = &it.hold {
+            if actor != crate::merger::ACTOR || !h.waits_for_approvals() {
+                return Ok((vec![], false));
+            }
             events.push(Event::new(
                 actor,
                 Some(id),

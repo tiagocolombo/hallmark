@@ -738,7 +738,7 @@ impl Index {
                 kind: h.kind.as_str().into(),
                 item: Some(item.id),
                 qid: None,
-                text: format!("{}: {}", item.title, h.reason),
+                text: format!("{}: {}{}", item.title, h.reason, item.conflict_notice()),
                 options: vec![],
                 default: None,
                 session: None,

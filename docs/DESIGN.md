@@ -1035,6 +1035,12 @@ tip with no runs yet counts as running for five minutes, or not at all with
 person doesn't; six hours is the limit), so with `files` too, PRs on
 separate files merge a full base CI run apart. A failed command holds the item (`merge_failed`); a `lit` path
 holds it for you (`lit`), and `hall retry` lets that head merge.
+On its usual read of a held open PR the delivery watch records a
+`pr_conflict` event only when GitHub changes the known conflict status.
+`UNKNOWN` leaves it unchanged. The queue, item status and inbox show the
+conflict alongside the original hold until it clears or the hold ends.
+Only approval waits still require the merger to read a held PR (ADR 0063).
+After release the normal queue order governs any rebase.
 `hall queue` shows the same judgement for every PR. Each pass also keeps its
 whole plan in `merger.json`, which the terminal app shows on `m` while the
 merger is on: a reader, it never calls GitHub (ADR 0022).

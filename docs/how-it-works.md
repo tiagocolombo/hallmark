@@ -270,6 +270,12 @@ onto a base that already has everything it overlaps with:
   first. A PR whose CI never reports claims nothing once the CI watch gives
   up on it, after 24 hours.
 
+When GitHub reports a conflict on a held PR, the delivery watch adds it
+to the hold shown in `hall queue`, `hall status <id>` and the inbox.
+An unknown result leaves the notice unchanged. It clears when GitHub says
+the PR merges cleanly. The hold stays in place. After `hall retry` releases
+it, the merger rebases a still-conflicting PR at its turn.
+
 With the merger on, the watch no longer reopens a PR GitHub calls
 conflicting: the queue does, at its turn. After a merge, nothing else on that
 base merges until the merge is recorded, so each PR is judged against the

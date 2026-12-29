@@ -864,6 +864,229 @@ fn a_failed_merge_is_held_for_you_and_retry_tries_again() {
     assert_eq!(events(&env, &id, "pr_merged").len(), 1);
 }
 
+/// One pass of the delivery watch, every PR due.
+fn watch(env: &Env, gh: &Path) -> Value {
+    let _ = std::fs::remove_file(env.repo.join(".git/hallmark/delivery-watch.json"));
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_GH", gh)
+        .args(["--json", "daemon", "run", "--once", "--only"])
+        .arg("delivery-watch")
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["steps"][0].clone()
+}
+
+/// PR `n` of a new item, held because its merge command failed.
+fn merge_failed(env: &Env, gh: &Path, n: u64, file: &str) -> (String, PathBuf, String) {
+    let shipped = shipped(env, gh, n, file);
+    let fails = gh.parent().unwrap().join("merge-fails");
+    std::fs::write(&fails, "").unwrap();
+    pass(env, gh);
+    std::fs::remove_file(&fails).unwrap();
+    assert_eq!(events(env, &shipped.0, "held")[0]["kind"], "merge_failed");
+    shipped
+}
+
+/// What `hall queue`, `hall status` and the inbox say about a held item,
+/// after checking that each still says its hold.
+fn held_says(env: &Env, gh: &Path, id: &str) -> [String; 3] {
+    let q = queue(env, gh);
+    let e = status_of(&q, id);
+    assert_eq!(e["status"], "held", "{e}");
+    let inbox = env.hall(&env.repo, &["inbox"]).json;
+    let mine: Vec<&Value> = inbox["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["item"] == id)
+        .collect();
+    assert_eq!(mine.len(), 1, "{inbox}");
+    assert_eq!(mine[0]["kind"], "merge_failed");
+    let status = env.hall(&env.repo, &["status", id]);
+    assert_eq!(status.json["hold"]["kind"], "merge_failed");
+    assert_eq!(
+        status.json["hold"]["reason"],
+        events(env, id, "held")[0]["reason"]
+    );
+    let doing = status.json["now"]["doing"].as_str().unwrap().to_string();
+    let why = e["why"].as_str().unwrap().to_string();
+    for s in [&why, &doing] {
+        assert!(s.contains("merge_failed"), "{s}");
+    }
+    let says = [why, doing, mine[0]["text"].as_str().unwrap().to_string()];
+    for s in &says {
+        assert!(s.contains("Base branch was modified"), "{s}");
+    }
+    says
+}
+
+const CONFLICT: &str = "its PR conflicts with its base, main";
+
+#[test]
+fn a_held_pr_that_starts_to_conflict_says_so_and_stays_held() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    setup(&env);
+    let (id, _, sha) = merge_failed(&env, &gh, 1, "a.rs");
+
+    // Mergeable, or not known yet: only the hold.
+    for word in ["MERGEABLE", "UNKNOWN"] {
+        pr(&gh, 1, word, &sha, "", json!([]));
+        assert_eq!(watch(&env, &gh)["progress"], "idle", "{word}");
+        for s in held_says(&env, &gh, &id) {
+            assert!(!s.contains("conflict"), "{word}: {s}");
+        }
+    }
+    assert!(events(&env, &id, "pr_conflict").is_empty());
+
+    // It conflicts: said once, next to the hold.
+    pr(&gh, 1, "CONFLICTING", &sha, "", json!([]));
+    let step = watch(&env, &gh);
+    assert!(
+        step["what"].as_str().unwrap().contains("conflicts with"),
+        "{step}"
+    );
+    let inbox = hallmark::commands::status::inbox(
+        &env.repo,
+        hallmark::cli::InboxArgs {
+            entry: None,
+            dismiss: false,
+            clear: false,
+            all: false,
+            notices: false,
+        },
+    )
+    .unwrap();
+    assert!(inbox.text.contains(CONFLICT), "{}", inbox.text);
+    let notify = || {
+        let result = env.hall(&env.repo, &["daemon", "run", "--once", "--only", "notify"]);
+        assert_eq!(result.code, 0, "{}", result.stdout);
+    };
+    notify();
+    assert_eq!(events(&env, &id, "notified").len(), 1);
+    let journal = env.journal(&id).len();
+    for word in ["CONFLICTING", "UNKNOWN", "CONFLICTING"] {
+        pr(&gh, 1, word, &sha, "", json!([]));
+        assert_eq!(watch(&env, &gh)["progress"], "idle", "{word}");
+        for s in held_says(&env, &gh, &id) {
+            assert!(s.contains(CONFLICT), "{word}: {s}");
+        }
+        notify();
+    }
+    assert_eq!(env.journal(&id).len(), journal);
+
+    // The merge queue neither reads it from GitHub nor acts on it.
+    let before = calls(&gh);
+    assert_eq!(pass(&env, &gh)["progress"], "idle");
+    queue(&env, &gh);
+    assert_eq!(calls(&gh), before);
+    // And the watch reads it once a look, not more.
+    watch(&env, &gh);
+    assert_eq!(
+        calls(&gh).lines().count(),
+        before.lines().count() + 1,
+        "{}",
+        calls(&gh)
+    );
+    assert_eq!(env.journal(&id).len(), journal);
+    assert_eq!(state(&env, &id), "closed");
+
+    // GitHub says it merges cleanly again: the notice goes, the hold stays.
+    pr(&gh, 1, "MERGEABLE", &sha, "", json!([]));
+    watch(&env, &gh);
+    for s in held_says(&env, &gh, &id) {
+        assert!(!s.contains("conflict"), "{s}");
+    }
+    assert_eq!(events(&env, &id, "pr_conflict").len(), 2);
+    assert!(events(&env, &id, "released").is_empty());
+    assert!(events(&env, &id, "reopened").is_empty());
+    assert_eq!(events(&env, &id, "held").len(), 1);
+
+    pr(&gh, 1, "CONFLICTING", &sha, "", json!([]));
+    watch(&env, &gh);
+    delivered(&env, &id, 1);
+    let status = env.hall(&env.repo, &["status", &id]);
+    assert!(status.json.get("pr_conflicts").is_none());
+    assert!(
+        !status.json["now"]["doing"]
+            .as_str()
+            .unwrap()
+            .contains(CONFLICT)
+    );
+}
+
+#[test]
+fn a_conflicting_pr_whose_hold_is_released_is_rebased_at_its_turn() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    setup(&env);
+    let (id, _, sha) = merge_failed(&env, &gh, 2, "a.rs");
+    pr(&gh, 2, "CONFLICTING", &sha, "", json!([]));
+    watch(&env, &gh);
+    let status = env.hall(&env.repo, &["status", &id]);
+    assert_eq!(status.json["pr_conflicts"], true);
+    // An older PR on the same file goes first.
+    let (older, _, _) = shipped(&env, &gh, 1, "a.rs");
+
+    let r = env.hall(&env.repo, &["retry", &id, "--reason", "try again"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let status = env.hall(&env.repo, &["status", &id]);
+    assert!(status.json.get("pr_conflicts").is_none(), "{}", status.json);
+    // Not held any more: the watch leaves the conflict to the queue.
+    watch(&env, &gh);
+    assert_eq!(events(&env, &id, "pr_conflict").len(), 1);
+    pass(&env, &gh);
+    assert_eq!(events(&env, &older, "pr_merged").len(), 1);
+    assert_eq!(state(&env, &id), "closed");
+
+    delivered(&env, &older, 1);
+    pass(&env, &gh);
+    assert_eq!(state(&env, &id), "development");
+    let req = events(&env, &id, "rebase_requested");
+    assert_eq!(req.len(), 1);
+    assert_eq!(req[0]["actor"], "merger");
+}
+
+#[test]
+fn a_conflicting_pr_waiting_for_approvals_says_both() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    setup(&env);
+    set_config(&env, "merge.one_approval", "[\"charge.rs\"]");
+    let (id, _, sha) = shipped(&env, &gh, 1, "charge.rs");
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id, "held")[0]["kind"], "lit");
+    pr(&gh, 1, "CONFLICTING", &sha, "", json!([]));
+
+    let q = queue(&env, &gh);
+    let why = status_of(&q, &id)["why"].as_str().unwrap();
+    assert!(why.contains("held (lit): ready to merge, needs 1"), "{q}");
+    assert!(why.contains("conflicts with origin/main"), "{q}");
+    watch(&env, &gh);
+    let doing = env.hall(&env.repo, &["status", &id]).json["now"]["doing"].to_string();
+    assert!(
+        doing.contains("(lit)") && doing.contains(CONFLICT),
+        "{doing}"
+    );
+
+    pr(&gh, 1, "UNKNOWN", &sha, "", json!([]));
+    let q = queue(&env, &gh);
+    let why = status_of(&q, &id)["why"].as_str().unwrap();
+    assert!(why.contains("held (lit)") && why.contains(CONFLICT), "{q}");
+    assert!(events(&env, &id, "released").is_empty());
+    assert!(events(&env, &id, "reopened").is_empty());
+
+    // The merger keeps such a wait up to date (ADR 0063); the PR's comment
+    // says why it was rebased, not what it waited for.
+    pr(&gh, 1, "CONFLICTING", &sha, "", json!([]));
+    pass(&env, &gh);
+    let req = events(&env, &id, "rebase_requested");
+    let reason = req[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("conflicts with"), "{reason}");
+}
+
 #[test]
 fn a_stacked_pr_waits_for_the_pr_below_it() {
     let env = Env::initialized();
