@@ -1033,6 +1033,7 @@ fn codex_fixer_submits_only_the_reported_files_for_its_item() {
 fn a_partial_fixer_with_no_valid_claim_leaves_edits_unstaged() {
     for (fixed, disputed) in [
         (json!(["F99"]), json!([])),
+        (json!([]), json!([{"id":"F99","reason":"Already covered"}])),
         (json!([]), json!([{"id":"F2","reason":" \t "}])),
     ] {
         let env = Env::initialized();
