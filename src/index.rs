@@ -712,10 +712,18 @@ impl Index {
                 .filter(|h| *h != crate::harness::Harness::Claude);
             let tool = other.unwrap_or(crate::harness::Harness::Claude).label();
             let item = item.and_then(|s| s.parse().ok());
+            let qid = (kind.as_deref() == Some(crate::resume::HANDED_BACK))
+                .then(|| {
+                    message
+                        .as_deref()?
+                        .split_once(' ')
+                        .map(|(q, _)| q.to_string())
+                })
+                .flatten();
             out.push(InboxEntry {
                 kind: "session_waiting".into(),
                 item,
-                qid: None,
+                qid,
                 text: message.unwrap_or_else(|| format!("A {tool} session is waiting for you")),
                 options: vec![],
                 default: None,
@@ -1452,11 +1460,13 @@ fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Ev
                 )?;
             }
         }
-        // You answered the session: whatever it was waiting for is settled.
+        // You answered the session: whatever it was waiting for is settled,
+        // except handed-back answers, which you dismiss once passed on.
         Body::Prompt { .. } | Body::SessionStarted { .. } if e.session.is_some() => {
             tx.execute(
-                "UPDATE notifications SET resolved_at = ?2 WHERE session = ?1 AND resolved_at IS NULL",
-                params![e.session, t],
+                "UPDATE notifications SET resolved_at = ?2
+                 WHERE session = ?1 AND resolved_at IS NULL AND COALESCE(kind, '') != ?3",
+                params![e.session, t, crate::resume::HANDED_BACK],
             )?;
         }
         _ => {}

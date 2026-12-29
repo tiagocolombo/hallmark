@@ -191,9 +191,11 @@ fn setup_respects_external_links_and_marketplace_files() {
     symlink(shared.join("mine"), file).unwrap();
     assert_ne!(env.hall(&env.repo, &["init"]).code, 0);
     assert_eq!(fs::read_to_string(shared.join("mine")).unwrap(), "private");
+    symlink(&shared, env.repo.join(".agents")).unwrap();
+    let ok = env.hall(&env.repo, &["setup", "antigravity"]);
+    assert_eq!(ok.code, 0, "{}", ok.stdout);
     let old = r#"{"hooks":{"Stop":[{"command":"hall hook stop"}]},"mine":true}"#;
     fs::write(shared.join("hooks.json"), old).unwrap();
-    symlink(&shared, env.repo.join(".agents")).unwrap();
     assert_ne!(env.hall(&env.repo, &["setup", "antigravity"]).code, 0);
     assert_eq!(fs::read_to_string(shared.join("hooks.json")).unwrap(), old);
 }
@@ -338,47 +340,124 @@ fn gemini_and_codex_bind_from_the_reply_and_record_the_turn() {
 
 #[test]
 fn foreign_questions_restart_with_the_request_and_answer() {
+    for engine in ["gemini", "opencode"] {
+        let env = Env::initialized();
+        let (id, wt) = env.new_item("question");
+        let ask = env.hall(&wt, &["ask", "which?"]);
+        let qid = ask.json["qid"].as_str().unwrap();
+        hook(
+            &env,
+            &["post-tool-use", "--engine", engine],
+            json!({
+                "session_id":"foreign","cwd":p(&wt), "tool_name":"Bash",
+                "tool_input":{"command":"hall ask which"}, "tool_response":ask.stdout
+            }),
+            &[],
+        );
+        let answer = env.hall(&wt, &["answer", qid, "blue"]);
+        assert_eq!(answer.code, 0);
+        assert!(answer.json.get("resume").is_none());
+        let script = env.script(json!([{"role":"resume"}]));
+        let run = env.hall_fake(
+            &env.repo,
+            &script,
+            &["daemon", "run", "--once", "--only", "resume"],
+        );
+        assert_eq!(
+            run.json["steps"][0]["progress"], "worked",
+            "{engine}: {}",
+            run.stdout
+        );
+        let calls = env.fake_calls();
+        assert_eq!(calls.len(), 1, "{engine}");
+        let call = &calls[0];
+        assert_eq!(call["engine"], engine);
+        assert!(call.get("resume").is_none());
+        assert_eq!(p(Path::new(call["cwd"].as_str().unwrap())), p(&wt));
+        for expected in [&id, "question", "which?", "blue"] {
+            assert!(
+                call["prompt"].as_str().unwrap().contains(expected),
+                "{engine}: {call}"
+            );
+        }
+        assert!(
+            env.journal(&id)
+                .iter()
+                .any(|e| e["event"] == "answer_delivered" && e["session"] == "foreign"),
+            "{engine}"
+        );
+        assert!(env.hall(&wt, &["log", &id]).stdout.contains("blue"));
+    }
+}
+
+#[test]
+fn foreign_failed_resume_does_not_suggest_claude() {
     let env = Env::initialized();
-    let (id, wt) = env.new_item("question");
+    let (_, wt) = env.new_item("gemini question");
     let ask = env.hall(&wt, &["ask", "which?"]);
     let qid = ask.json["qid"].as_str().unwrap();
     hook(
         &env,
         &["post-tool-use", "--engine", "gemini"],
         json!({
-            "session_id":"foreign","cwd":p(&wt), "tool_name":"Bash",
-            "tool_input":{"command":"hall ask which"}, "tool_response":ask.stdout
+            "session_id": "gem-1", "cwd": p(&wt), "tool_name": "Bash",
+            "tool_input": {"command": "hall ask which"}, "tool_response": ask.stdout
         }),
         &[],
     );
-    let answer = env.hall(&wt, &["answer", qid, "blue"]);
-    assert_eq!(answer.code, 0);
-    assert!(answer.json.get("resume").is_none());
-    let script = env.script(json!([{"role":"resume"}]));
-    let run = env.hall_fake(
-        &env.repo,
-        &script,
-        &["daemon", "run", "--once", "--only", "resume"],
-    );
-    assert_eq!(run.json["steps"][0]["progress"], "worked", "{}", run.stdout);
-    let calls = env.fake_calls();
-    assert_eq!(calls.len(), 1);
-    let call = &calls[0];
-    assert_eq!(call["engine"], "gemini");
-    assert!(call.get("resume").is_none());
-    assert_eq!(p(Path::new(call["cwd"].as_str().unwrap())), p(&wt));
-    for expected in [&id, "question", "which?", "blue"] {
-        assert!(
-            call["prompt"].as_str().unwrap().contains(expected),
-            "{call}"
-        );
-    }
+    assert_eq!(env.hall(&wt, &["answer", qid, "blue"]).code, 0);
+    let script = env.script(json!([
+        {"role": "resume", "fail": "error"},
+        {"role": "resume", "fail": "error"}
+    ]));
+    let tick = || {
+        env.hall_fake(
+            &env.repo,
+            &script,
+            &["daemon", "run", "--once", "--only", "resume"],
+        )
+    };
+    let first = tick();
     assert!(
-        env.journal(&id)
-            .iter()
-            .any(|e| e["event"] == "answer_delivered" && e["session"] == "foreign")
+        first.json["steps"][0]["what"]
+            .as_str()
+            .unwrap()
+            .contains("retrying"),
+        "{}",
+        first.stdout
     );
-    assert!(env.hall(&wt, &["log", &id]).stdout.contains("blue"));
+    let second = tick();
+    assert!(
+        second.json["steps"][0]["what"]
+            .as_str()
+            .unwrap()
+            .contains("filed"),
+        "{}",
+        second.stdout
+    );
+    let inbox = env.hall(&env.repo, &["inbox"]);
+    assert!(
+        inbox
+            .stdout
+            .contains("return to your Gemini CLI session gem-1"),
+        "{}",
+        inbox.stdout
+    );
+    assert!(
+        !inbox.stdout.contains("claude --resume"),
+        "{}",
+        inbox.stdout
+    );
+    let waiting = inbox.json["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "session_waiting")
+        .expect("session_waiting entry");
+    assert_eq!(
+        waiting["answer_with"][0],
+        "return to your Gemini CLI session gem-1"
+    );
 }
 
 fn resume_tick(env: &Env) -> Value {
@@ -437,6 +516,93 @@ fn answers_no_run_may_take_are_left_for_you() {
         "{inbox}"
     );
     assert!(!inbox.contains("claude --resume"), "{inbox}");
+
+    // Passing on one answer or reopening the session must not clear the
+    // handed-back entries; they stay until dismissed.
+    hook(
+        &env,
+        &["UserPromptSubmit", "--engine", "codex"],
+        json!({ "session_id": "codex", "cwd": p(&wt), "prompt": "colour is yes" }),
+        &[],
+    );
+    hook(
+        &env,
+        &["SessionStart", "--engine", "codex"],
+        json!({ "session_id": "codex", "cwd": p(&wt), "source": "resume" }),
+        &[],
+    );
+    let after = env.hall(&env.repo, &["inbox"]);
+    for qid in &qids[..2] {
+        assert!(
+            after.stdout.contains(&format!("{qid} is answered: yes")),
+            "handed-back {qid} disappeared after prompt/session start:\n{}",
+            after.stdout
+        );
+        assert!(
+            !after.stdout.contains(&format!("{qid} {qid}")),
+            "duplicate qid in inbox:\n{}",
+            after.stdout
+        );
+    }
+    let codex_qids: Vec<&str> = after.json["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["session"] == "codex")
+        .filter_map(|e| e["qid"].as_str())
+        .collect();
+    assert_eq!(codex_qids.len(), 2, "{}", after.stdout);
+    assert_ne!(codex_qids[0], codex_qids[1], "{}", after.stdout);
+}
+
+#[test]
+fn inbox_explain_reflects_engine_answer_delivery() {
+    let env = Env::initialized();
+    let (_, wt) = env.new_item("delivery wording");
+    let cases = [
+        (
+            "codex",
+            &wt,
+            "codex question?",
+            "no run starts",
+            "left in the inbox for your Codex session",
+        ),
+        (
+            "gemini",
+            &wt,
+            "gemini item?",
+            "a new Gemini CLI run starts",
+            "a new Gemini CLI run starts",
+        ),
+        (
+            "gemini",
+            &env.repo,
+            "gemini repo?",
+            "no run starts",
+            "left in the inbox for your Gemini CLI session",
+        ),
+    ];
+    for (engine, dir, text, expected_why, expected_does) in cases {
+        let ask = env.hall(dir, &["ask", text]);
+        let qid = ask.json["qid"].as_str().unwrap().to_string();
+        hook(
+            &env,
+            &["post-tool-use", "--engine", engine],
+            json!({
+                "session_id": format!("{engine}-s"), "cwd": p(dir), "tool_name": "Bash",
+                "tool_input": {"command": "hall ask x"}, "tool_response": ask.stdout
+            }),
+            &[],
+        );
+        let detail = env.hall(&env.repo, &["inbox", &qid]);
+        assert_eq!(detail.code, 0, "{engine}: {}", detail.stdout);
+        let why = detail.json["why"].as_str().unwrap();
+        let does = detail.json["actions"][0]["does"].as_str().unwrap();
+        assert!(why.contains(expected_why), "{engine}: {why}");
+        assert!(!why.contains("session resumes"), "{engine}: {why}");
+        assert!(does.contains(expected_does), "{engine}: {does}");
+        assert!(!does.contains("resumes with it"), "{engine}: {does}");
+    }
 }
 
 #[test]

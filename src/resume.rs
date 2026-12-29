@@ -297,15 +297,40 @@ fn gated_words(
     Some((w, events))
 }
 
-/// Whether no run may carry the answer. Codex's sandbox can't commit or
-/// submit what such a run would do (ADR 0099), and without an item, a tool
-/// that can't resume a session would start knowing only the answer.
-fn handed_back(p: &Pending) -> bool {
-    match p.engine {
-        Harness::Claude | Harness::Antigravity => false,
-        Harness::Codex => true,
-        Harness::Gemini | Harness::OpenCode => p.q.item.is_none(),
+/// How an answered question's answer reaches its engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The daemon resumes the asking session natively (Claude Code, Antigravity).
+    Resume,
+    /// The daemon starts a new run with the item's request and the answer
+    /// (Gemini CLI, OpenCode on an item).
+    Restart,
+    /// No run starts: the answer is left in the inbox for you to pass on
+    /// (Codex, or Gemini CLI / OpenCode without an item).
+    HandBack,
+}
+
+/// How an answer for `engine` on `item` will be delivered. Codex's sandbox
+/// can't commit or submit what such a run would do (ADR 0099), and without
+/// an item, a tool that can't resume a session would start knowing only the
+/// answer.
+pub fn delivery(engine: Harness, item: Option<ItemId>) -> Delivery {
+    match engine {
+        Harness::Claude | Harness::Antigravity => Delivery::Resume,
+        Harness::Codex => Delivery::HandBack,
+        Harness::Gemini | Harness::OpenCode => {
+            if item.is_some() {
+                Delivery::Restart
+            } else {
+                Delivery::HandBack
+            }
+        }
     }
+}
+
+/// Whether no run may carry the answer.
+fn handed_back(p: &Pending) -> bool {
+    delivery(p.engine, p.q.item) == Delivery::HandBack
 }
 
 /// The resume run: in the item's worktree when it still exists, else the
@@ -319,7 +344,7 @@ pub fn request(repo: &Repo, p: &Pending) -> Result<RunRequest> {
             .filter(|w| w.is_dir())
             .unwrap_or_else(|| repo.main_root.clone());
     let confined = runner::confinement(repo);
-    let native = matches!(p.engine, Harness::Claude | Harness::Antigravity);
+    let native = delivery(p.engine, p.q.item) == Delivery::Resume;
     let mut message = prompt(p);
     // Adapters without session resume start clean with the work order (ADR 0086).
     if !native && let Some(id) = p.q.item {
