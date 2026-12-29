@@ -949,15 +949,20 @@ exit 1
 "#,
     );
     // Hanging Antigravity stub: must time out without blocking the others.
-    write_stub("agy", "#!/bin/sh\nsleep 10\n");
+    // The limit is generous so that a loaded machine can start the healthy
+    // stubs within it.
+    write_stub("agy", "#!/bin/sh\nexec sleep 60\n");
 
     let path_env = format!("{}:/usr/bin:/bin", bin.display());
+    let home = env.root.join("fake-home");
     let run_check = |args: &[&str]| {
         let out = env
             .std_cmd(&env.repo)
             .args(args)
             .env("PATH", &path_env)
-            .env("HALL_ENGINE_CHECK_MS", "250")
+            .env("HOME", &home)
+            .env("HALL_ENGINE_CHECK_MS", "8000")
+            .env_remove("XDG_DATA_HOME")
             .env_remove("HALL_CLAUDE")
             .env_remove("HALL_ANTIGRAVITY")
             .env_remove("HALL_CODEX")
@@ -1026,4 +1031,84 @@ exit 1
     let (code, roles, raw) = run_check(&["engines", "roles"]);
     assert_eq!(code, 0, "{raw}");
     assert_eq!(roles["roles"].as_array().unwrap().len(), 5);
+
+    let one = |name: &str| {
+        let (code, json, raw) = run_check(&["engines", "check", name]);
+        assert_eq!(code, 0, "{raw}");
+        json["checks"][0].clone()
+    };
+    let state = |name: &str| one(name)["state"].as_str().unwrap().to_string();
+    // A CLI that answers `--version` and then `$status` for anything else.
+    let answering = |name: &str, status: &str| {
+        write_stub(
+            name,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.0; exit 0; fi\n{status}\n"
+            ),
+        );
+    };
+
+    answering("codex", "echo 'Logged in using ChatGPT' >&2");
+    assert_eq!(state("codex"), "ready");
+
+    answering("agy", "echo 'Signed in as a@b.c'");
+    assert_eq!(state("antigravity"), "ready");
+    answering("agy", "echo 'Not signed in.'; exit 1");
+    assert_eq!(state("antigravity"), "signed_out");
+    for failure in [
+        "network is unreachable",
+        "flags provided but not defined: -status",
+        "unknown flag: --status",
+    ] {
+        answering("agy", &format!("echo '{failure}' >&2; exit 1"));
+        assert_eq!(state("antigravity"), "unknown", "{failure}");
+    }
+
+    // Without saved credentials Gemini and OpenCode can't be told.
+    answering("gemini", "exit 1");
+    answering("opencode", "exit 1");
+    assert_eq!(state("gemini"), "unknown");
+    assert_eq!(state("opencode"), "unknown");
+    for file in [
+        ".gemini/oauth_creds.json",
+        ".local/share/opencode/auth.json",
+    ] {
+        let p = home.join(file);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, r#"{"token":"x"}"#).unwrap();
+    }
+    assert_eq!(state("gemini"), "ready");
+    assert_eq!(state("opencode"), "ready");
+
+    // Installed where hall doesn't look: say how to point hall at it.
+    let elsewhere = home.join(".local/bin");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(bin.join("opencode"), elsewhere.join("opencode")).unwrap();
+    let found = one("opencode");
+    assert_eq!(found["state"], "not_found_by_hall", "{found}");
+    assert_eq!(found["steps"][0]["kind"], "configure", "{found}");
+
+    // A configured path that is gone comes before anything to install.
+    let gone = env.root.join("gone/codex").display().to_string();
+    let r = env.hall(
+        &env.repo,
+        &["config", "set", "--user", "tools.codex", &gone],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let broken = one("codex");
+    assert_eq!(broken["state"], "not_installed", "{broken}");
+    assert_eq!(
+        broken["steps"][0]["command"], "hall config unset --user tools.codex",
+        "{broken}"
+    );
+    assert_eq!(broken["steps"][1]["kind"], "install", "{broken}");
+    let out = env
+        .std_cmd(&env.repo)
+        .args(["engines", "check", "codex"])
+        .env("HALL_CODEX", &gone)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let step = &json["checks"][0]["steps"][0];
+    assert_eq!(step["command"], "unset HALL_CODEX", "{json}");
 }

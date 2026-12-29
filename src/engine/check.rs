@@ -82,7 +82,7 @@ pub struct EngineCheck {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SetupStep {
-    /// `install`, `sign_in` or `configure`.
+    /// `install`, `sign_in`, `configure` or `fix_path`.
     pub kind: String,
     pub does: String,
     /// The command to run in a terminal.
@@ -308,13 +308,36 @@ fn check_cli(tool: Tool) -> EngineCheck {
             c.path = Some(shown);
             return c;
         }
-        if tool.configured().is_some() {
-            c.detail = format!(
-                "hall is set to use {bin}, which isn't there (tools.{}).",
-                tool.name()
-            );
-        }
         c.steps = vec![install_step(tool, cfg!(windows)), sign_in_step(tool)];
+        if tool.configured().is_some() {
+            // Installing changes nothing while hall is pointed elsewhere.
+            let env = tool.env();
+            let from_env = std::env::var(env).is_ok_and(|v| !v.trim().is_empty());
+            let (source, fix) = if from_env {
+                let command = if cfg!(windows) {
+                    format!("Remove-Item Env:{env}")
+                } else {
+                    format!("unset {env}")
+                };
+                (
+                    env.to_string(),
+                    step(
+                        "fix_path",
+                        &format!("Remove {env} where hall is started, then restart hall"),
+                        &command,
+                    ),
+                )
+            } else {
+                let key = format!("tools.{}", tool.name());
+                let command = format!("hall config unset --user {key}");
+                (
+                    key,
+                    step("fix_path", "Stop pointing hall at that path", &command),
+                )
+            };
+            c.detail = format!("hall is set to use {bin}, which isn't there ({source}).");
+            c.steps.insert(0, fix);
+        }
         return c;
     };
     c.path = Some(crate::paths::display(&path));
@@ -364,8 +387,17 @@ fn signed_in(tool: Tool, path: &Path) -> Option<bool> {
         }
         Tool::Antigravity => {
             let a = ask(path, &["login", "--status"])?;
-            // An `agy` without the flag also exits with an error.
-            (a.ok || !a.out.contains("not defined")).then_some(a.ok)
+            // It also fails for reasons that say nothing about the sign-in: no
+            // network, or an `agy` without the flag.
+            let out = a.out.to_lowercase();
+            let signed_out = ["not logged in", "not signed in", "not authenticated"]
+                .iter()
+                .any(|s| out.contains(s));
+            match (a.ok, signed_out) {
+                (_, true) => Some(false),
+                (true, false) => Some(true),
+                (false, false) => None,
+            }
         }
         Tool::Codex => {
             let a = ask(path, &["login", "status"])?;
