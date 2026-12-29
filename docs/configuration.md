@@ -707,6 +707,16 @@ An Antigravity Builder or fixer run is refused where `agy`'s own sandbox
 doesn't run (Windows 10, for one), unless `mode` is `off`. A fallback engine
 takes the run when one is configured.
 
+Antigravity runs get `allow_read`, `allow_write`, `unix_sockets` and `domains`
+as `agy` permission rules
+([ADR 0103](decisions/0103-agy-runs-the-gates.md)). A gate or `dev_command`
+that uses `nix` or `cargo` also opens the Nix store, the Nix daemon's socket,
+`~/.cache/nix`, `~/.rustup` and cargo's `bin`, `registry` and `git`, listed
+here or not. Hosts aren't added: list the ones a command downloads from. If the
+sandbox still refuses a gate, a Builder, fixer or Delivery run fails with
+"could not run a gate in the engine's sandbox", and a fallback engine goes on
+from its edits.
+
 A list you set replaces the default, so keep the defaults you still want in
 `allow_read`, `deny_read` and `remove_env`.
 

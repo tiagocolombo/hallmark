@@ -633,8 +633,12 @@ Builder and fixer (`accept-edits` when `[sandbox] mode = "off"`). Where
 `--settings` allow the role's `allowed_tools` as `command(...)` rules (`Grep`
 is `grep`; `Glob` is `ls` and `git ls-files`), and deny reading `deny_read`
 and, for a Builder or fixer whose changes Hall commits, `git add`,
-`git commit`, `hall fixed` and `hall propose-ready`. Hall grants neither
-engine extra writable directories. Hall checks the lease, worktree, Git
+`git commit`, `hall fixed` and `hall propose-ready`. They also carry
+`allow_read`, `allow_write`, `unix_sockets` and `domains`, and what the run's
+permitted gates and `dev_commands` need for `nix` and `cargo`
+([ADR 0103](decisions/0103-agy-runs-the-gates.md)). When the sandbox still
+refuses a gate, a writer's run fails and the next engine goes on from its
+edits. Codex gets no extra writable directories. Hall checks the lease, worktree, Git
 directory, branch, HEAD and reported paths before it commits the worktree
 changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 

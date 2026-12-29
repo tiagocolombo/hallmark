@@ -3,6 +3,7 @@
 //! Translates `agy -p --output-format stream-json` NDJSON events into
 //! Hallmark's normalized trace stream and [`RunOutcome`].
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
@@ -16,7 +17,7 @@ use crate::engine::{
     build_print_result, compose_prompt, schema, trace_init, trace_result, trace_text, trace_tool,
     trace_tool_result,
 };
-use crate::runner::{Failure, RunOutcome, RunRequest, rate_limit};
+use crate::runner::{Failure, GATE_BLOCKED, RunOutcome, RunRequest, rate_limit};
 
 const ARG_PROMPT_MAX: usize = 16_000;
 
@@ -131,22 +132,160 @@ fn command_rules(tool: &str) -> Vec<String> {
     }
 }
 
-/// The deny rules for a `[sandbox] deny_read` path: itself and what is in it.
-fn deny_read_rules(path: &str) -> [String; 3] {
-    let home = dirs::home_dir();
-    let full = match (home, path.strip_prefix('~')) {
+/// A `[sandbox]` path with `~` expanded.
+fn expand(path: &str) -> String {
+    match (dirs::home_dir(), path.strip_prefix('~')) {
         (Some(h), Some(rest)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             crate::paths::display(&h.join(rest.trim_start_matches(['/', '\\'])))
         }
         _ => path.to_string(),
-    };
+    }
+}
+
+/// The `action` rules for a `[sandbox]` path: itself and what is in it.
+fn path_rules(action: &str, path: &str) -> [String; 3] {
+    let full = expand(path);
     let base = full.trim_end_matches("/**").trim_end_matches("/*");
     let base = base.trim_end_matches('/');
     [
-        format!("read_file({base})"),
-        format!("read_file({base}/)"),
-        format!("read_file({base}/*)"),
+        format!("{action}({base})"),
+        format!("{action}({base}/)"),
+        format!("{action}({base}/*)"),
     ]
+}
+
+/// The configured gates and `dev_commands` this run is allowed to run.
+fn permitted_commands(req: &RunRequest) -> impl Iterator<Item = &str> {
+    req.commands
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| req.allowed_tools.contains(&format!("Bash({c}:*)")))
+}
+
+/// What the sandbox must open for `req`'s commands: the repo's `[sandbox]`
+/// lists, as Claude Code gets them, and what its permitted gates and
+/// `dev_commands` need to start. `agy`'s sandbox takes its paths, sockets and
+/// hosts from the permission rules. Nothing is run to find out.
+fn sandbox_rules(req: &RunRequest, s: &crate::config::Sandbox) -> Vec<String> {
+    let mut read: Vec<&str> = s.allow_read.iter().map(String::as_str).collect();
+    let mut write: Vec<&str> = s.allow_write.iter().map(String::as_str).collect();
+    let mut sockets: Vec<&str> = s.unix_sockets.iter().map(String::as_str).collect();
+    let mut programs = Vec::new();
+    for cmd in permitted_commands(req) {
+        let uses = |name: &str| {
+            cmd.split_whitespace()
+                .any(|w| Path::new(w).file_name().is_some_and(|f| f == name))
+        };
+        if uses("nix") {
+            read.extend([
+                "/nix/store",
+                "/nix/var/nix/profiles",
+                "~/.nix-profile",
+                "~/.cache/nix",
+            ]);
+            write.push("~/.cache/nix");
+            sockets.push("/nix/var/nix/daemon-socket/socket");
+            // What the path above leads to there.
+            if cfg!(target_os = "macos") {
+                sockets.push("/private/var/run/nix-daemon.socket");
+            }
+        }
+        if uses("cargo") {
+            // Never `~/.cargo` itself: it holds registry tokens (ADR 0088).
+            read.extend([
+                "~/.cargo/bin",
+                "~/.cargo/registry",
+                "~/.cargo/git",
+                "~/.rustup",
+            ]);
+            write.extend(["~/.cargo/registry", "~/.cargo/git"]);
+        }
+        // The program itself, wherever PATH has it, and what a link leads to.
+        let program = cmd.split_whitespace().find(|w| !w.contains('='));
+        if let Some(found) = program.and_then(crate::gh::which) {
+            programs.extend(dunce::canonicalize(&found).ok());
+            programs.push(found);
+        }
+    }
+    let mut rules: Vec<String> = Vec::new();
+    rules.extend(read.iter().flat_map(|p| path_rules("read_file", p)));
+    rules.extend(write.iter().flat_map(|p| path_rules("write_file", p)));
+    let program_rule = |p: &std::path::PathBuf| format!("read_file({})", crate::paths::display(p));
+    rules.extend(programs.iter().map(program_rule));
+    // Connecting to a socket writes to it.
+    let socket_rule = |p: &&str| format!("write_file({})", expand(p));
+    rules.extend(sockets.iter().map(socket_rule));
+    rules.extend(s.domains.iter().map(|d| format!("read_url({d})")));
+    let mut seen = std::collections::HashSet::new();
+    rules.retain(|r| seen.insert(r.clone()));
+    rules
+}
+
+/// The permitted command that `line`, what the model typed, runs: the longest
+/// that starts it or one of its parts (`cd x && cargo test 2>&1 | tail`).
+fn gate_in<'a>(req: &'a RunRequest, line: &str) -> Option<&'a str> {
+    let runs = |part: &str, cmd: &str| {
+        part.trim()
+            .strip_prefix(cmd)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    };
+    permitted_commands(req)
+        .filter(|cmd| {
+            runs(line, cmd)
+                || line
+                    .split(['&', ';', '|', '\n'])
+                    .any(|part| runs(part, cmd))
+        })
+        .max_by_key(|cmd| cmd.len())
+}
+
+/// The line of a gate's output that says the sandbox kept it from running: a
+/// shell that couldn't start the program (`zsh:1: operation not permitted:
+/// nix`), or nix's or cargo's own error. A failing test that merely prints
+/// the words isn't one.
+fn sandbox_refusal(output: &str) -> Option<&str> {
+    const SHELLS: [&str; 6] = [
+        "zsh:",
+        "bash:",
+        "sh:",
+        "/bin/zsh:",
+        "/bin/bash:",
+        "/bin/sh:",
+    ];
+    output.lines().map(str::trim).find(|line| {
+        let l = line.to_ascii_lowercase();
+        l.starts_with("operation not permitted (os error 1)")
+            || (l.contains("operation not permitted")
+                && (l.starts_with("error:") || SHELLS.iter().any(|p| l.starts_with(p))))
+    })
+}
+
+/// Notes in `blocked` whether a finished tool call was a gate the sandbox or
+/// the permissions refused. A later call that does run clears it.
+fn note_gate<'a>(req: &'a RunRequest, blocked: &mut BTreeMap<&'a str, String>, info: &Value) {
+    let text = |key: &str| info.get(key).and_then(Value::as_str);
+    let line = info
+        .pointer("/parameters/CommandLine")
+        .and_then(Value::as_str);
+    let Some(gate) = line.and_then(|l| gate_in(req, l)) else {
+        return;
+    };
+    // `agy` puts its own refusal of a call first in the error.
+    let denied = || {
+        text("error")?
+            .lines()
+            .next()
+            .filter(|l| l.to_ascii_lowercase().contains("permission denied"))
+    };
+    let refusal = [text("output"), text("error")]
+        .into_iter()
+        .flatten()
+        .find_map(sandbox_refusal)
+        .or_else(denied);
+    match refusal {
+        Some(why) => blocked.insert(gate, why.to_string()),
+        None => blocked.remove(gate),
+    };
 }
 
 /// Whether `req` may edit its worktree: the Builder, the fixer and rebases.
@@ -198,8 +337,9 @@ fn is_windows_11(ver: &str) -> bool {
 /// Builds the `agy` command-line arguments for `req`.
 ///
 /// A sandboxed writer runs in `--mode auto`, held in by the sandbox and the
-/// deny rules. Every run also gets allow rules for its tools: headless `agy`
-/// denies what would need a person's approval.
+/// deny rules. Every run also gets allow rules for its tools and for what
+/// `[sandbox]` opens: headless `agy` denies what would need a person's
+/// approval.
 ///
 /// `agy` takes `-p=<prompt>` as a value flag, so short prompts are attached
 /// with `=` after all other flags; prompts over `ARG_PROMPT_MAX` switch to
@@ -262,7 +402,18 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     }
     allow.extend(req.allowed_tools.iter().flat_map(|t| command_rules(t)));
     deny.extend(req.denied_tools.iter().flat_map(|t| command_rules(t)));
-    deny.extend(req.deny_read.iter().flat_map(|p| deny_read_rules(p)));
+    if !req.sandbox_off
+        && let Some(s) = &req.sandbox
+    {
+        allow.extend(sandbox_rules(req, s));
+        // No command may ask to run outside the sandbox.
+        deny.push("unsandboxed(*)".into());
+    }
+    deny.extend(
+        req.deny_read
+            .iter()
+            .flat_map(|p| path_rules("read_file", p)),
+    );
     if !allow.is_empty() || !deny.is_empty() {
         a.extend([
             "--settings".into(),
@@ -420,6 +571,7 @@ pub fn parse_stream(
     let mut trace_lines = Vec::new();
     let mut saw_init = false;
     let mut saw_json = false;
+    let mut blocked = BTreeMap::new();
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -478,6 +630,10 @@ pub fn parse_stream(
                     trace_lines.push(trace_text(delta, session_id.as_deref()));
                 }
                 if payload.get("step_type").and_then(Value::as_str) == Some("tool") {
+                    if payload.get("state").and_then(Value::as_str) != Some("ACTIVE") {
+                        let info = payload.get("tool_info").unwrap_or(payload);
+                        note_gate(req, &mut blocked, info);
+                    }
                     // Emit once when the tool finishes so parameters and output stay paired.
                     if payload.get("state").and_then(Value::as_str) == Some("DONE") {
                         let info = payload.get("tool_info").unwrap_or(payload);
@@ -609,7 +765,15 @@ pub fn parse_stream(
 
     // Validate or extract structured output when a JSON schema was requested.
     let mut failure = None;
-    if !saw_json {
+    // A writer whose gate couldn't start hasn't checked its work, whatever it
+    // says, so another engine takes over. A reader's answer needs no gate.
+    let refused = blocked.pop_first().filter(|_| !req.read_only);
+    if let Some((gate, why)) = refused {
+        structured = None;
+        failure = Some(Failure::Error {
+            message: format!("{GATE_BLOCKED}`{gate}`: {}", crate::output::clip(&why, 200)),
+        });
+    } else if !saw_json {
         let detail = if !stderr.trim().is_empty() {
             stderr.trim()
         } else {
@@ -1167,6 +1331,215 @@ mod tests {
         let i = argv.iter().position(|x| x == "--settings").unwrap();
         let v: Value = serde_json::from_str(&argv[i + 1]).unwrap();
         serde_json::from_value(v["permissions"][list].clone()).unwrap()
+    }
+
+    /// A writer with this repo's own settings, and its gates and dev commands.
+    fn own_writer(tools: fn(&[String]) -> Vec<String>) -> RunRequest {
+        let config = crate::config::Config::parse(include_str!("../../.hallmark.toml")).unwrap();
+        let commands = config.run_commands();
+        RunRequest {
+            cwd: "/wt".into(),
+            permission_mode: Some("acceptEdits".into()),
+            allowed_tools: tools(&commands),
+            commands,
+            sandbox: Some(config.sandbox),
+            ..Default::default()
+        }
+    }
+
+    fn home(rest: &str) -> String {
+        crate::paths::display(&dirs::home_dir().unwrap().join(rest))
+    }
+
+    #[test]
+    fn a_writer_may_run_every_gate_and_dev_command_in_the_sandbox() {
+        for tools in [crate::fixer::tools as fn(&[String]) -> Vec<String>, |c| {
+            crate::delivery::tools(c, Path::new("/wt"))
+        }] {
+            let req = own_writer(tools);
+            let allow = rules(&req, "allow");
+            assert!(req.commands.len() > 3);
+            for cmd in &req.commands {
+                assert!(allow.contains(&format!("command({cmd})")), "{cmd}");
+                assert!(allow.contains(&format!("command({cmd} *)")), "{cmd}");
+            }
+            assert!(!allow.contains(&"command(nix *)".to_string()));
+            assert!(rules(&req, "deny").contains(&"unsandboxed(*)".to_string()));
+            assert!(args(&req, "", None).contains(&"--sandbox".to_string()));
+        }
+    }
+
+    #[test]
+    fn the_sandbox_lists_become_rules_unless_it_is_off() {
+        let sandbox = crate::config::Sandbox {
+            allow_read: vec!["~/tools".into()],
+            allow_write: vec!["/var/cache/x/".into()],
+            unix_sockets: vec!["/run/x.sock".into()],
+            domains: vec!["crates.io".into()],
+            ..Default::default()
+        };
+        for read_only in [false, true] {
+            let mut req = RunRequest {
+                read_only,
+                allowed_tools: vec!["Bash(git diff)".into()],
+                sandbox: Some(sandbox.clone()),
+                ..Default::default()
+            };
+            let tools = home("tools");
+            assert_eq!(
+                rules(&req, "allow"),
+                [
+                    "command(git diff)".to_string(),
+                    format!("read_file({tools})"),
+                    format!("read_file({tools}/)"),
+                    format!("read_file({tools}/*)"),
+                    "write_file(/var/cache/x)".into(),
+                    "write_file(/var/cache/x/)".into(),
+                    "write_file(/var/cache/x/*)".into(),
+                    "write_file(/run/x.sock)".into(),
+                    "read_url(crates.io)".into(),
+                ]
+            );
+            req.sandbox_off = true;
+            assert_eq!(rules(&req, "allow"), ["command(git diff)"]);
+            assert!(rules(&req, "deny").is_empty());
+        }
+    }
+
+    #[test]
+    fn nix_and_cargo_get_what_they_need_when_a_permitted_command_uses_them() {
+        let mut req = own_writer(crate::fixer::tools);
+        // The commands decide, not only this repo's own lists.
+        req.sandbox = Some(crate::config::Sandbox {
+            allow_read: Vec::new(),
+            ..Default::default()
+        });
+        let allow = rules(&req, "allow");
+        for rule in [
+            "read_file(/nix/store/*)".to_string(),
+            "write_file(/nix/var/nix/daemon-socket/socket)".into(),
+            format!("read_file({}/*)", home(".cache/nix")),
+            format!("write_file({}/*)", home(".cache/nix")),
+            format!("read_file({}/*)", home(".cargo/bin")),
+            format!("write_file({}/*)", home(".cargo/registry")),
+            format!("write_file({}/*)", home(".cargo/git")),
+        ] {
+            assert!(allow.contains(&rule), "{rule} not in {allow:?}");
+        }
+        #[cfg(target_os = "macos")]
+        assert!(allow.contains(&"write_file(/private/var/run/nix-daemon.socket)".to_string()));
+        for wide in [
+            "write_file(/nix/store)".to_string(),
+            format!("read_file({})", home(".cargo")),
+            format!("write_file({})", home(".cargo")),
+            format!("write_file({})", home(".cargo/bin")),
+        ] {
+            assert!(!allow.contains(&wide), "{wide}");
+        }
+        assert!(!allow.iter().any(|r| r.starts_with("read_url(")));
+
+        // Configured, but not permitted to this run.
+        req.allowed_tools = vec!["Bash(git diff)".into()];
+        req.permission_mode = None;
+        assert_eq!(rules(&req, "allow"), ["command(git diff)"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gates_program_is_readable_where_path_has_it() {
+        let req = RunRequest {
+            commands: vec!["X=1 sh -c true".into()],
+            allowed_tools: vec!["Bash(X=1 sh -c true:*)".into()],
+            sandbox: Some(crate::config::Sandbox::default()),
+            ..Default::default()
+        };
+        let sh = crate::gh::which("sh").unwrap();
+        let rule = format!("read_file({})", crate::paths::display(&sh));
+        assert!(rules(&req, "allow").contains(&rule));
+    }
+
+    /// The outcome of a run that says it is done after these tool calls: the
+    /// command, and the field its text comes in.
+    fn after_calls(req: &RunRequest, calls: &[(&str, &str, &str)]) -> RunOutcome {
+        let mut lines = Vec::new();
+        for (cmd, field, text) in calls {
+            let mut info = json!({"name":"run_command","parameters":{"CommandLine":cmd}});
+            info[*field] = json!(text);
+            lines.push(json!({"event":"step_update","step_update":{
+                "step_type":"tool","state":"DONE","tool_info":info}}));
+        }
+        lines.push(
+            json!({"event":"result","result":{"status":"SUCCESS","response":"done",
+            "structured_output":{"complete":true},
+            "usage":{"input_tokens":10,"output_tokens":5}}}),
+        );
+        let stream: Vec<String> = lines.iter().map(Value::to_string).collect();
+        parse_stream(req, &stream.join("\n"), "", Some(0), 10)
+    }
+
+    const TEST: &str = "nix develop --command cargo test";
+    const REFUSED: &str = "zsh:1: operation not permitted: nix";
+
+    #[test]
+    fn a_gate_the_sandbox_blocks_fails_a_run_that_reports_success() {
+        let mut req = own_writer(crate::fixer::tools);
+        let piped = format!("cd /wt && {TEST} foo 2>&1 | tail");
+        for (cmd, field, text) in [
+            (TEST, "output", REFUSED),
+            (TEST, "error", REFUSED),
+            (
+                piped.as_str(),
+                "output",
+                "bash: line 1: /nix/bin/nix: Operation not permitted",
+            ),
+            (
+                TEST,
+                "output",
+                "error:\n   error: cannot connect to socket at '/s': Operation not permitted",
+            ),
+            (
+                TEST,
+                "output",
+                "error: failed to open `/r`\n\nCaused by:\n  Operation not permitted (os error 1)",
+            ),
+            (TEST, "error", "permission denied: command"),
+        ] {
+            let o = after_calls(&req, &[(cmd, field, text)]);
+            assert!(
+                matches!(&o.failure, Some(Failure::Error { message })
+                    if message.starts_with(GATE_BLOCKED) && message.contains(TEST)),
+                "{text}: {:?}",
+                o.failure
+            );
+            assert!(o.structured().is_none());
+            // What it spent is still booked.
+            let usage = o.result.unwrap().usage("repair", "fixer");
+            assert_eq!(usage[0].input_tokens, 10);
+        }
+        // A reader's answer doesn't rest on a gate.
+        req.read_only = true;
+        let o = after_calls(&req, &[(TEST, "output", REFUSED)]);
+        assert!(o.failure.is_none());
+    }
+
+    #[test]
+    fn a_gate_that_ran_or_another_command_is_no_sandbox_failure() {
+        let req = own_writer(crate::fixer::tools);
+        for calls in [
+            // Blocked once, then it ran, printing nothing.
+            vec![(TEST, "output", REFUSED), (TEST, "output", "")],
+            vec![(TEST, "output", "touch: /x: Operation not permitted\nfailed")],
+            vec![(TEST, "error", "exit 101\nPermission denied in a test")],
+            vec![("touch ~/x", "output", "zsh:1: operation not permitted: /x")],
+            vec![("nix develop --command cargo tested", "output", REFUSED)],
+        ] {
+            let o = after_calls(&req, &calls);
+            assert!(o.failure.is_none(), "{calls:?}: {:?}", o.failure);
+        }
+        // Another gate that ran doesn't excuse a blocked one.
+        let fmt = "nix develop --command cargo fmt --check";
+        let o = after_calls(&req, &[(TEST, "output", REFUSED), (fmt, "output", "")]);
+        assert!(o.failure.is_some());
     }
 
     #[test]

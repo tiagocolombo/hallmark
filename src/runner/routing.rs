@@ -314,7 +314,11 @@ pub(super) fn run(
             }
             Some(Failure::Error { message })
                 if is_fallback_error(message)
-                    && (req.read_only || (before.is_some() && worktree_state(req) == before)) =>
+                    && (req.read_only
+                        // The edits are made and only their check is missing:
+                        // the next engine goes on from them.
+                        || message.starts_with(GATE_BLOCKED)
+                        || (before.is_some() && worktree_state(req) == before)) =>
             {
                 last_error = Some(message.clone());
                 if target == primary {
@@ -677,6 +681,32 @@ mod tests {
         .unwrap();
         assert_eq!(attempts, 1);
         assert!(matches!(out.failure, Some(Failure::Error { .. })));
+    }
+
+    #[test]
+    fn a_writer_whose_gate_is_blocked_hands_its_edits_to_the_next_engine() {
+        let (_tmp, repo) = init_repo();
+        let req = request(&repo, &["codex:gpt-5"], false);
+        let edit = repo.main_root.join("edit");
+        let mut calls = 0;
+        let out = run(&repo, Some(ItemId(1)), &req, |cand| {
+            calls += 1;
+            Ok(match cand.engine {
+                None => {
+                    std::fs::write(&edit, "the fix").unwrap();
+                    failed(Failure::Error {
+                        message: format!("{GATE_BLOCKED}`cargo test`: operation not permitted"),
+                    })
+                }
+                Some(_) => {
+                    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "the fix");
+                    ok()
+                }
+            })
+        })
+        .unwrap();
+        assert!(out.failure.is_none(), "{:?}", out.failure);
+        assert_eq!(calls, 2);
     }
 
     #[test]
