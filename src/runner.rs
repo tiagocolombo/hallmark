@@ -133,6 +133,7 @@ pub struct RunRequest {
     #[serde(skip)]
     pub commands: Vec<String>,
     /// Prompt suffix for confined Claude attempts only, after fallback routing.
+    /// An attempt given one also gets [`FOUNDATION_GATES_ENV`].
     #[serde(skip)]
     pub sandboxed_claude_suffix: &'static str,
     /// Custom `[prices]` overrides from `.hallmark.toml`.
@@ -452,6 +453,9 @@ fn extend_sandbox(req: &mut RunRequest, section: &str, key: &str, values: &[Stri
         *raw = v.to_string();
     }
 }
+
+/// Set on the runs that may allow the foundation's gates (ADR 0080).
+pub const FOUNDATION_GATES_ENV: &str = "HALL_FOUNDATION_GATES";
 
 /// The `--settings` for a run. File tools read only inside the run's
 /// directories and never `deny_read`; commands run in the sandbox unless
@@ -1544,6 +1548,9 @@ pub fn run_metered(
         attempts += 1;
         if run.engine.is_none() && !run.sandbox_off && !cfg!(windows) {
             run.prompt.push_str(run.sandboxed_claude_suffix);
+            if !run.sandboxed_claude_suffix.is_empty() {
+                run.env.push((FOUNDATION_GATES_ENV.into(), "1".into()));
+            }
         }
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;

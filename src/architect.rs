@@ -135,6 +135,13 @@ pub fn caches(sandbox: &Sandbox, registries: &[String]) -> Vec<String> {
             "pypi.org" | "files.pythonhosted.org" => {
                 &["~/.cache/pip", "~/Library/Caches/pip", "~/.cache/uv"]
             }
+            "proxy.golang.org" => &[
+                "~/go/pkg/mod",
+                "~/.cache/go-build",
+                "~/Library/Caches/go-build",
+            ],
+            "repo.maven.apache.org" | "repo1.maven.org" => &["~/.m2/repository"],
+            "api.nuget.org" => &["~/.nuget/packages"],
             _ => &[],
         };
         for dir in dirs {
@@ -464,6 +471,26 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
         }
     }
 
+    // A list in the file replaces the default: one without the toolchain
+    // folders this run had would break every later run.
+    let dropped: Vec<String> = crate::builder::sandbox(repo)
+        .allow_read
+        .into_iter()
+        .filter(|p| !cfg.sandbox.allow_read.contains(p))
+        .collect();
+    if !dropped.is_empty() {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} drops `{}` from `[sandbox] allow_read` in the committed {CONFIG_FILE}; keep \
+                 every entry this run had, so later runs can use the toolchains",
+                item.id,
+                dropped.join("`, `")
+            ),
+        )
+        .next([hint()]));
+    }
+
     for cache in caches(&cfg.sandbox, &cfg.sandbox.domains) {
         if !cfg.sandbox.allow_write.contains(&cache) || !cfg.sandbox.allow_read.contains(&cache) {
             return Err(HallError::new(
@@ -683,6 +710,38 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
         ] {
             assert_eq!(valid_domain(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn each_known_registry_gets_its_caches_unless_deny_read_covers_one() {
+        let pypi: &[&str] = &["~/.cache/pip", "~/Library/Caches/pip", "~/.cache/uv"];
+        let go: &[&str] = &[
+            "~/go/pkg/mod",
+            "~/.cache/go-build",
+            "~/Library/Caches/go-build",
+        ];
+        let cases: [(&[&str], &[&str]); 7] = [
+            (&["registry.npmjs.org"], &["~/.npm"]),
+            (
+                &["crates.io", "index.crates.io", "static.crates.io"],
+                &["~/.cargo/registry", "~/.cargo/git"],
+            ),
+            (&["PyPI.org", "files.pythonhosted.org"], pypi),
+            (&["proxy.golang.org"], go),
+            (&["repo.maven.apache.org"], &["~/.m2/repository"]),
+            (&["api.nuget.org"], &["~/.nuget/packages"]),
+            (&["repo.packagist.org"], &[]),
+        ];
+        let sandbox = Sandbox::default();
+        let owned = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for (registries, expected) in cases {
+            assert_eq!(caches(&sandbox, &owned(registries)), owned(expected));
+        }
+        let denied = Sandbox {
+            deny_read: vec!["~/.cache/uv".into()],
+            ..Sandbox::default()
+        };
+        assert_eq!(caches(&denied, &owned(&["pypi.org"])), owned(&pypi[..2]));
     }
 
     #[test]

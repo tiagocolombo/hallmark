@@ -277,7 +277,13 @@ pub fn message(repo: &str, e: &InboxEntry, reminder: bool) -> Message {
     }
     if let Some(cmd) = e.answer_with.first() {
         body.push('\n');
-        body.push_str(cmd);
+        // The consent command carries the Builder's texts: too long to send.
+        match e.item {
+            Some(id) if cmd.contains(" --allow-foundation-gates ") => {
+                body.push_str(&format!("hall inbox {id}"));
+            }
+            _ => body.push_str(cmd),
+        }
     }
     let (tags, priority) = tags(&e.kind);
     Message {
@@ -386,6 +392,28 @@ fn usage_between(ix: &Index, from: Timestamp, to: Timestamp) -> (u64, f64, u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_consent_hold_offers_the_inbox_entry_instead_of_its_long_command() {
+        let command = format!(
+            "hall propose-ready H-0001 --allow-foundation-gates --summary={}",
+            "x".repeat(5000)
+        );
+        let e = InboxEntry {
+            kind: "escalated".into(),
+            item: Some(ItemId(1)),
+            qid: None,
+            text: "Set-up: Foundation consent".into(),
+            options: vec![],
+            default: None,
+            session: None,
+            since: Timestamp::now(),
+            answer_with: vec![command],
+            notice: false,
+        };
+        let m = message("box", &e, false);
+        assert_eq!(m.body, "Set-up: Foundation consent\nhall inbox H-0001");
+    }
 
     #[test]
     fn a_question_shows_its_options_and_nothing_else() {

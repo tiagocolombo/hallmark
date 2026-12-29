@@ -606,6 +606,17 @@ pub(crate) fn propose_as(
     if let Some(e) = rebase_pending(&item) {
         return Err(e);
     }
+    let no_consent = cannot_consent(&actor);
+    // A repeat of the call that was held for a person.
+    if no_consent
+        && item.state == State::Development
+        && item
+            .hold
+            .as_ref()
+            .is_some_and(|h| crate::architect::consent_command(&h.reason).is_some())
+    {
+        return Ok(held_for_a_person(&item, false));
+    }
     let mut needs_consent = false;
     // The Product Manager's acceptance criteria (ADR 0068): each one must be
     // accounted for in `--tested` before the item is proposed.
@@ -630,13 +641,12 @@ pub(crate) fn propose_as(
                 item.id
             )]));
         }
-        let allow = a.allow_foundation_gates;
+        let allow = a.allow_foundation_gates && !no_consent;
         if crate::architect::designs(repo, &events)?
             && let Err(e) = crate::architect::check_foundation(repo, &item, allow)
         {
-            // A Builder that can't pass the flag waits for a person: a
-            // mediated writer, and one that runs unconfined.
-            let asks = writer.is_some() || unconfined_builder(repo, &actor);
+            // A Builder that can't pass the flag waits for a person.
+            let asks = writer.is_some() || no_consent;
             if !asks || e.code != ErrorCode::GateDenied {
                 return Err(e);
             }
@@ -680,18 +690,27 @@ pub(crate) fn propose_as(
     record_proposal(repo, item, a, actor)
 }
 
-/// Whether this is the headless Builder's own call, with no sandbox around it.
-fn unconfined_builder(repo: &Repo, actor: &str) -> bool {
-    let sandbox = if crate::runner::config_trusted(repo) {
-        repo.config.sandbox.clone()
-    } else {
-        Default::default()
-    };
+/// Whether this is a headless Builder's own call that may not allow the
+/// foundation's gates: only the runner marks a confined Claude attempt.
+fn cannot_consent(actor: &str) -> bool {
     actor == crate::builder::ACTOR
         && std::env::var_os("HALL_HEADLESS").is_some()
-        && crate::runner::settings(&sandbox, cfg!(windows))
-            .get("sandbox")
-            .is_none()
+        && std::env::var_os(crate::runner::FOUNDATION_GATES_ENV).is_none()
+}
+
+fn held_for_a_person(item: &Item, changed: bool) -> Response {
+    let note = format!(
+        "{} is held for a person to inspect the branch. Stop here.",
+        item.id
+    );
+    Response::new(
+        FlowOut {
+            item: ItemView::from(item),
+            changed,
+            note: Some(note),
+        },
+        vec![format!("hall status {}", item.id)],
+    )
 }
 
 fn hold_for_consent(
@@ -708,7 +727,12 @@ fn hold_for_consent(
     };
     repo.hall
         .append_item(item.id, &ev(actor, Some(item.id), held))?;
-    Ok(reply(&repo.hall.load_item(item.id)?, true, Some(reason)))
+    let item = repo.hall.load_item(item.id)?;
+    // The command is for a person: the Builder's own reply doesn't carry it.
+    if cannot_consent(actor) {
+        return Ok(held_for_a_person(&item, true));
+    }
+    Ok(reply(&item, true, Some(reason)))
 }
 
 fn record_proposal(

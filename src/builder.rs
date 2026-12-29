@@ -262,7 +262,7 @@ pub(crate) fn tools(commands: &[String]) -> Vec<String> {
 }
 
 /// The sandbox settings a run gets: a linked worktree's are not trusted.
-fn sandbox(repo: &Repo) -> Sandbox {
+pub(crate) fn sandbox(repo: &Repo) -> Sandbox {
     if runner::config_trusted(repo) {
         repo.config.sandbox.clone()
     } else {
@@ -317,9 +317,12 @@ fn prompt(
         let base = sandbox(repo);
         let caches = architect::caches(&base, f.registries);
         let cache_rule = if caches.is_empty() {
-            "If the stack installs from a registry, also list its package cache in both \
-             `[sandbox] allow_write` and `allow_read`, keeping the other `allow_read` entries."
-                .to_string()
+            format!(
+                "If the stack installs from a registry, also list its package cache in both \
+                 `[sandbox] allow_write` and `allow_read`. A list you set replaces the default, so \
+                 `allow_read` must keep all of these: {}",
+                serde_json::json!(base.allow_read)
+            )
         } else {
             let with = |old: &[String]| {
                 let mut all = old.to_vec();

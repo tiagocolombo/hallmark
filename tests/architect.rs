@@ -143,15 +143,25 @@ fn foundation_config(gates: &[&str], domains: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let caches = if domains.contains(&"registry.npmjs.org") {
-        "allow_write = [\"~/.npm\"]\nallow_read = [\"~/.npm\"]\n"
+        format!(
+            "allow_write = [\"~/.npm\"]\nallow_read = {}\n",
+            allow_read_with(&["~/.npm"])
+        )
     } else {
-        ""
+        String::new()
     };
     format!(
         "base = \"main\"\nbuilder = true\ngates = [{g}]\n\n\
          [budget]\nper_item = \"2M\"\n\n\
          [sandbox]\ndomains = [{d}]\n{caches}"
     )
+}
+
+/// The default `allow_read` and `more`, as TOML.
+fn allow_read_with(more: &[&str]) -> Value {
+    let mut all = hallmark::config::Sandbox::default().allow_read;
+    all.extend(more.iter().map(|p| p.to_string()));
+    json!(all)
 }
 
 /// Commits a scaffolded project at the root with a passing test, gates and
@@ -308,6 +318,13 @@ fn a_builder_retry_does_not_pay_for_the_architect_again() {
                 run_settings(c)["sandbox"]["network"]["allowedDomains"],
                 json!(["crates.io", "index.crates.io", "static.crates.io"])
             );
+            let files = &run_settings(c)["sandbox"]["filesystem"];
+            for list in ["allowWrite", "allowRead"] {
+                let paths = files[list].as_array().unwrap();
+                for cache in ["~/.cargo/registry", "~/.cargo/git"] {
+                    assert!(paths.contains(&json!(cache)), "{list}: {files}");
+                }
+            }
         }
     }
 }
@@ -374,6 +391,25 @@ fn foundation_gate_authorization_follows_each_builder_attempt() {
     }
 }
 
+/// An engine that runs `hall` itself, unmediated, is held for a person too.
+#[test]
+fn a_custom_engines_foundation_waits_for_a_person() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    let custom = "base = 'main'\nbuilder = true\nroles.build.engine = 'mine'\n\n\
+                  [engines.custom.mine]\ncommand = 'mine'\n";
+    std::fs::write(project.dir.join(".hallmark.toml"), custom).unwrap();
+    let mut build = builds_with(&["git --version"], &["registry.npmjs.org"]);
+    build["run"][2] = json!("{hall} propose-ready --summary Set-up. --tested \"it starts\"");
+
+    let did = project.passes(json!([build]), 2);
+
+    assert!(did[0].contains("held"), "{did:?}");
+    assert_eq!(project.calls("builder").len(), 1);
+    assert!(project.events("run_failed").is_empty());
+    assert_eq!(project.events("held")[0]["kind"], "other");
+}
+
 #[test]
 fn foundation_gates_require_explicit_consent_on_the_host() {
     let project = Project::new("Family recipes");
@@ -435,14 +471,29 @@ fn a_foundation_is_refused_without_the_stacks_package_cache() {
     let project = Project::new("Family recipes");
     project.passes(json!([picks("Node")]), 1);
     let wt = &project.wt;
-    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
-    let cfg = cfg.replace("allow_read = [\"~/.npm\"]\n", "");
-    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
     crate::common::commit_file(wt, "app.test.js", "test()");
-    let args = ["propose-ready", "--summary", "App", "--tested", "test"];
-    let r = project.env.hall(wt, &args);
-    let message = r.json["error"]["message"].as_str().unwrap();
-    assert!(message.contains("`~/.npm`"), "{message}");
+    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
+    let both = format!("allow_read = {}", allow_read_with(&["~/.npm"]));
+    for (from, to, needle) in [
+        (
+            both.as_str(),
+            format!("allow_read = {}", allow_read_with(&[])),
+            "`~/.npm`",
+        ),
+        ("allow_write = [\"~/.npm\"]\n", String::new(), "`~/.npm`"),
+        (
+            both.as_str(),
+            "allow_read = [\"~/.npm\"]".into(),
+            "`~/.cargo/bin`",
+        ),
+    ] {
+        assert!(cfg.contains(from), "{cfg}");
+        crate::common::commit_file(wt, ".hallmark.toml", &cfg.replace(from, &to));
+        let args = ["propose-ready", "--summary", "App", "--tested", "test"];
+        let r = project.env.hall(wt, &args);
+        let message = r.json["error"]["message"].as_str().unwrap();
+        assert!(message.contains(needle), "{message}");
+    }
 }
 
 /// A Builder with no sandbox isn't told to pass the flag: it waits for a
@@ -454,7 +505,11 @@ fn an_unconfined_builders_foundation_waits_for_a_person() {
     let off = "base = 'main'\nbuilder = true\nsandbox.mode = 'off'\n";
     std::fs::write(project.dir.join(".hallmark.toml"), off).unwrap();
     let mut build = builds_with(&["git --version"], &["registry.npmjs.org"]);
-    build["run"][2] = json!("{hall} propose-ready --summary Set-up. --tested \"it starts\"");
+    // The flag is ignored from this Builder, and a repeat changes nothing.
+    let propose = "{hall} propose-ready --allow-foundation-gates --summary Set-up. \
+                   --tested \"it's up\"";
+    build["run"][2] = json!(propose);
+    build["run"].as_array_mut().unwrap().push(json!(propose));
 
     let did = project.passes(json!([build]), 2);
 
@@ -463,11 +518,16 @@ fn an_unconfined_builders_foundation_waits_for_a_person() {
     assert_eq!(project.calls("builder").len(), 1);
     assert!(project.events("run_failed").is_empty());
     assert_eq!(project.state("H-0001"), "development");
-    let command = "hall propose-ready H-0001 --allow-foundation-gates --summary=Set-up. --tested=";
+    assert_eq!(project.events("held").len(), 1);
+    let tested = hallmark::commands::new::shell_quote("it's up");
+    let command = format!(
+        "hall propose-ready H-0001 --allow-foundation-gates --summary=Set-up. --tested={tested}"
+    );
     let inbox = ok(project.env.hall(&project.dir, &["inbox"]));
-    assert!(inbox.to_string().contains(command), "{inbox}");
+    assert_eq!(inbox["entries"][0]["answer_with"][0], command, "{inbox}");
     let status = ok(project.env.hall(&project.dir, &["status", "H-0001"]));
-    assert!(status.to_string().contains(command), "{status}");
+    let first = &status["now"]["actions"][0]["command"];
+    assert_eq!(*first, command, "{status}");
 }
 
 #[test]

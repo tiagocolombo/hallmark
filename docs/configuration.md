@@ -440,9 +440,14 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   Architect recorded that the stack needs none. The run may also read and
   write the package cache of each registry (`~/.npm`; `~/.cargo/registry` and
   `~/.cargo/git`; `~/.cache/pip`, `~/Library/Caches/pip` and `~/.cache/uv`
-  for PyPI), and the committed file must list those in both
-  `[sandbox] allow_write` and `allow_read`, keeping the other `allow_read`
-  entries. `hall propose-ready`
+  for PyPI; `~/go/pkg/mod`, `~/.cache/go-build` and `~/Library/Caches/go-build`
+  for `proxy.golang.org`; `~/.m2/repository` for Maven Central;
+  `~/.nuget/packages` for `api.nuget.org`), and the committed file must list
+  those in both `[sandbox] allow_write` and `allow_read`, keeping every
+  `allow_read` entry the run had. For any other stack, add its cache to both
+  lists in your `.hallmark.toml` and `hall retry` the item (see
+  [a toolchain in the sandbox](#a-toolchain-in-the-sandbox)).
+  `hall propose-ready`
   checks all of those before the foundation can be proposed; once it merges,
   later items use its gates and registries. The Architect runs under
   `[budget.intake]` ($0.50 per run by default), and not again once the note is
@@ -477,7 +482,7 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
 - **When it fails:** a run that fails, or ends without proposing the item, is
   tried once more from its commits. The second failure holds the item.
   One case is held at once, with no second run: a built foundation whose
-  Builder can't allow its gates (Codex, Antigravity, or no sandbox). Inspect
+  Builder can't allow its gates (an engine other than Claude, or no sandbox). Inspect
   the branch, then run the `hall propose-ready <id> --allow-foundation-gates`
   command the inbox gives; `hall retry` would only build it again.
   `hall retry` lets it try again, unless a session has joined the item since

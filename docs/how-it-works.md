@@ -491,9 +491,9 @@ once), or a daemon that stopped without being told to (`daemon_stopped`;
 its `daemon.log` usually holds the reason, though a killed process writes nothing, [ADR 0073](decisions/0073-the-daemon-survives-a-file-handle-burst.md)), or a merged PR that was reverted on its base (`reverted`: the loop
 missed something, and the entry asks which layer should have caught it;
 dismiss it or start the follow-up,
-[ADR 0061](decisions/0061-a-revert-is-a-signal.md)), or a plan's answered
+[ADR 0061](decisions/0061-a-revert-is-a-signal.md)), or
 a new project's foundation that is built but that the Builder couldn't propose
-itself (Codex, Antigravity, or no sandbox: inspect the branch, then run the
+itself (an engine other than Claude, or no sandbox: inspect the branch, then run the
 `hall propose-ready <id> --allow-foundation-gates` command the entry gives;
 `hall retry` would only build it again), or a plan's answered
 stories that the daemon failed twice to plan again (`replan_failed`;
