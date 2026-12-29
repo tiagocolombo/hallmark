@@ -338,11 +338,17 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
             let shown = paths::display(&rules);
             out.push(Wanted::rules(rules, ""));
             let js = OPENCODE_PLUGIN.replace("\"__HALL__\"", &json!(bin).to_string());
-            out.push(Wanted::fixed(
-                "hooks",
-                dir.join("plugins").join("hallmark.js"),
-                &js,
-            ));
+            let mut plugin = Wanted::fixed("hooks", dir.join("plugins").join("hallmark.js"), &js);
+            if plugin.path.is_symlink()
+                || plugin.before.as_deref().is_some_and(|old| {
+                    !old.starts_with(
+                        "// Hallmark's hooks for OpenCode. Written by `hall setup opencode`",
+                    )
+                })
+            {
+                plugin.after = Err("already exists and is not managed by Hallmark".into());
+            }
+            out.push(plugin);
             out.push(Wanted::new("mcp", dir.join("opencode.json"), |t| {
                 merge_json(t, |v| {
                     if t.trim().is_empty() {

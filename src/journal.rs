@@ -312,6 +312,13 @@ impl Hall {
 
     // --- sessions ---------------------------------------------------------
 
+    /// Lock a stable sibling because saving replaces the JSON file.
+    pub(crate) fn lock_session(&self, id: &str) -> Result<File> {
+        let file = open_journal(&self.session_path(id).with_extension("lock"))?;
+        FileExt::lock(&file)?;
+        Ok(file)
+    }
+
     pub fn session(&self, id: &str) -> SessionState {
         let p = self.session_path(id);
         fs::read_to_string(p)

@@ -339,6 +339,73 @@ fn gemini_and_codex_bind_from_the_reply_and_record_the_turn() {
 }
 
 #[test]
+fn automatic_setup_preserves_personal_opencode_plugin() {
+    let env = Env::initialized();
+    let path = env
+        .root
+        .join("engines/.config/opencode/plugins/hallmark.js");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let personal = "export const hallmark = async () => ({});";
+    fs::write(&path, personal).unwrap();
+    env.hall(
+        &env.repo,
+        &["setup", "--defaults", "--no-daemon", "--no-notify"],
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), personal);
+    assert_ne!(env.hall(&env.repo, &["setup", "opencode"]).code, 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn adoption_quotes_link_targets() {
+    for args in [
+        vec!["init"],
+        vec!["setup", "--defaults", "--no-daemon", "--no-notify"],
+    ] {
+        let env = Env::new();
+        let name = "team rules;$(whoami).md";
+        let link = env.repo.join("CLAUDE.md");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(name, link).unwrap();
+        let out = env.hall(&env.repo, &args);
+        assert!(
+            out.json["next"].as_array().unwrap().iter().any(|c| {
+                let cmd = c.as_str().unwrap();
+                cmd.starts_with("git add -- ") && cmd.contains(&format!("'{name}'"))
+            }),
+            "{}",
+            out.stdout
+        );
+    }
+}
+
+#[test]
+fn foreign_questions_never_restart_in_main() {
+    for engine in ["gemini", "opencode"] {
+        let env = Env::initialized();
+        let (id, wt) = env.new_item("missing");
+        let ask = env.hall(&wt, &["ask", "which?"]);
+        let qid = ask.json["qid"].as_str().unwrap();
+        hook(
+            &env,
+            &["post-tool-use", "--engine", engine],
+            json!({"session_id":"foreign","cwd":p(&wt), "tool_name":"Bash",
+                "tool_input":{"command":"hall ask which"}, "tool_response":ask.stdout}),
+            &[],
+        );
+        fs::rename(&wt, wt.with_extension("gone")).unwrap();
+        assert_eq!(env.hall(&env.repo, &["answer", qid, "blue"]).code, 0);
+        assert_eq!(resume_tick(&env), "worked");
+        assert!(env.fake_calls().is_empty(), "{engine}");
+        assert!(
+            env.journal(&id)
+                .iter()
+                .any(|e| e["notification_type"] == "answer_handed_back")
+        );
+    }
+}
+
+#[test]
 fn foreign_questions_restart_with_the_request_and_answer() {
     for engine in ["gemini", "opencode"] {
         let env = Env::initialized();
@@ -374,7 +441,13 @@ fn foreign_questions_restart_with_the_request_and_answer() {
         assert_eq!(call["engine"], engine);
         assert!(call.get("resume").is_none());
         assert_eq!(p(Path::new(call["cwd"].as_str().unwrap())), p(&wt));
-        for expected in [&id, "question", "which?", "blue"] {
+        for expected in [
+            &id,
+            "question",
+            "which?",
+            "blue",
+            &format!("hall log {id} --kind all"),
+        ] {
             assert!(
                 call["prompt"].as_str().unwrap().contains(expected),
                 "{engine}: {call}"
@@ -602,6 +675,46 @@ fn inbox_explain_reflects_engine_answer_delivery() {
         assert!(!why.contains("session resumes"), "{engine}: {why}");
         assert!(does.contains(expected_does), "{engine}: {does}");
         assert!(!does.contains("resumes with it"), "{engine}: {does}");
+    }
+}
+
+#[test]
+fn antigravity_questions_match_the_worktree_and_exact_text() {
+    let env = Env::initialized();
+    let (a, wa) = env.new_item("first");
+    let (b, wb) = env.new_item("second");
+    for (session, wt) in [("a", &wa), ("b", &wb)] {
+        hook(
+            &env,
+            &["PreToolUse"],
+            json!({
+                "conversationId":session, "workspacePaths":[p(wt)], "stepIdx":1,
+                "toolCall":{"name":"run_command","args":{"CommandLine":"hall ask 'which color?'","Cwd":p(wt)}}
+            }),
+            &[],
+        );
+        assert_eq!(env.hall(wt, &["ask", "which color?"]).code, 0);
+        assert_eq!(env.hall(wt, &["ask", "color?"]).code, 0);
+    }
+    for (session, wt, id) in [("a", &wa, a), ("b", &wb, b)] {
+        hook(
+            &env,
+            &["PostToolUse"],
+            json!({
+                "conversationId":session, "workspacePaths":[p(wt)], "stepIdx":1
+            }),
+            &[],
+        );
+        let events = env.journal(&id);
+        let linked = events
+            .iter()
+            .find(|e| e["event"] == "question_session")
+            .unwrap();
+        assert_eq!(linked["session"], session);
+        assert_eq!(
+            linked["qid"],
+            events.iter().find(|e| e["text"] == "which color?").unwrap()["qid"]
+        );
     }
 }
 

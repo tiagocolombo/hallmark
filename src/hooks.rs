@@ -197,16 +197,7 @@ pub fn run(event: HookEvent, engine: Option<Harness>, cwd: &Path) -> Result<Resp
         Ok(c) => c,
         Err(_) => return Ok(Response::raw(None)),
     };
-    let out = match event {
-        HookEvent::SessionStart => ctx.session_start(),
-        HookEvent::UserPromptSubmit => ctx.user_prompt_submit(),
-        HookEvent::PreToolUse => ctx.pre_tool_use(),
-        HookEvent::PostToolUse => ctx.post_tool_use(),
-        HookEvent::Stop => ctx.stop(),
-        HookEvent::Notification => ctx.notification(),
-        HookEvent::PreInvocation => ctx.pre_invocation(),
-        HookEvent::GitPreCommit | HookEvent::GitPostCommit | HookEvent::GitPrePush => Ok(None),
-    };
+    let out = ctx.handle(event);
     match out {
         Ok(v) => Ok(Response::raw(
             v.and_then(|v| harness::emit(harness, event, v)),
@@ -233,15 +224,43 @@ struct Ctx {
 }
 
 impl Ctx {
+    fn handle(&mut self, event: HookEvent) -> Result<Option<Value>> {
+        // Antigravity can run several steps at once. Hold the lock from
+        // the first session read through all saves, including prompt updates.
+        let _lock = if self.harness == Harness::Antigravity {
+            self.input
+                .session_id
+                .as_deref()
+                .map(|id| self.repo.hall.lock_session(id))
+                .transpose()?
+        } else {
+            None
+        };
+        self.session = self
+            .input
+            .session_id
+            .as_deref()
+            .map(|id| self.repo.hall.session(id));
+        match event {
+            HookEvent::SessionStart => self.session_start(),
+            HookEvent::UserPromptSubmit => self.user_prompt_submit(),
+            HookEvent::PreToolUse => self.pre_tool_use(),
+            HookEvent::PostToolUse => self.post_tool_use(),
+            HookEvent::Stop => self.stop(),
+            HookEvent::Notification => self.notification(),
+            HookEvent::PreInvocation => self.pre_invocation(),
+            HookEvent::GitPreCommit | HookEvent::GitPostCommit | HookEvent::GitPrePush => Ok(None),
+        }
+    }
+
     fn new(repo: Repo, input: HookInput, dir: PathBuf, harness: Harness) -> Result<Ctx> {
         let items = repo.index()?.items(false)?;
-        let session = input.session_id.as_ref().map(|s| repo.hall.session(s));
         Ok(Ctx {
             repo,
             input,
             dir: paths::normalize(&dir),
             items,
-            session,
+            session: None,
             allow: None,
             harness,
         })
@@ -1051,29 +1070,44 @@ impl Ctx {
         Ok(None)
     }
 
-    /// Antigravity doesn't say what `hall ask` printed: the newest open
-    /// question without a session whose words are in the command.
+    /// Antigravity omits stdout. Only link an unambiguous, direct ask in
+    /// the same scope that the CLI used, independent of session bindings.
     fn asked(&self, cmd: &str) -> Result<Option<(String, Option<ItemId>)>> {
-        // Quoting differs between the command line and the journal.
-        let plain = |s: &str| s.replace(['\'', '"', '\\'], "");
-        let cmd = plain(cmd);
+        use crate::cli::{Cli, Cmd};
+        use clap::Parser;
+
+        let Some(args) = shlex::split(cmd) else {
+            return Ok(None);
+        };
+        if gate::split_segments(cmd).len() != 1
+            || !args
+                .first()
+                .is_some_and(|s| matches!(s.rsplit(['/', '\\']).next(), Some("hall" | "hall.exe")))
+        {
+            return Ok(None);
+        }
+        let Ok(Cli {
+            cmd: Some(Cmd::Ask(ask)),
+            ..
+        }) = Cli::try_parse_from(args)
+        else {
+            return Ok(None);
+        };
+        let item = match ask.item {
+            Some(id) => Some(self.repo.resolve(Some(&id))?.id),
+            None => self.repo.item_at(&self.items, &self.dir).map(|i| i.id),
+        };
         let ix = self.repo.index()?;
         let mut stmt = ix.conn().prepare(
-            "SELECT qid, item, text FROM questions
-             WHERE answer IS NULL AND (session IS NULL OR session = '')
-             ORDER BY asked_at DESC, rowid DESC",
+            "SELECT qid, session FROM questions
+             WHERE item IS ?1 AND text = ?2 AND answer IS NULL LIMIT 2",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (qid, item, text) = row?;
-            if cmd.contains(&plain(&text)) {
-                return Ok(Some((qid, item.and_then(|s| s.parse().ok()))));
+        let mut rows = stmt.query((item.map(|i| i.to_string()), ask.question.trim()))?;
+        if let Some(row) = rows.next()? {
+            let qid = row.get(0)?;
+            let session: Option<String> = row.get(1)?;
+            if session.as_deref().unwrap_or_default().is_empty() && rows.next()?.is_none() {
+                return Ok(Some((qid, item)));
             }
         }
         Ok(None)
@@ -1435,6 +1469,68 @@ fn repo_context(repo: &Repo, items: &[Item], inbox: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_antigravity_steps_record_both_questions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let repo = Repo {
+            cwd: root.clone(),
+            toplevel: root.clone(),
+            common_dir: root.clone(),
+            main_root: root.clone(),
+            name: "test".into(),
+            hall: crate::journal::Hall::new(&root),
+            config: Default::default(),
+            config_path: None,
+        };
+        repo.hall.create().unwrap();
+        let context = |step: &str, pre: bool| {
+            let input = HookInput {
+                session_id: Some("agy".into()),
+                step: Some(step.into()),
+                tool_name: pre.then(|| "Bash".into()),
+                tool_input: pre.then(|| json!({"command":format!("hall ask q{step}")})),
+                ..Default::default()
+            };
+            Ctx::new(repo.clone(), input, root.clone(), Harness::Antigravity).unwrap()
+        };
+        // Both contexts exist before either writes, on both sides of the calls.
+        let mut before = [context("2", true), context("3", true)];
+        for ctx in &mut before {
+            ctx.handle(HookEvent::PreToolUse).unwrap();
+        }
+        assert_eq!(repo.hall.session("agy").steps.len(), 2);
+        for step in ["2", "3"] {
+            let question = Body::Question {
+                qid: format!("Q-{step}"),
+                text: format!("q{step}"),
+                options: vec![],
+                default: None,
+                wait: None,
+                deadline: None,
+            };
+            repo.hall
+                .append(
+                    &repo.hall.repo_events(),
+                    &Event::new("agent", None, question),
+                )
+                .unwrap();
+        }
+        let mut after = [context("3", false), context("2", false)];
+        for ctx in &mut after {
+            ctx.handle(HookEvent::PostToolUse).unwrap();
+        }
+        assert!(repo.hall.session("agy").steps.is_empty());
+        let events = repo.hall.read(&repo.hall.repo_events()).unwrap();
+        for id in ["Q-2", "Q-3"] {
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(&e.body, Body::QuestionSession { qid, .. } if qid == id))
+            );
+        }
+    }
 
     #[test]
     fn parses_real_hook_inputs() {

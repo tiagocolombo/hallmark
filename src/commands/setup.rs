@@ -952,10 +952,7 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
                 let detail = if created.is_empty() {
                     "already set up".to_string()
                 } else {
-                    next.push(format!(
-                        "git add {} && git commit -m \"Adopt Hallmark\"",
-                        created.join(" ")
-                    ));
+                    next.push(super::init::adoption_command(&created));
                     format!("wrote {}", created.join(", "))
                 };
                 steps.push(step("hall init".into(), "done", Some(detail)));

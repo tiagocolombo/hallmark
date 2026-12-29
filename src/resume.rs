@@ -328,35 +328,46 @@ pub fn delivery(engine: Harness, item: Option<ItemId>) -> Delivery {
     }
 }
 
-/// Whether no run may carry the answer.
-fn handed_back(p: &Pending) -> bool {
-    delivery(p.engine, p.q.item) == Delivery::HandBack
-}
-
-/// The resume run: in the item's worktree when it still exists, else the
-/// main checkout. Claude Code finds a session by its ID from any directory
-/// (checked 2026-10-09), and the worktree is where the item's work is.
-pub fn request(repo: &Repo, p: &Pending) -> Result<RunRequest> {
-    let cwd =
-        p.q.item
-            .and_then(|id| repo.hall.load_item(id).ok())
-            .map(|i| PathBuf::from(i.worktree))
-            .filter(|w| w.is_dir())
-            .unwrap_or_else(|| repo.main_root.clone());
-    let confined = runner::confinement(repo);
-    let native = delivery(p.engine, p.q.item) == Delivery::Resume;
+/// Only native session resumes may fall back to the main checkout.
+/// Return None when the answer must be handed back to the user.
+pub fn request(repo: &Repo, p: &Pending) -> Result<Option<RunRequest>> {
+    let mode = delivery(p.engine, p.q.item);
+    if mode == Delivery::HandBack {
+        return Ok(None);
+    }
+    let item = p.q.item.and_then(|id| repo.hall.load_item(id).ok());
+    let worktree = item
+        .as_ref()
+        .map(|i| PathBuf::from(&i.worktree))
+        .filter(|w| w.is_dir());
+    let native = mode == Delivery::Resume;
     let mut message = prompt(p);
     // Adapters without session resume start clean with the work order (ADR 0086).
-    if !native && let Some(id) = p.q.item {
-        let item = repo.hall.load_item(id)?;
+    let cwd = if native {
+        worktree.unwrap_or_else(|| repo.main_root.clone())
+    } else {
+        let (Some(item), Some(cwd)) = (item, worktree) else {
+            return Ok(None);
+        };
+        let id = item.id;
+        let cwd = crate::paths::normalize(&cwd);
+        if cwd == repo.main_root
+            || !crate::git::place(&cwd)
+                .is_ok_and(|place| place.common_dir == repo.common_dir && place.toplevel == cwd)
+            || crate::git::current_branch(&cwd).as_deref() != Some(item.branch.as_str())
+        {
+            return Ok(None);
+        }
         let events = repo.hall.read_item(id)?;
         let request = crate::event::request_with_criteria(&events).unwrap_or_default();
         message = format!(
-            "Continue {id} ({}) in its worktree on {}. Read hall log {id} for prior work and answers.\n{request}\n\n{message}",
+            "Continue {id} ({}) in its worktree on {}. Read hall log {id} --kind all for prior work and answers.\n{request}\n\n{message}",
             item.title, item.branch
         );
-    }
-    Ok(RunRequest {
+        cwd
+    };
+    let confined = runner::confinement(repo);
+    Ok(Some(RunRequest {
         role: "resume".into(),
         engine: match p.engine {
             Harness::Claude => None,
@@ -382,7 +393,7 @@ pub fn request(repo: &Repo, p: &Pending) -> Result<RunRequest> {
         extra_args: confined.args,
         env_remove: confined.env_remove,
         ..Default::default()
-    })
+    }))
 }
 
 fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
@@ -390,7 +401,7 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     let Some(p) = pending(repo, ix)?.into_iter().next() else {
         return Ok(None);
     };
-    if handed_back(&p) {
+    let Some(req) = request(repo, &p)? else {
         let tool = p.engine.label();
         record(
             repo,
@@ -413,9 +424,8 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
             label(p.q.item),
             p.q.qid
         ))));
-    }
+    };
     let said = gated_words(repo, &p);
-    let req = request(repo, &p)?;
     let what = format!(
         "{} {} → session {}",
         label(p.q.item),

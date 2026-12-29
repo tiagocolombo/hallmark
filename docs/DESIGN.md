@@ -312,8 +312,9 @@ From most explicit to the one that can't be skipped:
    one.
 4. **A short Hallmark section in CLAUDE.md, AGENTS.md and GEMINI.md.**
    `hall init` writes it between `<!-- hallmark:start -->` and
-   `<!-- hallmark:end -->`. It writes nothing when the markers don't pair or the
-   file is a symbolic link.
+   `<!-- hallmark:end -->`. It follows symbolic links within the checkout,
+   updating each shared target once. It refuses links outside the checkout
+   and leaves files with unpaired markers unchanged.
 5. **The edit gate.** This is the guarantee.
 
 ## Hooks

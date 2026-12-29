@@ -113,6 +113,9 @@ const command = (args) => 'hall ' + args.map(quote).join(' ');
 
 function runnable(cmd) {
   const a = split(cmd);
+  if (a[0] === 'hall' && a[1] === 'setup') {
+    return a.length === 3 && ['claude', 'antigravity', 'codex', 'gemini', 'opencode'].includes(a[2]);
+  }
   if (a[0] !== 'hall' || !WEB.has(a[1])) return false;
   if (a.includes('--follow') || (a[1] === 'new' && a.includes('--open'))) return false;
   if (a[1] === 'plan' && !['prioritize', 'apply', 'again'].includes(a[2])) return false;

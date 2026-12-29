@@ -113,6 +113,15 @@ pub fn init(cwd: &Path, a: InitArgs, mode: Mode) -> Result<Response> {
     set_up(cwd, a, mode, true)
 }
 
+pub(super) fn adoption_command(created: &[String]) -> String {
+    let paths = created
+        .iter()
+        .map(|p| super::new::shell_quote(p))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("git add -- {paths} && git commit -m \"Adopt Hallmark\"")
+}
+
 /// [`init`], with the choice of leaving the registry alone: `hall project`
 /// writes its own entry once everything else has worked.
 pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<Response> {
@@ -227,10 +236,7 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     };
     let mut next = Vec::new();
     if !created.is_empty() {
-        next.push(format!(
-            "git add {} && git commit -m \"Adopt Hallmark\"",
-            created.join(" ")
-        ));
+        next.push(adoption_command(&created));
     }
     for r in &refused {
         next.push(format!("hall config set {r}"));

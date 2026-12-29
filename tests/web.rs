@@ -1126,6 +1126,10 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
     std::fs::write(&file, before).unwrap();
 
     let js = include_str!("../src/web/assets/settings.js");
+    let app = include_str!("../src/web/assets/app.js");
+    let web = &app[app.find("const WEB =").unwrap()..app.find("const READERS =").unwrap()];
+    let predicates =
+        &app[app.find("function split(cmd)").unwrap()..app.find("function toast(").unwrap()];
     // No per-setting Save buttons remain.
     for removed in ["data-save=", "data-limit-save=", "data-role-save="] {
         assert!(!js.contains(removed), "settings.js still has `{removed}`");
@@ -1171,7 +1175,8 @@ global.head = (a, b) => `${{a}}:${{b}}`;
 global.failure = () => '';
 global.toast = () => {{}};
 global.actions = () => '';
-global.runnable = () => false;
+{web}
+{predicates}
 global.command = (a) => a.join(' ');
 global.route = () => ['settings', 'limits'];
 global.patch = () => {{}};
@@ -1339,9 +1344,16 @@ global.hall = async (args) => {{
   // A fix that worked checks again; one that failed leaves the checks.
   calls.length = 0;
   global.run = async (cmd) => {{ calls.push(['run', cmd]); return {{ reply: {{}} }}; }};
-  const fix = () => fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fix: 'hall setup codex' }} }}) }} }});
+  const allowed = ['claude', 'antigravity', 'codex', 'gemini', 'opencode'].map(e => 'hall setup ' + e);
+  const refused = ['hall setup', 'hall setup other', 'hall setup codex --dry-run'];
+  SU.doctor = {{reply: {{checks: [...allowed, ...refused].map(fix => ({{fix}}))}}}};
+  const buttons = [...(await systemStep()).matchAll(/data-fix="([^"]+)">Fix it/g)].map(m => m[1]);
+  assert.deepEqual(buttons, allowed);
+  calls.length = 0;
+  const fix = () => fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fix: buttons[2] }} }}) }} }});
   await fix();
   assert.deepEqual(took(), [['run', 'hall setup codex'], ['doctor']]);
+  assert.deepEqual(SU.doctor, {{ reply: {{}} }});
   global.run = async () => ({{ error: {{ message: 'no' }} }});
   await fix();
   assert.deepEqual(took(), []);

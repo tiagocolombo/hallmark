@@ -308,12 +308,17 @@ mod tests {
 
     #[test]
     fn reads_every_tools_shell_and_edits() {
-        let agy = json!({ "conversationId": "c", "workspacePaths": ["/w", "/x"], "stepIdx": 3,
-            "toolCall": { "name": "replace_file_content", "args": { "TargetFile": "/x/a.rs" } } });
+        let root = tempfile::tempdir().unwrap();
+        let w = root.path().join("w");
+        let x = root.path().join("x");
+        let target = x.join("a.rs");
+        assert!(target.is_absolute());
+        let agy = json!({ "conversationId": "c", "workspacePaths": [w, x], "stepIdx": 3,
+            "toolCall": { "name": "replace_file_content", "args": { "TargetFile": target } } });
         let (i, h) = parse(&agy.to_string(), None);
         assert_eq!(h, Harness::Antigravity);
-        assert_eq!(i.cwd.as_deref(), Some("/x"));
-        assert_eq!(i.files, ["/x/a.rs"]);
+        assert_eq!(i.cwd.as_deref(), x.to_str());
+        assert_eq!(i.files, [target.to_str().unwrap()]);
 
         let patch = json!({ "session_id": "s", "cwd": "/w", "tool_name": "apply_patch",
             "tool_input": { "command":
