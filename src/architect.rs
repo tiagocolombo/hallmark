@@ -1,16 +1,23 @@
-//! The Architect (ADR 0100): picks a new project's stack from its brief.
+//! The Architect (ADR 0100): picks a new project's stack from its brief, and
+//! checks the Builder's scaffolded foundation before it is proposed (ADR 0080).
 //!
 //! A step of the Builder's worker, before its first run on the foundation of
 //! a brief's plan and on no other item. The run is read-only: Hallmark writes
-//! the design note to [`NOTE`] and commits it on the item's branch. That
-//! commit is the mark that the step is done.
+//! the design note to [`NOTE`] and commits it on the item's branch, and saves
+//! the stack's package registries under the item's journal directory so the
+//! foundation Builder run can reach them in the sandbox. That commit is the
+//! mark that the step is done.
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use crate::config::Role;
-use crate::error::{ErrorCode, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Config, FILE_NAME as CONFIG_FILE, Role};
+use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{Body, Event};
-use crate::item::Item;
+use crate::git;
+use crate::item::{Item, ItemId};
 use crate::lease;
 use crate::repo::Repo;
 use crate::runner::{self, Failure, Metered};
@@ -22,6 +29,21 @@ pub const ACTOR: &str = "architect";
 
 /// The design note, on the foundation's branch.
 pub const NOTE: &str = "docs/stack.md";
+
+/// The temporary subdirectory the foundation Builder scaffolds into before
+/// moving the generated project up to the repository root (spike S1).
+pub const SCAFFOLD_DIR: &str = "_scaffold";
+
+/// Persisted Architect choice under `items/<id>/architect.json`, so the
+/// foundation Builder run gets the registries before `.hallmark.toml` is on
+/// the base.
+const CHOICE_FILE: &str = "architect.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Choice {
+    #[serde(default)]
+    registries: Vec<String>,
+}
 
 /// Whether the item with these events is a new project's foundation: the
 /// decision that made it says so, and only a brief's plan has one.
@@ -47,14 +69,56 @@ pub fn designs(repo: &Repo, events: &[Event]) -> Result<bool> {
 /// later commit moved it.
 pub fn noted(wt: &Path) -> Result<bool> {
     let args = ["log", "-1", "--format=%H", "HEAD", "--", NOTE];
-    Ok(!crate::git::run(wt, &args)?.is_empty())
+    Ok(!git::run(wt, &args)?.is_empty())
 }
 
 /// Whether the branch in `wt` has no commit of its own yet: a foundation
 /// with code on it has its stack already, and the brief mustn't pick another.
 pub fn unbuilt(wt: &Path, base: &str) -> Result<bool> {
     let range = format!("{base}..HEAD");
-    Ok(crate::git::run(wt, &["rev-list", "--count", &range])? == "0")
+    Ok(git::run(wt, &["rev-list", "--count", &range])? == "0")
+}
+
+/// Validates a bare package registry hostname (no scheme, path, port or
+/// wildcard), returning it normalized to lowercase.
+pub fn valid_domain(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() || s.len() > 253 || !s.contains('.') {
+        return None;
+    }
+    for label in s.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return None;
+        }
+    }
+    Some(s)
+}
+
+/// The package registry hostnames the Architect chose for `id`, if recorded.
+pub fn registries(repo: &Repo, id: ItemId) -> Vec<String> {
+    let path = repo.hall.item_dir(id).join(CHOICE_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(choice) = serde_json::from_str::<Choice>(&raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for r in &choice.registries {
+        if let Some(host) = valid_domain(r)
+            && !out.contains(&host)
+        {
+            out.push(host);
+        }
+    }
+    out
 }
 
 /// Runs the Architect once and commits its note. The Builder starts on the
@@ -134,15 +198,278 @@ pub fn work(
         let reason = "the architect returned no stack or no design note".into();
         return runner::failed(repo, id, ACTOR, reason);
     }
+    let registries = match parse_registries(outcome.structured()) {
+        Ok(r) => r,
+        Err(reason) => return runner::failed(repo, id, ACTOR, reason),
+    };
+    let choice = serde_json::to_string_pretty(&Choice { registries })?;
     match commit(wt, &stack, note) {
-        Ok(()) => Ok(Progress::worked(format!(
-            "{id}: the Architect picked {stack}; its note is in {NOTE}"
-        ))),
+        Ok(()) => {
+            std::fs::write(repo.hall.item_dir(id).join(CHOICE_FILE), choice)?;
+            Ok(Progress::worked(format!(
+                "{id}: the Architect picked {stack}; its note is in {NOTE}"
+            )))
+        }
         Err(e) => {
             let reason = format!("the design note could not be committed: {}", e.message);
             runner::failed(repo, id, ACTOR, reason)
         }
     }
+}
+
+fn parse_registries(
+    structured: Option<&serde_json::Value>,
+) -> std::result::Result<Vec<String>, String> {
+    let Some(arr) = structured.and_then(|v| v["registries"].as_array()) else {
+        return Err("the architect returned no registries list".into());
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            return Err("the architect returned a non-string registry entry".into());
+        };
+        let Some(host) = valid_domain(raw) else {
+            return Err(format!(
+                "the architect returned an invalid registry hostname `{}`",
+                raw.trim()
+            ));
+        };
+        if !out.contains(&host) {
+            out.push(host);
+        }
+    }
+    Ok(out)
+}
+
+/// Verifies that a new project's foundation item is ready to be proposed:
+/// clean committed tree, no leftover `_scaffold` directory, pre-existing
+/// files kept, project files at the repository root, committed
+/// `.hallmark.toml` with `gates` and `[sandbox] domains`, at least one
+/// committed test, and every committed gate passing (ADR 0080).
+pub fn check_foundation(item: &Item) -> Result<()> {
+    let wt = Path::new(&item.worktree);
+    let hint = || crate::commands::propose_ready_hint(item);
+    if !wt.is_dir() {
+        return Err(HallError::new(
+            ErrorCode::WrongState,
+            format!("{}'s worktree {} is missing", item.id, item.worktree),
+        )
+        .next([format!("hall drop {} --reason \"worktree gone\"", item.id)]));
+    }
+    let dirty = git::dirty_files(wt)?;
+    if !dirty.is_empty() {
+        return Err(HallError::new(
+            ErrorCode::DirtyWorktree,
+            format!(
+                "{} has uncommitted changes ({}); commit the scaffold, tests and {CONFIG_FILE} \
+                 before proposing",
+                item.id,
+                dirty.join(", ")
+            ),
+        )
+        .next(["git add -A && git commit -m \"<message>\"".into(), hint()]));
+    }
+
+    let head_files = ls_tree_files(wt, "HEAD")?;
+    let scaffold_prefix = format!("{SCAFFOLD_DIR}/");
+    let leftover_in_head = head_files
+        .iter()
+        .any(|f| f == SCAFFOLD_DIR || f.starts_with(&scaffold_prefix));
+    if wt.join(SCAFFOLD_DIR).symlink_metadata().is_ok() || leftover_in_head {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} still has the temporary `{SCAFFOLD_DIR}` directory; move its files to the \
+                 repository root, remove `{SCAFFOLD_DIR}`, and commit before proposing",
+                item.id
+            ),
+        )
+        .next([hint()]));
+    }
+
+    let base_files = ls_tree_files(wt, &item.base)?;
+    let head_set: HashSet<&str> = head_files.iter().map(String::as_str).collect();
+    let mut missing: Vec<&str> = base_files
+        .iter()
+        .map(String::as_str)
+        .filter(|f| !head_set.contains(f))
+        .collect();
+    if noted(wt)? && !head_set.contains(NOTE) {
+        missing.push(NOTE);
+    }
+    if !missing.is_empty() {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} removed pre-existing files ({}); restore and keep the files already in the \
+                 repository before proposing",
+                item.id,
+                missing.join(", ")
+            ),
+        )
+        .next([hint()]));
+    }
+
+    let base_set: HashSet<&str> = base_files.iter().map(String::as_str).collect();
+    let added: Vec<&str> = head_files
+        .iter()
+        .map(String::as_str)
+        .filter(|f| !base_set.contains(f) && *f != NOTE)
+        .collect();
+    if added.is_empty() || !added.iter().any(|f| !f.contains('/')) {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} has no scaffolded project files at the repository root; move the generated \
+                 project up to the root and commit before proposing",
+                item.id
+            ),
+        )
+        .next([hint()]));
+    }
+
+    let cfg_text = git::run(wt, &["show", &format!("HEAD:{CONFIG_FILE}")]).map_err(|_| {
+        HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} has no committed {CONFIG_FILE}; set `gates` and `[sandbox] domains` and \
+                 commit it before proposing",
+                item.id
+            ),
+        )
+        .next([hint()])
+    })?;
+    let cfg = Config::parse(&cfg_text)?;
+    if !cfg.gates.iter().any(|g| !g.cmd().trim().is_empty()) {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} has no `gates` set in the committed {CONFIG_FILE}; add the project's test and \
+                 check commands and commit it before proposing",
+                item.id
+            ),
+        )
+        .next([hint()]));
+    }
+    if cfg.sandbox.domains.is_empty() {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} has no package registries in `[sandbox] domains` in the committed \
+                 {CONFIG_FILE}; add the stack's registry hostnames and commit it before proposing",
+                item.id
+            ),
+        )
+        .next([hint()]));
+    }
+    for d in &cfg.sandbox.domains {
+        if valid_domain(d).is_none() {
+            return Err(HallError::new(
+                ErrorCode::Usage,
+                format!(
+                    "{} has an invalid registry hostname `{d}` in `[sandbox] domains` in the \
+                     committed {CONFIG_FILE}; use bare hostnames such as `registry.npmjs.org`",
+                    item.id
+                ),
+            )
+            .next([hint()]));
+        }
+    }
+
+    if !has_committed_test(wt, &added)? {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} has no committed test yet; add at least one passing test and commit it before \
+                 proposing",
+                item.id
+            ),
+        )
+        .next([hint()]));
+    }
+
+    for g in &cfg.gates {
+        let cmd = g.cmd().trim();
+        if cmd.is_empty() {
+            continue;
+        }
+        let timeout = cfg.gate_timeout_secs(g);
+        let run = crate::fixer::run_command(cmd, wt, timeout, &[("HALL_NO_HOOKS", "1")]);
+        if let Some(why) = run.failure() {
+            return Err(HallError::new(
+                ErrorCode::ChecksFailed,
+                format!(
+                    "{} foundation gate `{cmd}` {why}; make sure every gate and at least one test \
+                     pass before proposing",
+                    item.id
+                ),
+            )
+            .next([cmd.to_string(), hint()]));
+        }
+    }
+    Ok(())
+}
+
+fn ls_tree_files(wt: &Path, rev: &str) -> Result<Vec<String>> {
+    let out = git::run(wt, &["ls-tree", "-r", "--name-only", "-z", rev])?;
+    Ok(out
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+fn is_test_dir(dir: &str) -> bool {
+    let d = dir.to_ascii_lowercase();
+    matches!(d.as_str(), "test" | "tests" | "__tests__" | "spec" | "specs")
+        || d.ends_with(".tests")
+        || d.ends_with(".test")
+}
+
+fn is_test_path(path: &str) -> bool {
+    let mut parts = path.split('/');
+    let file = parts.next_back().unwrap_or("");
+    if parts.any(is_test_dir) {
+        return true;
+    }
+    if file.split(['.', '_', '-']).any(|tok| {
+        let t = tok.to_ascii_lowercase();
+        matches!(t.as_str(), "test" | "tests" | "spec" | "specs")
+    }) {
+        return true;
+    }
+    let stem = file.split('.').next().unwrap_or("");
+    for suf in ["Test", "Tests", "Spec", "Specs"] {
+        if stem.ends_with(suf) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_committed_test(wt: &Path, added: &[&str]) -> Result<bool> {
+    for path in added {
+        if is_test_path(path) {
+            let content = git::run(wt, &["show", &format!("HEAD:{path}")])?;
+            if !content.trim().is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    for path in added {
+        if path.ends_with(".rs") {
+            let content = git::run(wt, &["show", &format!("HEAD:{path}")])?;
+            if content.contains("#[test]") || content.contains("::test]") {
+                return Ok(true);
+            }
+        } else if path.ends_with(".zig") {
+            let content = git::run(wt, &["show", &format!("HEAD:{path}")])?;
+            if content.contains("test \"") {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Writes and commits the note. A failure leaves nothing behind, or the next
@@ -152,13 +479,13 @@ fn commit(wt: &Path, stack: &str, note: &str) -> Result<()> {
     let write = || -> Result<()> {
         std::fs::create_dir_all(path.parent().expect("in docs/"))?;
         std::fs::write(&path, format!("# Stack: {stack}\n\n{note}\n"))?;
-        crate::git::run(wt, &["add", "--", NOTE])?;
+        git::run(wt, &["add", "--", NOTE])?;
         let message = format!("docs: Pick the stack\n\n{stack}");
-        crate::git::run(wt, &["commit", "-q", "-m", &message, "--", NOTE])?;
+        git::run(wt, &["commit", "-q", "-m", &message, "--", NOTE])?;
         Ok(())
     };
     write().inspect_err(|_| {
-        let _ = crate::git::run(wt, &["reset", "-q", "--", NOTE]);
+        let _ = git::run(wt, &["reset", "-q", "--", NOTE]);
         let _ = std::fs::remove_file(&path);
     })
 }
@@ -177,4 +504,75 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event]) -> String {
         s = w.after(s);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_domain_accepts_bare_hostnames_and_rejects_wildcards_or_urls() {
+        assert_eq!(valid_domain("Registry.NPMJS.org"), Some("registry.npmjs.org".into()));
+        assert_eq!(valid_domain("crates.io"), Some("crates.io".into()));
+        assert_eq!(valid_domain("files.pythonhosted.org"), Some("files.pythonhosted.org".into()));
+        for bad in [
+            "",
+            " ",
+            "localhost",
+            "*",
+            "*.npmjs.org",
+            "https://registry.npmjs.org",
+            "registry.npmjs.org/pkg",
+            "registry.npmjs.org:443",
+            "-bad.example",
+            "bad-.example",
+            "a..b",
+            "bad host.com",
+        ] {
+            assert_eq!(valid_domain(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn parse_registries_deduplicates_and_rejects_invalid_entries() {
+        let ok = serde_json::json!({
+            "registries": ["Registry.npmjs.org", "crates.io", "registry.npmjs.org"]
+        });
+        assert_eq!(
+            parse_registries(Some(&ok)),
+            Ok(vec!["registry.npmjs.org".into(), "crates.io".into()])
+        );
+        assert_eq!(parse_registries(Some(&serde_json::json!({"registries": []}))), Ok(vec![]));
+        assert!(parse_registries(Some(&serde_json::json!({}))).is_err());
+        assert!(
+            parse_registries(Some(&serde_json::json!({"registries": ["*.npmjs.org"]}))).is_err()
+        );
+    }
+
+    #[test]
+    fn test_paths_match_standard_conventions_without_false_positives() {
+        for yes in [
+            "tests/smoke.sh",
+            "src/app.test.ts",
+            "src/app.spec.js",
+            "test_app.py",
+            "app_test.go",
+            "test.sh",
+            "AppTest.java",
+            "MyApp.Tests/Unit1.cs",
+            "__tests__/index.test.tsx",
+        ] {
+            assert!(is_test_path(yes), "{yes}");
+        }
+        for no in [
+            "README.md",
+            "package.json",
+            "src/index.ts",
+            "src/latest.json",
+            "src/inspect.ts",
+            "src/contest.rs",
+        ] {
+            assert!(!is_test_path(no), "{no}");
+        }
+    }
 }

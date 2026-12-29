@@ -1,12 +1,16 @@
-//! The Architect (ADR 0100): picks a new project's stack before the Builder
-//! starts on the foundation, with the fake runner.
+//! The Architect (ADR 0100) and foundation scaffold (ADR 0080): picks a new
+//! project's stack before the Builder starts on the foundation, gives the
+//! foundation run the chosen registries, checks the scaffolded result before
+//! it is proposed, and applies its gates and registries to later items once
+//! merged.
 
 use std::path::PathBuf;
 
-use crate::common::{Env, Reply, assert_confined, git, p};
+use crate::common::{Env, Reply, assert_confined, git, p, run_settings};
 use serde_json::{Value, json};
 
 const NOTE: &str = "docs/stack.md";
+const SCAFFOLD: &str = "_scaffold";
 
 /// A project made from `brief`, its plan applied and its foundation started.
 struct Project {
@@ -66,6 +70,14 @@ impl Project {
             .collect()
     }
 
+    /// One pass of `worker` with `steps`.
+    fn worker(&self, worker: &str, steps: Value) -> Value {
+        let script = self.env.script(steps);
+        let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+        let args = ["daemon", "run", "--once", "--only", worker];
+        ok(self.env.hall_fake_at(&self.dir, &script, now, &args))["steps"][0].clone()
+    }
+
     /// One pass of the Builder's worker, `mins` from now, with a script that
     /// goes on where the last pass left it.
     fn pass_at(&self, script: &std::path::Path, mins: i64) -> Value {
@@ -79,13 +91,24 @@ impl Project {
         calls.filter(|c| c["role"] == role).collect()
     }
 
-    fn events(&self, kind: &str) -> Vec<Value> {
-        let path = self.dir.join(".git/hallmark/items/H-0001/events.jsonl");
+    fn item_events(&self, id: &str, kind: &str) -> Vec<Value> {
+        let path = self.dir.join(format!(".git/hallmark/items/{id}/events.jsonl"));
         let text = std::fs::read_to_string(path).unwrap();
         text.lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
             .filter(|e| e["event"] == kind)
             .collect()
+    }
+
+    fn events(&self, kind: &str) -> Vec<Value> {
+        self.item_events("H-0001", kind)
+    }
+
+    fn state(&self, id: &str) -> String {
+        ok(self.env.hall(&self.dir, &["status", id]))["state"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 }
 
@@ -94,22 +117,67 @@ fn ok(r: Reply) -> Value {
     r.json
 }
 
-fn picks(stack: &str) -> Value {
+fn picks_with(stack: &str, registries: &[&str]) -> Value {
     json!({"role": "architect", "structured": {
-        "stack": stack, "note": "## Why\n\nIt suits a small site."
+        "stack": stack,
+        "note": "## Why\n\nIt suits a small site.",
+        "registries": registries,
     }})
 }
 
-/// Commits a file and proposes the item.
-fn builds() -> Value {
+fn picks(stack: &str) -> Value {
+    picks_with(stack, &["registry.npmjs.org"])
+}
+
+fn foundation_config(gates: &[&str], domains: &[&str]) -> String {
+    let g = gates
+        .iter()
+        .map(|x| format!("\"{x}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let d = domains
+        .iter()
+        .map(|x| format!("\"{x}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "base = \"main\"\nbuilder = true\ngates = [{g}]\n\n\
+         [budget]\nper_item = \"2M\"\n\n\
+         [sandbox]\ndomains = [{d}]\n"
+    )
+}
+
+/// Commits a scaffolded project at the root with a passing test, gates and
+/// registries, and proposes the foundation item.
+fn builds_with(gates: &[&str], domains: &[&str]) -> Value {
     json!({
         "role": "builder",
-        "files": {"app.txt": "app\n"},
+        "files": {
+            "app.txt": "app\n",
+            "tests/smoke.test.txt": "ok\n",
+            ".hallmark.toml": foundation_config(gates, domains),
+        },
         "run": [
             "git add -A",
-            "git commit -qm \"feat: app\"",
-            "{hall} propose-ready --summary Set-up. --tested \"it starts\"",
+            "git commit -qm \"feat: scaffold\"",
+            "{hall} propose-ready --summary Set-up. --tested \"it starts and tests pass\"",
         ],
+    })
+}
+
+fn builds() -> Value {
+    builds_with(&["git --version"], &["registry.npmjs.org"])
+}
+
+fn approve() -> Value {
+    json!({
+        "role": "reviewer",
+        "structured": {
+            "summary": "Looks good.",
+            "findings": [],
+            "prior": [],
+            "learnings": [],
+        }
     })
 }
 
@@ -127,7 +195,7 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
     let c = &calls[0];
     assert_eq!(c["agent"], "hallmark:architect");
     let schema: Value = serde_json::from_str(c["json_schema"].as_str().unwrap()).unwrap();
-    assert_eq!(schema["required"], json!(["stack", "note"]));
+    assert_eq!(schema["required"], json!(["stack", "note", "registries"]));
     assert_eq!(c["max_budget_usd"], 0.5);
     assert_eq!(c["cwd"], p(&project.wt));
     assert_eq!(
@@ -165,11 +233,36 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
     assert_eq!(usage["role"], "architect");
     assert_eq!(usage["actor"], "architect");
 
-    // The Builder is pointed to it, and the Architect doesn't run again.
+    // The Builder gets the stack note, the scaffold rules and the registries,
+    // and the Architect doesn't run again.
     let did = project.passes(json!([builds()]), 1);
     assert!(did[0].contains("built and sent to review"), "{did:?}");
-    let prompt = project.calls("builder")[0]["prompt"].to_string();
-    assert!(prompt.contains(NOTE), "{prompt}");
+    let bcall = &project.calls("builder")[0];
+    assert_confined(bcall);
+    let prompt = bcall["prompt"].as_str().unwrap();
+    for part in [
+        NOTE,
+        SCAFFOLD,
+        "## Scaffolding the foundation",
+        "registry.npmjs.org",
+        "gates",
+        "[sandbox] domains",
+    ] {
+        assert!(prompt.contains(part), "{part} missing from:\n{prompt}");
+    }
+    let tools: Vec<&str> = bcall["allowed_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert!(tools.contains(&"Bash"), "{tools:?}");
+    if !cfg!(windows) {
+        assert_eq!(
+            run_settings(bcall)["sandbox"]["network"]["allowedDomains"],
+            json!(["registry.npmjs.org"])
+        );
+    }
     assert_eq!(project.calls("architect").len(), 1);
 }
 
@@ -182,20 +275,41 @@ fn a_builder_retry_does_not_pay_for_the_architect_again() {
         "run": ["git rm -q docs/stack.md", "git commit -qm \"chore: tidy\""],
     });
     let did = project.passes(
-        json!([picks("Rails"), fails, picks("Django"), {
-            "role": "builder", "result": "Not yet."
-        }]),
+        json!([
+            picks_with("Rust", &["crates.io", "index.crates.io", "static.crates.io"]),
+            fails,
+            picks("Django"),
+            {"role": "builder", "result": "Not yet."}
+        ]),
         3,
     );
     assert!(did[1].contains("failed"), "{did:?}");
     assert_eq!(project.calls("architect").len(), 1);
-    assert_eq!(project.calls("builder").len(), 2);
+    let bcalls = project.calls("builder");
+    assert_eq!(bcalls.len(), 2);
+    // Both the first run and the retry get the Architect's registries.
+    if !cfg!(windows) {
+        for c in &bcalls {
+            assert_eq!(
+                run_settings(c)["sandbox"]["network"]["allowedDomains"],
+                json!(["crates.io", "index.crates.io", "static.crates.io"])
+            );
+        }
+    }
 }
 
 #[test]
 fn an_architect_that_gives_no_stack_is_tried_once_more_then_held() {
-    let no_note = json!({"role": "architect", "structured": {"stack": "Rails", "note": " "}});
-    for answer in [picks("  "), no_note] {
+    let no_note = json!({"role": "architect", "structured": {
+        "stack": "Rails", "note": " ", "registries": ["rubygems.org"]
+    }});
+    let bad_reg = json!({"role": "architect", "structured": {
+        "stack": "Rails", "note": "## Why\n\nOk.", "registries": ["*.rubygems.org"]
+    }});
+    let missing_reg = json!({"role": "architect", "structured": {
+        "stack": "Rails", "note": "## Why\n\nOk."
+    }});
+    for answer in [picks("  "), no_note, bad_reg, missing_reg] {
         let project = Project::new("Family recipes");
         let fails = json!({"role": "architect", "fail": "budget"});
         let did = project.passes(json!([fails, answer, builds()]), 3);
@@ -209,6 +323,195 @@ fn an_architect_that_gives_no_stack_is_tried_once_more_then_held() {
         assert_eq!(project.events("run_failed")[0]["actor"], "architect");
         assert!(!project.wt.join(NOTE).exists());
     }
+}
+
+#[test]
+fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
+    let project = Project::new("Family recipes in SvelteKit");
+    project.passes(json!([picks("SvelteKit")]), 1);
+    let wt = &project.wt;
+
+    let propose = || {
+        project.env.hall(
+            wt,
+            &[
+                "propose-ready",
+                "--summary",
+                "Scaffolded the stack.",
+                "--tested",
+                "it starts and tests pass",
+            ],
+        )
+    };
+    let refuse = |needle: &str| {
+        let r = propose();
+        assert_ne!(r.code, 0, "expected refusal for {needle}: {}", r.stdout);
+        let msg = r.json["error"]["message"]
+            .as_str()
+            .unwrap_or(&r.stdout)
+            .to_lowercase();
+        assert!(msg.contains(needle), "expected `{needle}` in `{msg}`");
+        assert_eq!(project.state("H-0001"), "development");
+    };
+    let commit = |msg: &str| {
+        git(wt, &["add", "-A"]);
+        git(wt, &["commit", "-qm", msg]);
+    };
+    let write_cfg = |gates: &[&str], domains: &[&str]| {
+        std::fs::write(wt.join(".hallmark.toml"), foundation_config(gates, domains)).unwrap();
+    };
+
+    // 1. Project left inside a subdirectory (no new file at repository root).
+    std::fs::create_dir_all(wt.join("myapp/tests")).unwrap();
+    std::fs::write(wt.join("myapp/package.json"), "{}\n").unwrap();
+    std::fs::write(wt.join("myapp/tests/app.test.js"), "ok\n").unwrap();
+    write_cfg(&["git --version"], &["registry.npmjs.org"]);
+    commit("chore: stuck in subdir");
+    refuse("repository root");
+
+    // 2. Leftover committed `_scaffold` directory.
+    std::fs::write(wt.join("package.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(wt.join("tests")).unwrap();
+    std::fs::write(wt.join("tests/app.test.js"), "ok\n").unwrap();
+    std::fs::create_dir_all(wt.join(SCAFFOLD)).unwrap();
+    std::fs::write(wt.join(SCAFFOLD).join("leftover.txt"), "x\n").unwrap();
+    commit("chore: leftover scaffold");
+    refuse(SCAFFOLD);
+
+    // 3. Leftover untracked/empty `_scaffold` directory on disk.
+    git(wt, &["rm", "-rq", SCAFFOLD]);
+    git(wt, &["commit", "-qm", "chore: remove committed scaffold"]);
+    std::fs::create_dir_all(wt.join(SCAFFOLD)).unwrap();
+    refuse(SCAFFOLD);
+    std::fs::remove_dir_all(wt.join(SCAFFOLD)).unwrap();
+
+    // 4. Pre-existing file deleted (both base files and the Architect's note).
+    git(wt, &["rm", "-q", NOTE]);
+    git(wt, &["commit", "-qm", "chore: drop stack note"]);
+    refuse(NOTE);
+    git(wt, &["checkout", "HEAD~1", "--", NOTE]);
+    git(wt, &["commit", "-qm", "chore: restore stack note"]);
+
+    git(wt, &["rm", "-q", "CLAUDE.md"]);
+    git(wt, &["commit", "-qm", "chore: drop claude md"]);
+    refuse("claude.md");
+    git(wt, &["checkout", "HEAD~1", "--", "CLAUDE.md"]);
+    git(wt, &["commit", "-qm", "chore: restore claude md"]);
+
+    // 5. Missing gates in committed `.hallmark.toml`.
+    write_cfg(&[], &["registry.npmjs.org"]);
+    commit("chore: empty gates");
+    refuse("gates");
+
+    // 6. Missing package registries in committed `[sandbox] domains`.
+    write_cfg(&["git --version"], &[]);
+    commit("chore: empty domains");
+    refuse("domains");
+
+    // 7. Invalid wildcard domain in committed `[sandbox] domains`.
+    write_cfg(&["git --version"], &["*"]);
+    commit("chore: wildcard domain");
+    refuse("invalid registry hostname");
+
+    // 8. Uncommitted edit to `.hallmark.toml` does not count.
+    write_cfg(&["git --version"], &["registry.npmjs.org"]);
+    let dirty = propose();
+    assert_eq!(dirty.json["error"]["code"], "DIRTY_WORKTREE", "{}", dirty.stdout);
+    assert_eq!(project.state("H-0001"), "development");
+
+    // 9. No committed test file.
+    commit("chore: valid config");
+    git(wt, &["rm", "-rq", "myapp", "tests"]);
+    git(wt, &["commit", "-qm", "chore: drop tests"]);
+    refuse("committed test");
+
+    // 10. Failing gate prevents proposal (`CHECKS_FAILED`).
+    std::fs::create_dir_all(wt.join("tests")).unwrap();
+    std::fs::write(wt.join("tests/app.test.js"), "ok\n").unwrap();
+    write_cfg(&["exit 1"], &["registry.npmjs.org"]);
+    commit("chore: failing gate");
+    let red = propose();
+    assert_eq!(red.code, 6, "{}", red.stdout);
+    assert_eq!(red.json["error"]["code"], "CHECKS_FAILED");
+    assert_eq!(project.state("H-0001"), "development");
+
+    // 11. Everything in place: proposal succeeds and sends the item to review.
+    write_cfg(&["git --version"], &["registry.npmjs.org"]);
+    commit("chore: green gate");
+    let good = propose();
+    assert_eq!(good.code, 0, "{}", good.stdout);
+    assert_eq!(project.state("H-0001"), "checks");
+}
+
+#[test]
+fn after_foundation_merges_later_items_use_its_gates_and_registries() {
+    let project = Project::new("Family recipes in SvelteKit.");
+    let gate = "git ls-files --error-unmatch tests/smoke.test.txt";
+    let reg = "registry.npmjs.org";
+
+    // Architect picks stack + registry; Builder scaffolds and proposes H-0001.
+    project.passes(json!([picks_with("SvelteKit", &[reg])]), 1);
+    let did = project.passes(json!([builds_with(&[gate], &[reg])]), 1);
+    assert!(did[0].contains("built and sent to review"), "{did:?}");
+    assert_eq!(project.state("H-0001"), "checks");
+
+    // Review approves H-0001 and local shipper merges it into `main`.
+    project.worker("assayer", json!([]));
+    assert_eq!(project.state("H-0001"), "review");
+    project.worker("assayer", json!([approve()]));
+    assert_eq!(project.state("H-0001"), "hallmarked");
+    let shipped = project.worker("shipper", json!([]));
+    assert!(shipped["what"].as_str().unwrap().contains("merged into main"), "{shipped}");
+    assert_eq!(project.state("H-0001"), "closed");
+    assert!(project.dir.join("app.txt").is_file());
+    assert!(project.dir.join("tests/smoke.test.txt").is_file());
+
+    // Start the next item (H-0002) on the merged base.
+    project.start("H-0002");
+    let next_build = json!({
+        "role": "builder",
+        "files": {"recipes.txt": "pie\n"},
+        "run": [
+            "git rm -q tests/smoke.test.txt",
+            "git add -A",
+            "git commit -qm \"feat: break gate on purpose\"",
+            "{hall} propose-ready --summary Recipes. --tested \"recipes.txt\"",
+        ],
+    });
+    let did = project.passes(json!([next_build]), 1);
+    assert!(did[0].contains("built and sent to review"), "{did:?}");
+    assert_eq!(project.state("H-0002"), "checks");
+
+    // H-0002's Builder gets no foundation scaffold prompt and no bare `Bash`,
+    // but DOES get the foundation's gates and `[sandbox] domains` from `main`.
+    let bcalls = project.calls("builder");
+    assert_eq!(bcalls.len(), 2);
+    let later = &bcalls[1];
+    assert_confined(later);
+    let prompt = later["prompt"].as_str().unwrap();
+    assert!(!prompt.contains(NOTE), "{prompt}");
+    assert!(!prompt.contains(SCAFFOLD), "{prompt}");
+    assert!(!prompt.contains("Scaffolding the foundation"), "{prompt}");
+    let tools: Vec<&str> = later["allowed_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert!(!tools.contains(&"Bash"), "{tools:?}");
+    assert!(tools.contains(&format!("Bash({gate}:*)").as_str()), "{tools:?}");
+    if !cfg!(windows) {
+        assert_eq!(run_settings(later)["sandbox"]["network"]["allowedDomains"], json!([reg]));
+    }
+
+    // Assayer checks H-0002 with the foundation's merged gate and catches the
+    // regression (moving H-0002 to `fixing`).
+    project.worker("assayer", json!([]));
+    assert_eq!(project.state("H-0002"), "fixing");
+    let checks = project.item_events("H-0002", "checks");
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["passed"], false);
+    assert_eq!(checks[0]["runs"][0]["command"], gate);
 }
 
 #[test]
@@ -366,7 +669,20 @@ fn later_items_never_start_the_architect() {
     let calls = project.calls("builder");
     assert_eq!(calls.len(), 4);
     for c in &calls {
-        assert!(!c["prompt"].to_string().contains(NOTE), "{c}");
+        let prompt = c["prompt"].to_string();
+        assert!(!prompt.contains(NOTE), "{c}");
+        assert!(!prompt.contains(SCAFFOLD), "{c}");
+        assert!(!prompt.contains("Scaffolding the foundation"), "{c}");
+        let tools: Vec<&str> = c["allowed_tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap())
+            .collect();
+        assert!(!tools.contains(&"Bash"), "{tools:?}");
+        if !cfg!(windows) {
+            assert_eq!(run_settings(c)["sandbox"]["network"]["allowedDomains"], json!([]));
+        }
     }
     assert!(project.calls("architect").is_empty());
 }
@@ -382,5 +698,20 @@ fn existing_repositories_never_start_the_architect() {
     ok(env.hall_fake_at(&env.repo, &script, now, &args));
     let calls = env.fake_calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["role"], "builder");
+    let c = &calls[0];
+    assert_eq!(c["role"], "builder");
+    let prompt = c["prompt"].as_str().unwrap();
+    assert!(!prompt.contains(NOTE), "{prompt}");
+    assert!(!prompt.contains(SCAFFOLD), "{prompt}");
+    assert!(!prompt.contains("Scaffolding the foundation"), "{prompt}");
+    let tools: Vec<&str> = c["allowed_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert!(!tools.contains(&"Bash"), "{tools:?}");
+    if !cfg!(windows) {
+        assert_eq!(run_settings(c)["sandbox"]["network"]["allowedDomains"], json!([]));
+    }
 }

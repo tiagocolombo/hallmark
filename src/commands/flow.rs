@@ -604,7 +604,8 @@ pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Res
     // The Product Manager's acceptance criteria (ADR 0068): each one must be
     // accounted for in `--tested` before the item is proposed.
     if item.state == State::Development {
-        let criteria = crate::event::criteria_of(&repo.hall.read_item(item.id)?);
+        let events = repo.hall.read_item(item.id)?;
+        let criteria = crate::event::criteria_of(&events);
         if !criteria.is_empty() && a.tested.as_deref().is_none_or(|t| t.trim().is_empty()) {
             return Err(HallError::new(
                 ErrorCode::Usage,
@@ -622,6 +623,9 @@ pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Res
                 "hall propose-ready {} --summary … --tested \"<how each criterion is met>\"",
                 item.id
             )]));
+        }
+        if crate::architect::designs(repo, &events)? {
+            crate::architect::check_foundation(&item)?;
         }
     }
     // Nothing left to confirm: straight to review (`auto_ready`).

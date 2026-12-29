@@ -430,12 +430,19 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   `per_item = "2M"`; `hall init` and `hall project add` leave it off.
 - **A new project's first item:** before the Builder starts on the foundation
   of a brief's plan, the Architect, a read-only run, picks the stack (the one
-  the brief names, or the simplest that suits it). Hallmark commits its design
-  note to the item's branch as `docs/stack.md`, and the Builder builds on it.
-  It runs under `[budget.intake]` ($0.50 per run by default), and not again
-  once the note is committed. A foundation that already has code gets no run,
-  and neither does any other item or a repository you added
-  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
+  the brief names, or the simplest that suits it) and its package registries.
+  Hallmark commits its design note to the item's branch as `docs/stack.md`,
+  gives the foundation Builder run those registries in its sandbox, and tells
+  it to run the stack's generator in `_scaffold`, move the result up to the
+  repository root without deleting existing files, add a passing test, and set
+  `gates` and `[sandbox] domains` in `.hallmark.toml`. `hall propose-ready`
+  checks all of those before the foundation can be proposed; once it merges,
+  later items use its gates and registries. The Architect runs under
+  `[budget.intake]` ($0.50 per run by default), and not again once the note is
+  committed. A foundation that already has code gets no Architect run, and no
+  other item or added repository gets the Architect, the scaffold rules or the
+  extra registries ([ADR 0080](decisions/0080-projects.md),
+  [ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
 - **You can take over:** open a Claude Code session in the item's worktree
   while the Builder works on it, and its run stops within seconds. Its commits
   stay on the branch, and what it hadn't committed stays in the worktree. It

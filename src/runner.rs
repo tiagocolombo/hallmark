@@ -412,6 +412,32 @@ fn deny_read(s: &crate::config::Sandbox) -> Vec<String> {
     paths
 }
 
+/// Adds `domains` to the run's sandbox `network.allowedDomains`, without
+/// duplicates. Used for a new project's foundation run, before its
+/// `.hallmark.toml` is on the base (ADR 0080).
+pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
+    if domains.is_empty() {
+        return;
+    }
+    if let Some(i) = req.extra_args.iter().position(|a| a == "--settings")
+        && let Some(raw) = req.extra_args.get_mut(i + 1)
+        && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(raw)
+        && let Some(arr) = v
+            .get_mut("sandbox")
+            .and_then(|s| s.get_mut("network"))
+            .and_then(|n| n.get_mut("allowedDomains"))
+            .and_then(|d| d.as_array_mut())
+    {
+        for d in domains {
+            let dv = serde_json::Value::String(d.clone());
+            if !arr.contains(&dv) {
+                arr.push(dv);
+            }
+        }
+        *raw = v.to_string();
+    }
+}
+
 /// The `--settings` for a run. File tools read only inside the run's
 /// directories and never `deny_read`; commands run in the sandbox unless
 /// `mode = "off"` (or `auto` on native Windows, where Claude Code has none).
@@ -1765,6 +1791,45 @@ mod tests {
         };
         allow_read_dir(&mut bad, PathBuf::from("/x/checks"));
         assert!(bad.add_dirs.is_empty());
+    }
+
+    #[test]
+    fn allow_domains_extends_sandbox_network_without_duplicates() {
+        let s = crate::config::Sandbox {
+            domains: vec!["existing.example".into()],
+            ..Default::default()
+        };
+        let mut req = RunRequest {
+            extra_args: vec!["--settings".into(), settings(&s, false).to_string()],
+            ..Default::default()
+        };
+        allow_domains(
+            &mut req,
+            &[
+                "registry.npmjs.org".into(),
+                "existing.example".into(),
+                "registry.npmjs.org".into(),
+            ],
+        );
+        let v: serde_json::Value = serde_json::from_str(&req.extra_args[1]).unwrap();
+        assert_eq!(
+            v["sandbox"]["network"]["allowedDomains"],
+            serde_json::json!(["existing.example", "registry.npmjs.org"])
+        );
+        assert_eq!(v["sandbox"]["allowUnsandboxedCommands"], false);
+
+        // No-op when sandbox is off (no `sandbox` section in settings).
+        let off = crate::config::Sandbox {
+            mode: crate::config::SandboxMode::Off,
+            ..Default::default()
+        };
+        let raw = settings(&off, false).to_string();
+        let mut off_req = RunRequest {
+            extra_args: vec!["--settings".into(), raw.clone()],
+            ..Default::default()
+        };
+        allow_domains(&mut off_req, &["registry.npmjs.org".into()]);
+        assert_eq!(off_req.extra_args[1], raw);
     }
 
     #[test]

@@ -22,9 +22,14 @@ and `hall web` read (ADR 0080).
   something that starts, and its tests), and everything else waits for it.
   Nothing is created until `hall plan apply`. If planning fails, the project
   and the brief stay, and the same command plans it again. Before the Builder
-  starts on the foundation, the Architect picks the stack, and its design note
-  is committed as `docs/stack.md`
-  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
+  starts on the foundation, the Architect picks the stack and its package
+  registries, and its design note is committed as `docs/stack.md`
+  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)). The foundation
+  Builder run gets those registries in its sandbox, scaffolds the stack in
+  `_scaffold` and moves the result up to the repository root, adds a passing
+  test, and sets `gates` and `[sandbox] domains` in `.hallmark.toml` (checked
+  before `hall propose-ready` accepts it). After it merges, later items run
+  those gates and can reach those registries.
 - With no project registered, `hall` opens the web app on **Welcome**, which
   does the same from a page: a name, what you want to build, the progress,
   the Product Manager's questions with their options and recommended answer,

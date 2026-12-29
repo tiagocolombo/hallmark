@@ -9,8 +9,13 @@
     "note": {
       "description": "The design note in Markdown, under one page, without a title: Hallmark adds it.",
       "type": "string"
+    },
+    "registries": {
+      "description": "Package registry hostnames the stack's generator and package manager need in the sandbox (for example, [\"registry.npmjs.org\"] or [\"crates.io\", \"index.crates.io\", \"static.crates.io\"]). Bare hostnames only, no scheme, path or wildcard.",
+      "type": "array",
+      "items": { "type": "string" }
     }
   },
-  "required": ["stack", "note"],
+  "required": ["stack", "note", "registries"],
   "additionalProperties": false
 }

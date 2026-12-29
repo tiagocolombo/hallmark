@@ -703,10 +703,18 @@ new` writes). `agents/builder.md`:
 
 - runs on a tick of the Builder's worker, before the Builder's first run, and
   only on the item that a plan's `foundation` decision made;
-- gets the foundation's request, which holds the brief, and returns a stack
-  and a short design note. A stack the brief names is the one it picks;
+- gets the foundation's request, which holds the brief, and returns a stack,
+  a short design note and the stack's package registry hostnames. A stack the
+  brief names is the one it picks;
 - writes nothing: Hallmark commits the note as `docs/stack.md` on the item's
-  branch. While the branch's history has that file, it doesn't run again;
+  branch and records the registries under the item's journal directory so the
+  foundation Builder run gets them in its sandbox before `.hallmark.toml` is
+  on the base. While the branch's history has `docs/stack.md`, it doesn't run
+  again;
+- the foundation Builder's prompt adds the scaffold rules (generate into
+  `_scaffold`, move up to the root, keep existing files, add a passing test,
+  set `gates` and `[sandbox] domains` in `.hallmark.toml`), and
+  `hall propose-ready` checks those conditions before proposing;
 - is isolated and budgeted as intake is, and gives way to a session as the
   Builder does.
 
