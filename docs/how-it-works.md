@@ -270,6 +270,13 @@ onto a base that already has everything it overlaps with:
   first. A PR whose CI never reports claims nothing once the CI watch gives
   up on it, after 24 hours.
 
+When GitHub requires an asynchronous merge for a stack, the merger requests
+it at the shipped head. `hall queue` shows `merging` until GitHub confirms
+the merge. A restart resumes the wait and other merges on that base wait
+too. If GitHub refuses the request, reports failure, or hasn't confirmed
+the merge after ten minutes, check the item's merge log and use
+`hall retry` to try again.
+
 With the merger on, the watch no longer reopens a PR GitHub calls
 conflicting: the queue does, at its turn. After a merge, nothing else on that
 base merges until the merge is recorded, so each PR is judged against the

@@ -50,6 +50,177 @@ fn calls(gh: &Path) -> String {
     std::fs::read_to_string(gh.parent().unwrap().join("calls.log")).unwrap_or_default()
 }
 
+fn stack(env: &Env) -> PathBuf {
+    let gh = fake_gh(env);
+    let d = p(gh.parent().unwrap());
+    let script = std::fs::read_to_string(&gh).unwrap().replace(
+        "n=${3##*/}",
+        &format!(
+            r#"case "$*" in
+  "pr merge "*)
+    echo 'GraphQL: This pull request is part of a stack and must be merged using the asynchronous merge REST API.' >&2
+    exit 1 ;;
+  api*merge-async*)
+    cat '{d}/result'
+    test ! -f '{d}/refused'
+    exit $? ;;
+esac
+n=${{3##*/}}"#
+        ),
+    );
+    std::fs::write(&gh, script).unwrap();
+    result(&gh, "pending", "working");
+    gh
+}
+
+fn result(gh: &Path, status: &str, message: &str) {
+    let body = json!({"status":status,"details":{"uuid":"abc","message":message}});
+    std::fs::write(gh.parent().unwrap().join("result"), body.to_string()).unwrap();
+}
+
+#[test]
+fn stack_resumes_one_request_and_blocks_the_base_until_delivery() {
+    let env = Env::initialized();
+    setup(&env);
+    let gh = stack(&env);
+    let (id, _, sha) = shipped(&env, &gh, 1, "a.rs");
+    let (next, _, _) = shipped(&env, &gh, 2, "b.rs");
+    pass(&env, &gh);
+    let log = calls(&gh);
+    let put = log.lines().find(|l| l.contains("PUT")).unwrap();
+    assert!(put.contains("repos/acme/app/pulls/1/merge-async"));
+    assert!(put.contains(&format!("sha={sha}")));
+    assert!(put.contains("merge_method=squash"));
+    assert!(events(&env, &id, "pr_merged").is_empty());
+    let q = queue(&env, &gh);
+    assert_eq!(status_of(&q, &id)["status"], "merging");
+    assert_eq!(status_of(&q, &next)["status"], "queued");
+    // Restart before the next 20-second pass. Neither worker polls early.
+    for worker in ["merger", "delivery-watch"] {
+        let out = env
+            .cmd(&env.repo)
+            .env("HALL_GH", &gh)
+            .args(["--json", "daemon", "run", "--once", "--only", worker])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    assert!(!calls(&gh).contains("merge-async/abc"));
+    pass(&env, &gh);
+    assert!(events(&env, &id, "pr_merged").is_empty());
+    assert_eq!(calls(&gh).matches("merge-async/abc").count(), 1);
+    result(&gh, "merged", "done");
+    pass(&env, &gh);
+    pass(&env, &gh);
+    let merged = events(&env, &id, "pr_merged");
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0]["sha"], sha);
+    assert_eq!(calls(&gh).matches("PUT").count(), 1);
+    assert_eq!(calls(&gh).matches("pr merge ").count(), 1);
+    assert_eq!(
+        calls(&gh).matches(&format!("pr view {}", url(1))).count(),
+        1
+    );
+}
+
+#[test]
+fn stack_refusal_failure_timeout_and_retry() {
+    let env = Env::initialized();
+    setup(&env);
+    set_config(
+        &env,
+        "merge.command",
+        "\"gh pr merge {pr} --rebase --match-head-commit {pr_head}\"",
+    );
+    let gh = stack(&env);
+    let (id, _, sha) = shipped(&env, &gh, 1, "a.rs");
+    pr(&gh, 1, "MERGEABLE", "changed", "", json!([]));
+    pass(&env, &gh);
+    assert!(!calls(&gh).contains("merge-async"));
+    pr(&gh, 1, "MERGEABLE", &sha, "", json!([]));
+    let refused = gh.parent().unwrap().join("refused");
+    std::fs::write(&refused, "").unwrap();
+    result(&gh, "failed", "head changed");
+    let check = |reason: &str| {
+        let held = events(&env, &id, "held");
+        let h = held.last().unwrap();
+        assert_eq!(h["kind"], "merge_failed");
+        assert!(h["reason"].as_str().unwrap().contains(reason), "{h}");
+        assert!(events(&env, &id, "pr_merged").is_empty());
+        let runs = env.repo.join(format!(".git/hallmark/items/{id}/runs"));
+        assert!(std::fs::read_dir(runs).unwrap().flatten().any(|e| {
+            e.file_name().to_string_lossy().ends_with("-merge.log")
+                && std::fs::read_to_string(e.path()).unwrap().contains(reason)
+        }));
+        assert_eq!(
+            env.hall(&env.repo, &["retry", &id, "--reason", "again"])
+                .code,
+            0
+        );
+    };
+    pass(&env, &gh);
+    check("head changed");
+    assert!(calls(&gh).contains("merge_method=rebase"));
+    std::fs::remove_file(refused).unwrap();
+    result(&gh, "pending", "working");
+    pass(&env, &gh);
+    result(&gh, "failed", "rules blocked");
+    pass(&env, &gh);
+    check("rules blocked");
+    result(&gh, "pending", "working");
+    pass(&env, &gh);
+    edit_journal(&env, &id, |v| {
+        if v["event"] == "pr_merge_requested" {
+            v["t"] = json!(jiff::Timestamp::now() - jiff::SignedDuration::from_mins(11));
+        }
+    });
+    // Even a transition into the merge queue cannot extend the deadline.
+    result(&gh, "enqueued", "queued");
+    pass(&env, &gh);
+    check("10 minutes");
+    result(&gh, "pending", "working");
+    pass(&env, &gh);
+    result(&gh, "enqueued", "queued");
+    pass(&env, &gh);
+    assert!(events(&env, &id, "pr_merged").is_empty());
+    std::fs::write(
+        gh.parent().unwrap().join("pr-1.json"),
+        json!({"state":"MERGED","headRefOid":sha,"mergeable":"UNKNOWN"}).to_string(),
+    )
+    .unwrap();
+    pass(&env, &gh);
+    assert_eq!(events(&env, &id, "pr_merged").len(), 1);
+    assert_eq!(calls(&gh).matches("PUT").count(), 4);
+}
+
+#[test]
+fn stack_never_adopts_another_heads_request() {
+    let env = Env::initialized();
+    setup(&env);
+    set_config(
+        &env,
+        "merge.command",
+        "\"gh pr merge {pr} --merge --match-head-commit {pr_head}\"",
+    );
+    let gh = stack(&env);
+    let (id, _, _) = shipped(&env, &gh, 1, "a.rs");
+    let dir = gh.parent().unwrap();
+    std::fs::write(dir.join("refused"), "").unwrap();
+    std::fs::write(
+        dir.join("result"),
+        json!({
+            "status":"pending", "details":{"expected_head_sha":"another","uuid":"other"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    pass(&env, &gh);
+    assert!(calls(&gh).contains("merge_method=merge"));
+    assert_eq!(events(&env, &id, "held")[0]["kind"], "merge_failed");
+    assert!(events(&env, &id, "pr_merge_requested").is_empty());
+    assert!(events(&env, &id, "pr_merged").is_empty());
+}
+
 /// One pass of the merger, as the daemon runs it. Forgets when it last
 /// looked, so every pass looks; keeps the rest of its state.
 fn pass(env: &Env, gh: &Path) -> Value {
@@ -206,6 +377,7 @@ fn a_ready_pr_merges_with_the_configured_command_and_waits_for_delivery() {
     assert!(s.stdout.contains("Merging"), "{}", s.stdout);
     // Never twice.
     pass(&env, &gh);
+    assert!(!calls(&gh).contains("merge-async"));
     assert_eq!(events(&env, &id, "pr_merged").len(), 1);
 }
 
@@ -830,6 +1002,7 @@ fn a_failed_merge_is_held_for_you_and_retry_tries_again() {
     std::fs::write(&fails, "").unwrap();
 
     let step = pass(&env, &gh);
+    assert!(!calls(&gh).contains("merge-async"));
     assert!(
         step["what"].as_str().unwrap().contains("merge_failed"),
         "{step}"

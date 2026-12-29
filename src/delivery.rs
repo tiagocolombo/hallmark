@@ -1244,6 +1244,12 @@ pub fn watch_tick(ctx: &WorkerCtx) -> Result<Progress> {
     watch.save(&path);
     let mut due: Vec<&Item> = candidates
         .iter()
+        // The merger polls its own requests until GitHub confirms the merge.
+        .filter(|i| {
+            i.pending_merge.is_none()
+                || i.hold.is_some()
+                || repo.config.merge.mode != crate::config::MergeMode::Auto
+        })
         .filter(|i| watch.is_due(i.id, now))
         .collect();
     due.sort_by_key(|i| watch.last.get(&i.id.to_string()).copied());

@@ -185,6 +185,13 @@ pub struct Issue {
     pub url: Option<String>,
 }
 
+/// An accepted merge. Once enqueued, only the PR itself can show completion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingMerge {
+    pub since: Timestamp,
+    pub uuid: Option<String>,
+}
+
 /// An item as folded from its journal. `item.json` holds a copy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Item {
@@ -290,6 +297,8 @@ pub struct Item {
     /// base's commit after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_merge: Option<PendingMerge>,
     /// The PR head your `hall retry` approved: the go-ahead on a `lit`
     /// path, or one of the approvals a risk tier needs (ADR 0063). Cleared
     /// when the item reopens.

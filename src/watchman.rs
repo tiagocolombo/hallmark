@@ -119,6 +119,7 @@ mod tests {
             delivered_at: None,
             accepted: None,
             merged: None,
+            pending_merge: None,
             merge_approved: None,
             reverted: None,
             needs_person: None,

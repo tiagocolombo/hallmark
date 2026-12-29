@@ -1022,8 +1022,16 @@ unless `needs_person = "note"`, ADR 0072;
 ADR 0063), and
 fresh (the base is in it, or the base's new commits touch none of its files;
 with `update = "conflicts"`, `MERGEABLE` is enough, ADR 0051).
-The first ready PR merges through `[merge] command` (`pr_merged`). A PR
-behind on its own files (with `update = "files"`, the default), or
+The first ready PR merges through `[merge] command` (`pr_merged`). If GitHub
+requires an asynchronous merge for a stack, the merger sends the shipped
+head as `sha` to `PUT …/merge-async`. It journals the pending UUID
+(`pr_merge_requested`) and reserves the base across restarts. Each pass
+polls the UUID once. An `enqueued` result ends UUID polling and switches
+to checking the PR at the shipped head. Only confirmation of a merge
+records `pr_merged`. Failure or ten minutes without confirmation leads
+to a `merge_failed` hold.
+
+A PR behind on its own files (with `update = "files"`, the default), or
 `CONFLICTING`, is reopened with a rebase request
 only at its turn (ADR 0050): walking the queue, every PR still on its way to
 a merge claims its files (one waiting for another PR that claims too), and
@@ -1044,7 +1052,7 @@ rebased onto it until it is green again, and your office shows `base_red`
 tip with no runs yet counts as running for five minutes, or not at all with
 `require_ci = false`; a run waiting on a
 person doesn't; six hours is the limit), so with `files` too, PRs on
-separate files merge a full base CI run apart. A failed command holds the item (`merge_failed`); a `lit` path
+separate files merge a full base CI run apart. Other command failures hold the item (`merge_failed`); a `lit` path
 holds it for you (`lit`), and `hall retry` lets that head merge.
 `hall queue` shows the same judgement for every PR. Each pass also keeps its
 whole plan in `merger.json`, which the terminal app shows on `m` while the

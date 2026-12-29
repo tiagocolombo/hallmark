@@ -403,6 +403,41 @@ pub struct TipChecks {
     pub total: usize,
 }
 
+/// Start a head-guarded merge, or read the result of an earlier request.
+/// Keep both streams: even a 409 can carry the pending request's UUID.
+pub fn merge_async(
+    dir: &Path,
+    pr: &str,
+    head: &str,
+    method: &str,
+    uuid: Option<&str>,
+) -> Result<std::process::Output> {
+    let Some(((owner, name), n)) = owner_repo(pr).zip(crate::merger::number(pr)) else {
+        return Err(HallError::new(
+            ErrorCode::GhUnavailable,
+            format!("{pr} is not a GitHub PR URL"),
+        ));
+    };
+    let path = format!("repos/{owner}/{name}/pulls/{n}/merge-async");
+    let mut cmd = crate::process::command(gh()?);
+    cmd.current_dir(dir)
+        .args(["api", "-H", "X-GitHub-Api-Version: 2026-03-10"]);
+    if let Some(uuid) = uuid {
+        cmd.arg(format!("{path}/{uuid}"));
+    } else {
+        cmd.args([
+            "-X",
+            "PUT",
+            &path,
+            "-f",
+            &format!("sha={head}"),
+            "-f",
+            &format!("merge_method={method}"),
+        ]);
+    }
+    Ok(cmd.output()?)
+}
+
 /// The check runs on a commit of the repo `pr` belongs to.
 pub fn commit_failures(dir: &Path, pr: &str, sha: &str) -> Result<TipChecks> {
     let Some((owner, name)) = owner_repo(pr) else {

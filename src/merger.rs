@@ -603,6 +603,15 @@ impl<'a> Look<'a> {
                 );
             }
         }
+        if item.pending_merge.is_some() {
+            return Judged {
+                verdict: Some(Verdict::Poll),
+                ..none(
+                    Status::Merging,
+                    "waiting for GitHub to finish merging".into(),
+                )
+            };
+        }
         if let Some(sha) = &item.merged {
             let waiting = format!("merged at {}; waiting for GitHub to say so", short(sha));
             // A command that exits 0 without merging (a merge queue, `--auto`)
@@ -930,7 +939,9 @@ impl<'a> Look<'a> {
                 verdict: None,
             });
         }
-        let busy = line.iter().any(|i| i.merged.is_some());
+        let busy = line
+            .iter()
+            .any(|i| i.merged.is_some() || i.pending_merge.is_some());
         let mut merging = false;
         let mut unknown_ahead = false;
         // Walk dependency-first: a PR comes after every PR in this line it
@@ -1254,6 +1265,7 @@ fn is_in_flight(i: &Item) -> bool {
 #[derive(Debug, Clone)]
 enum Verdict {
     Merge(String),
+    Poll,
     Rebase(Vec<String>, String),
     Lit(String),
     /// Merged by the command, yet the PR is still open.
@@ -1384,6 +1396,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
                 Some(Verdict::Stuck(why)) => hold(repo, item.id, HoldKind::MergeFailed, why)?,
                 Some(Verdict::Rebase(files, head)) => rebase(repo, item, &head, files, &entry.why)?,
                 Some(Verdict::Merge(head)) => merge(repo, item, &head, &ctx.holder)?,
+                Some(Verdict::Poll) => poll_merge(repo, item)?,
             };
             match acted {
                 Progress::Worked { what } => done.push(what),
@@ -1535,6 +1548,7 @@ fn merge(repo: &Repo, item: &Item, head: &str, holder: &str) -> Result<Progress>
         let ok = it.state == ItemState::Closed
             && (it.hold.is_none() || !events.is_empty())
             && it.merged.is_none()
+            && it.pending_merge.is_none()
             && it.delivered.is_none()
             && it.rebase.is_none()
             && it.feedback.is_none()
@@ -1563,50 +1577,216 @@ fn merge(repo: &Repo, item: &Item, head: &str, holder: &str) -> Result<Progress>
         env.push(("PATH", p.as_str()));
     }
     let run = crate::fixer::run_command(&cmd, &repo.main_root, MERGE_TIMEOUT_SECS, &env);
-    let runs = repo.hall.item_runs(id);
-    let _ = std::fs::create_dir_all(&runs);
-    let _ = std::fs::write(
-        runs.join(format!(
-            "{}-merge.log",
-            Timestamp::now().strftime("%Y%m%dT%H%M%S")
-        )),
-        format!("$ {cmd}\n{}\n{}", run.stdout, run.stderr),
+    let now = Timestamp::now();
+    merge_log(
+        repo,
+        id,
+        now,
+        &format!("$ {cmd}\n{}\n{}", run.stdout, run.stderr),
     );
+    const STACK: &str = "This pull request is part of a stack and must be merged using the asynchronous merge REST API";
     let r = match run.failure() {
+        Some(_) if !run.timed_out && (run.stderr.contains(STACK) || run.stdout.contains(STACK)) => {
+            async_merge(repo, item, head, now, None)
+        }
         Some(why) => hold(
             repo,
             id,
             HoldKind::MergeFailed,
             format!("the merge command {why}"),
         ),
-        None => {
-            let (_, merged) = repo.hall.transact(id, |it, _| {
-                if it.merged.is_some() || it.delivered.is_some() {
-                    return Ok((vec![], false));
-                }
-                Ok((
-                    vec![Event::new(
-                        ACTOR,
-                        Some(id),
-                        Body::PrMerged {
-                            pr_url: url.clone(),
-                            sha: head.to_string(),
-                        },
-                    )],
-                    true,
-                ))
-            })?;
-            if merged {
-                let what = format!("{id} merged: {url} at {}", short(head));
-                repo.hall.live(&what);
-                Ok(Progress::worked(what))
-            } else {
-                Ok(Progress::Idle)
-            }
-        }
+        None => record_merge(repo, item, head),
     };
     let _ = lease::release(&repo.hall, id, holder);
     r
+}
+
+fn merge_log(repo: &Repo, id: ItemId, since: Timestamp, text: &str) {
+    use std::io::Write;
+    let runs = repo.hall.item_runs(id);
+    let _ = std::fs::create_dir_all(&runs);
+    let name = format!("{}-merge.log", since.strftime("%Y%m%dT%H%M%S"));
+    if let Ok(mut log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(runs.join(name))
+    {
+        let _ = writeln!(log, "{text}");
+    }
+}
+
+fn record_merge(repo: &Repo, item: &Item, head: &str) -> Result<Progress> {
+    let id = item.id;
+    let url = item.pr_url.as_deref().unwrap_or_default();
+    let event = Event::new(
+        ACTOR,
+        Some(id),
+        Body::PrMerged {
+            pr_url: url.to_string(),
+            sha: head.to_string(),
+        },
+    );
+    record_result(
+        repo,
+        item,
+        event,
+        format!("{id} merged: {url} at {}", short(head)),
+    )
+}
+
+// A stale pass must not overwrite a delivery, a later ship or another poll.
+fn record_result(repo: &Repo, item: &Item, event: Event, what: String) -> Result<Progress> {
+    let (_, recorded) = repo.hall.transact(item.id, |it, _| {
+        if it.merged.is_some()
+            || it.delivered.is_some()
+            || it.pr_head != item.pr_head
+            || it.pr_url != item.pr_url
+            || it.pending_merge != item.pending_merge
+        {
+            return Ok((vec![], false));
+        }
+        Ok((vec![event], true))
+    })?;
+    if recorded {
+        repo.hall.live(&what);
+        Ok(Progress::worked(what))
+    } else {
+        Ok(Progress::Idle)
+    }
+}
+
+fn poll_merge(repo: &Repo, item: &Item) -> Result<Progress> {
+    let pending = item.pending_merge.as_ref().unwrap();
+    let head = item.pr_head.as_deref().unwrap();
+    if let Some(uuid) = &pending.uuid {
+        return async_merge(repo, item, head, pending.since, Some(uuid));
+    }
+    // "enqueued" is final for the UUID. Follow the PR from here on.
+    let url = item.pr_url.as_deref().unwrap();
+    match crate::gh::pr_merge(&repo.main_root, url) {
+        Ok(pr) => {
+            merge_log(
+                repo,
+                item.id,
+                pending.since,
+                &format!("{} {}", pr.state, pr.head_oid),
+            );
+            if pr.head_oid != head || pr.state == "CLOSED" {
+                return merge_failed(repo, item, pending.since, "PR closed or head changed");
+            }
+            if pr.state == "MERGED" {
+                return record_merge(repo, item, head);
+            }
+        }
+        Err(e) => merge_log(repo, item.id, pending.since, &e.message),
+    }
+    waiting(repo, item, pending.since)
+}
+
+fn merge_failed(repo: &Repo, item: &Item, since: Timestamp, why: &str) -> Result<Progress> {
+    merge_log(repo, item.id, since, why);
+    hold(
+        repo,
+        item.id,
+        HoldKind::MergeFailed,
+        format!("asynchronous merge: {why}"),
+    )
+}
+
+fn waiting(repo: &Repo, item: &Item, since: Timestamp) -> Result<Progress> {
+    if Timestamp::now().duration_since(since) >= SignedDuration::from_secs(STUCK_SECS) {
+        return merge_failed(
+            repo,
+            item,
+            since,
+            &format!("timed out after {} minutes", STUCK_SECS / 60),
+        );
+    }
+    Ok(Progress::Idle)
+}
+
+fn async_merge(
+    repo: &Repo,
+    item: &Item,
+    head: &str,
+    since: Timestamp,
+    uuid: Option<&str>,
+) -> Result<Progress> {
+    let id = item.id;
+    let url = item.pr_url.as_deref().unwrap();
+    let method = shlex::split(&repo.config.merge.command)
+        .unwrap_or_default()
+        .iter()
+        .find_map(|arg| match arg.as_str() {
+            "--merge" | "-m" => Some("merge"),
+            "--rebase" | "-r" => Some("rebase"),
+            "--squash" | "-s" => Some("squash"),
+            _ => None,
+        })
+        .unwrap_or("squash");
+    let out = match crate::gh::merge_async(&repo.main_root, url, head, method, uuid) {
+        Ok(out) => out,
+        Err(e) => return merge_failed(repo, item, since, &e.message),
+    };
+    let output = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    merge_log(repo, id, since, &output);
+    let body: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let details = &body["details"];
+    let status = body["status"].as_str().unwrap_or_default();
+    let reason = details["message"]
+        .as_str()
+        .or_else(|| body["message"].as_str())
+        .unwrap_or(output.trim());
+    if details["expected_head_sha"]
+        .as_str()
+        .is_some_and(|sha| sha != head)
+    {
+        return merge_failed(
+            repo,
+            item,
+            since,
+            "GitHub's pending merge is for another head",
+        );
+    }
+    // A repeat PUT after losing the response can return 409 with the existing UUID.
+    let next = match status {
+        "merged" if out.status.success() => return record_merge(repo, item, head),
+        "failed" => return merge_failed(repo, item, since, reason),
+        "pending" | "accepted" if uuid.is_some() => return waiting(repo, item, since),
+        "pending" | "accepted" => {
+            if !out.status.success() && details["expected_head_sha"].as_str() != Some(head) {
+                return merge_failed(repo, item, since, reason);
+            }
+            let Some(key) = details["uuid"].as_str().filter(|s| !s.is_empty()) else {
+                return merge_failed(repo, item, since, "missing merge request UUID");
+            };
+            Some(key.to_string())
+        }
+        "enqueued" if out.status.success() => {
+            if let p @ Progress::Worked { .. } = waiting(repo, item, since)? {
+                return Ok(p);
+            }
+            None
+        }
+        _ if uuid.is_some() => return waiting(repo, item, since),
+        _ => return merge_failed(repo, item, since, reason),
+    };
+    let mut event = Event::new(
+        ACTOR,
+        Some(id),
+        Body::PrMergeRequested {
+            sha: head.to_string(),
+            uuid: next,
+        },
+    );
+    if uuid.is_none() {
+        event.t = since;
+    }
+    record_result(repo, item, event, format!("{id} merging: {url}"))
 }
 
 #[cfg(test)]
