@@ -134,7 +134,7 @@ fn picks(stack: &str) -> Value {
 fn foundation_config(gates: &[&str], domains: &[&str]) -> String {
     let g = gates
         .iter()
-        .map(|x| format!("\"{x}\""))
+        .map(|x| json!(x).to_string())
         .collect::<Vec<_>>()
         .join(", ");
     let d = domains
@@ -164,6 +164,20 @@ fn allow_read_with(more: &[&str]) -> Value {
     json!(all)
 }
 
+const SMOKE: &str = if cfg!(windows) {
+    "tests\\smoke.test.cmd"
+} else {
+    "sh tests/smoke.test.sh"
+};
+
+fn smoke(wt: &std::path::Path) {
+    crate::common::commit_file(wt, "tests/smoke.test.sh", SMOKE_SCRIPT);
+    crate::common::commit_file(wt, "tests/smoke.test.cmd", SMOKE_CMD);
+}
+
+const SMOKE_SCRIPT: &str = "git grep -q . -- package.json Makefile && echo ok 1 - project\n";
+const SMOKE_CMD: &str = "@git grep -q . -- package.json Makefile && echo ok 1 - project\n";
+
 /// Commits a scaffolded project at the root with a passing test, gates and
 /// registries, and proposes the foundation item.
 fn builds_with(gates: &[&str], domains: &[&str]) -> Value {
@@ -171,7 +185,9 @@ fn builds_with(gates: &[&str], domains: &[&str]) -> Value {
         "role": "builder",
         "files": {
             "app.txt": "app\n",
-            "tests/smoke.test.txt": "ok\n",
+            "package.json": "{}\n",
+            "tests/smoke.test.sh": SMOKE_SCRIPT,
+            "tests/smoke.test.cmd": SMOKE_CMD,
             ".hallmark.toml": foundation_config(gates, domains),
         },
         "run": [
@@ -183,7 +199,7 @@ fn builds_with(gates: &[&str], domains: &[&str]) -> Value {
 }
 
 fn builds() -> Value {
-    builds_with(&["git --version"], &["registry.npmjs.org"])
+    builds_with(&[SMOKE], &["registry.npmjs.org"])
 }
 
 /// What the pass that ran `builds*` did. No Builder is confined on Windows,
@@ -281,6 +297,11 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
     for part in [
         NOTE,
         SCAFFOLD,
+        "Run the stack's own generator in a temporary subdirectory (`_scaffold`)",
+        "Move everything the generator creates (including dotfiles",
+        "up to the repository root",
+        "remove `_scaffold` completely",
+        "Keep every file already in the repository",
         "## Scaffolding the foundation",
         "registry.npmjs.org",
         "gates",
@@ -309,6 +330,16 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
         assert!(prompt.contains("allow_write = [\"~/.npm\"]"), "{prompt}");
     }
     assert_eq!(project.calls("architect").len(), 1);
+}
+
+#[test]
+fn foundation_resumes_a_persisted_choice_before_the_note_commit() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    git(&project.wt, &["reset", "--hard", "HEAD~1"]);
+    project.passes(json!([picks("Django")]), 1);
+    assert_eq!(project.calls("architect").len(), 1);
+    assert!(git(&project.wt, &["show", "HEAD:docs/stack.md"]).contains("Node"));
 }
 
 #[test]
@@ -420,7 +451,7 @@ fn a_custom_engines_foundation_waits_for_a_person() {
     let custom = "base = 'main'\nbuilder = true\nroles.build.engine = 'mine'\n\n\
                   [engines.custom.mine]\ncommand = 'mine'\n";
     std::fs::write(project.dir.join(".hallmark.toml"), custom).unwrap();
-    let mut build = builds_with(&["git --version"], &["registry.npmjs.org"]);
+    let mut build = builds_with(&[SMOKE], &["registry.npmjs.org"]);
     build["run"][2] = json!("{hall} propose-ready --summary Set-up. --tested \"it starts\"");
 
     let did = project.passes(json!([build]), 2);
@@ -438,17 +469,19 @@ fn foundation_gates_require_explicit_consent_on_the_host() {
     let settings = project.dir.join(".hallmark.toml");
     let base = std::fs::read_to_string(&settings).unwrap();
     std::fs::write(settings, format!("roles.build.engine = \"codex\"\n{base}")).unwrap();
-    let cfg = foundation_config(&["echo ran > marker"], &["registry.npmjs.org"]);
+    let cfg = foundation_config(&[SMOKE, "echo ran > marker"], &["registry.npmjs.org"]);
     let build = json!({
         "role": "builder",
         "files": {
             "app.js": "main()",
-            "tests/app.test.js": "test()",
+            "package.json": "{}",
+            "tests/smoke.test.sh": SMOKE_SCRIPT,
+            "tests/smoke.test.cmd": SMOKE_CMD,
             ".hallmark.toml": format!("gates_timeout = \"0s\"\n{cfg}"),
         },
         "structured": {
-            "complete": true, "summary": "feat: scaffold", "tested": "test", "ask": false,
-            "files": ["app.js", "tests/app.test.js", ".hallmark.toml"]
+            "complete": true, "summary": "feat: scaffold $(Get-Date)", "tested": "test", "ask": false,
+            "files": ["app.js", "package.json", "tests/smoke.test.sh", "tests/smoke.test.cmd", ".hallmark.toml"]
         }
     });
     let did = project.passes(json!([build]), 2);
@@ -472,18 +505,21 @@ fn foundation_gates_require_explicit_consent_on_the_host() {
     assert!(!wt.join("marker").exists());
     assert_eq!(r.json["error"]["code"], "GATE_DENIED");
     assert_eq!(project.state("H-0001"), "development");
-    ok(project.env.hall(
-        wt,
-        &[
-            "propose-ready",
-            "--allow-foundation-gates",
-            "--summary",
-            "App",
-            "--tested",
-            "test",
-        ],
-    ));
+    let head = git(wt, &["rev-parse", "HEAD"]);
+    let command = reason.split_once("run hall ").unwrap().1;
+    assert!(!command.contains("$(Get-Date)"));
+    let args: Vec<_> = command.split_whitespace().collect();
+    assert!(args.contains(&head.as_str()));
+    crate::common::commit_file(wt, "other", "changed");
+    assert_ne!(project.env.hall(wt, &args).code, 0);
+    assert!(!wt.join("marker").exists());
+    git(wt, &["reset", "--hard", &head]);
+    ok(project.env.hall(wt, &args));
     assert!(wt.join("marker").exists());
+    assert_eq!(
+        project.events("proposed_ready")[0]["summary"],
+        "feat: scaffold $(Get-Date)"
+    );
     assert_ne!(project.state("H-0001"), "development");
 }
 
@@ -492,6 +528,7 @@ fn a_foundation_is_refused_without_the_stacks_package_cache() {
     let project = Project::new("Family recipes");
     project.passes(json!([picks("Node")]), 1);
     let wt = &project.wt;
+    crate::common::commit_file(wt, "package.json", "{}");
     crate::common::commit_file(wt, "app.test.js", "test()");
     let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
     let both = format!("allow_read = {}", allow_read_with(&["~/.npm"]));
@@ -522,6 +559,7 @@ fn a_held_builder_is_not_told_the_consent_command() {
     let project = Project::new("Family recipes");
     project.passes(json!([picks("Node")]), 1);
     let wt = &project.wt;
+    crate::common::commit_file(wt, "package.json", "{}");
     crate::common::commit_file(wt, "app.test.js", "test()");
     let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
     crate::common::commit_file(wt, ".hallmark.toml", &cfg);
@@ -555,16 +593,47 @@ fn a_shorter_allow_read_holds_when_the_main_config_is_unreadable() {
     let settings = project.dir.join(".hallmark.toml");
     let short = "base = 'main'\nbuilder = true\nsandbox.allow_read = ['~/.cargo/bin']\n";
     std::fs::write(&settings, short).unwrap();
-    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]).replace(
+    let cfg = foundation_config(&[SMOKE], &["registry.npmjs.org"]).replace(
         &format!("allow_read = {}", allow_read_with(&["~/.npm"])),
         "allow_read = ['~/.cargo/bin', '~/.npm']",
     );
     project.passes(json!([{"role": "builder", "result": "Not yet."}]), 1);
     let wt = &project.wt;
+    crate::common::commit_file(wt, "package.json", "{}");
     crate::common::commit_file(wt, "app.test.js", "test()");
     crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+    smoke(wt);
     std::fs::remove_file(settings).unwrap();
 
+    ok(project.env.hall(
+        wt,
+        &[
+            "propose-ready",
+            "--allow-foundation-gates",
+            "--summary",
+            "App",
+            "--tested",
+            "test",
+        ],
+    ));
+}
+
+#[test]
+fn foundation_person_uses_the_current_main_allow_read() {
+    let project = Project::new("Family recipes");
+    project.passes(
+        json!([picks("Node"), {"role": "builder", "result": "Not yet."}]),
+        2,
+    );
+    let cfg = foundation_config(&[SMOKE], &["registry.npmjs.org"]).replace(
+        &format!("allow_read = {}", allow_read_with(&["~/.npm"])),
+        "allow_read = ['~/.cargo/bin', '~/.npm']\ndeny_read = ['~/.sdkman']",
+    );
+    std::fs::write(project.dir.join(".hallmark.toml"), &cfg).unwrap();
+    let wt = &project.wt;
+    crate::common::commit_file(wt, "package.json", "{}");
+    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+    smoke(wt);
     ok(project.env.hall(
         wt,
         &[
@@ -586,7 +655,7 @@ fn an_unconfined_builders_foundation_waits_for_a_person() {
     project.passes(json!([picks("Node")]), 1);
     let off = "base = 'main'\nbuilder = true\nsandbox.mode = 'off'\n";
     std::fs::write(project.dir.join(".hallmark.toml"), off).unwrap();
-    let mut build = builds_with(&["git --version"], &["registry.npmjs.org"]);
+    let mut build = builds_with(&[SMOKE], &["registry.npmjs.org"]);
     // The flag is ignored from this Builder, and a repeat changes nothing.
     let propose = "{hall} propose-ready --allow-foundation-gates --summary Set-up. \
                    --tested \"it's up\"";
@@ -601,10 +670,9 @@ fn an_unconfined_builders_foundation_waits_for_a_person() {
     assert!(project.events("run_failed").is_empty());
     assert_eq!(project.state("H-0001"), "development");
     assert_eq!(project.events("held").len(), 1);
-    let tested = hallmark::commands::new::shell_quote("it's up");
-    let command = format!(
-        "hall propose-ready H-0001 --allow-foundation-gates --summary=Set-up. --tested={tested}"
-    );
+    let head = git(&project.wt, &["rev-parse", "HEAD"]);
+    let command =
+        format!("hall propose-ready H-0001 --allow-foundation-gates --foundation-head {head}");
     let inbox = ok(project.env.hall(&project.dir, &["inbox"]));
     assert_eq!(inbox["entries"][0]["answer_with"][0], command, "{inbox}");
     let status = ok(project.env.hall(&project.dir, &["status", "H-0001"]));
@@ -650,7 +718,8 @@ fn foundation_accepts_inline_tests_and_explicitly_empty_registry_choices() {
         let wt = &project.wt;
         crate::common::commit_file(wt, "Makefile", "all:");
         crate::common::commit_file(wt, path, test);
-        let cfg = foundation_config(&["git --version"], &[]);
+        smoke(wt);
+        let cfg = foundation_config(&[SMOKE], &[]);
         crate::common::commit_file(wt, ".hallmark.toml", &cfg);
         ok(project.env.hall(
             wt,
@@ -709,6 +778,11 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     std::fs::write(wt.join("myapp/tests/app.test.js"), "ok\n").unwrap();
     write_cfg(&["git --version"], &["registry.npmjs.org"]);
     commit("chore: stuck in subdir");
+    refuse("repository root");
+
+    std::fs::write(wt.join(".editorconfig"), "root = true").unwrap();
+    write_cfg(&["cd myapp && git --version"], &["registry.npmjs.org"]);
+    commit("chore: root metadata only");
     refuse("repository root");
 
     // 2. Leftover committed `_scaffold` directory.
@@ -792,8 +866,21 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     assert_eq!(red.json["error"]["code"], "CHECKS_FAILED");
     assert_eq!(project.state("H-0001"), "development");
 
-    // 11. Everything in place: proposal succeeds and sends the item to review.
     write_cfg(&["git --version"], &["registry.npmjs.org"]);
+    std::fs::write(wt.join("tests/app.test.js"), "throw Error()").unwrap();
+    commit("chore: unrelated gate");
+    refuse("passing test");
+    git(wt, &["rm", "-q", "tests/app.test.js"]);
+    smoke(wt);
+    write_cfg(
+        &[SMOKE, "git commit --allow-empty -qm changed"],
+        &["registry.npmjs.org"],
+    );
+    commit("chore: gate changes head");
+    refuse("changed");
+
+    // 11. Everything in place: proposal succeeds and sends the item to review.
+    write_cfg(&[SMOKE], &["registry.npmjs.org"]);
     commit("chore: green gate");
     crate::common::commit_file(&project.dir, "docs/notes.md", "Added after branching");
     let good = propose();
@@ -804,7 +891,7 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
 #[test]
 fn after_foundation_merges_later_items_use_its_gates_and_registries() {
     let project = Project::new("Family recipes in SvelteKit.");
-    let gate = "git ls-files --error-unmatch tests/smoke.test.txt";
+    let gate = SMOKE;
     let reg = "registry.npmjs.org";
 
     // Architect picks stack + registry; Builder scaffolds and proposes H-0001.
@@ -828,7 +915,7 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
     );
     assert_eq!(project.state("H-0001"), "closed");
     assert!(project.dir.join("app.txt").is_file());
-    assert!(project.dir.join("tests/smoke.test.txt").is_file());
+    assert!(project.dir.join("tests/smoke.test.sh").is_file());
 
     // Start the next item (H-0002) on the merged base.
     project.start("H-0002");
@@ -836,7 +923,7 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
         "role": "builder",
         "files": {"recipes.txt": "pie\n"},
         "run": [
-            "git rm -q tests/smoke.test.txt",
+            "git rm -q tests/smoke.test.sh tests/smoke.test.cmd",
             "git add -A",
             "git commit -qm \"feat: break gate on purpose\"",
             "{hall} propose-ready --summary Recipes. --tested \"recipes.txt\"",
