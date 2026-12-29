@@ -29,7 +29,13 @@ no model.
 
 - Any command: read its own program, and the file a link leads to.
 - `nix`: read `/nix/store`, `/nix/var/nix/profiles` and `~/.nix-profile`, read
-  and write `~/.cache/nix`, and connect to the Nix daemon's socket.
+  and write `~/.cache/nix`, and connect to the Nix daemon's socket. Because
+  `agy --sandbox` (macOS Seatbelt) cannot open Unix domain sockets via
+  `write_file(...)` rules, when a sandboxed Unix run has a permitted
+  `nix develop --command <inner>` (or `-c`) gate and `flake.nix` is present,
+  Hall pre-loads the dev shell environment on the host (`nix develop --command
+  env -0`), adds a read-only `nix` shim to `PATH` that execs `<inner>` directly
+  inside `agy --sandbox`, and also permits `<inner>` directly.
 - `cargo`: read `~/.cargo/bin` and `~/.rustup`, read and write
   `~/.cargo/registry` and `~/.cargo/git`. Never `~/.cargo`, which holds
   registry tokens (ADR 0088).

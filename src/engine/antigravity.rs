@@ -167,6 +167,35 @@ fn program_of(cmd: &str) -> Option<&str> {
     cmd.split_whitespace().find(|w| !w.contains('='))
 }
 
+/// The inner command wrapped by `nix develop ... --command <inner>` (or `-c`),
+/// past any leading `VAR=value` assignments.
+fn nix_develop_inner(cmd: &str) -> Option<&str> {
+    let rest = unassigned(cmd);
+    let mut words = rest.split_whitespace();
+    let prog = words.next()?;
+    if Path::new(prog).file_name().and_then(|f| f.to_str()) != Some("nix") {
+        return None;
+    }
+    if words.next() != Some("develop") {
+        return None;
+    }
+    let mut cursor = rest;
+    for _ in 0..2 {
+        let trimmed = cursor.trim_start();
+        let next = trimmed.split_whitespace().next()?;
+        cursor = &trimmed[next.len()..];
+    }
+    loop {
+        let trimmed = cursor.trim_start();
+        let word = trimmed.split_whitespace().next()?;
+        cursor = &trimmed[word.len()..];
+        if matches!(word, "--command" | "-c") {
+            let inner = cursor.trim();
+            return (!inner.is_empty()).then_some(inner);
+        }
+    }
+}
+
 /// What the sandbox must open for `req`'s commands: the repo's `[sandbox]`
 /// lists, as Claude Code gets them, and what its permitted gates and
 /// `dev_commands` need to start. `agy`'s sandbox takes its paths, sockets and
@@ -370,6 +399,21 @@ fn note_gate<'a>(req: &'a RunRequest, blocked: &mut BTreeMap<&'a str, String>, i
             for key in gate.into_iter().chain(programs) {
                 blocked.remove(key);
             }
+            // If `nix develop --command <inner>` was blocked earlier and a
+            // later call ran `<inner>` directly without refusal, clear it.
+            let starts = |part: &str, cmd: &str| {
+                part.strip_prefix(cmd)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            };
+            let runs =
+                |part: &str, cmd: &str| starts(part.trim(), cmd) || starts(unassigned(part), cmd);
+            let line_runs = |cmd: &str| {
+                runs(line, cmd)
+                    || line
+                        .split(['&', ';', '|', '\n'])
+                        .any(|part| runs(part, cmd))
+            };
+            blocked.retain(|k, _| !nix_develop_inner(k).is_some_and(line_runs));
         }
     }
 }
@@ -431,6 +475,15 @@ fn is_windows_11(ver: &str) -> bool {
 /// with `=` after all other flags; prompts over `ARG_PROMPT_MAX` switch to
 /// `--input-format stream-json` and stream the user event over stdin.
 pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<String> {
+    args_with_extra(req, prompt, schema_path, &[])
+}
+
+fn args_with_extra(
+    req: &RunRequest,
+    prompt: &str,
+    schema_path: Option<&Path>,
+    extra_allow: &[String],
+) -> Vec<String> {
     let mut a = Vec::new();
     if let Some(m) = &req.model
         && !m.trim().is_empty()
@@ -487,14 +540,20 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
         }
     }
     allow.extend(req.allowed_tools.iter().flat_map(|t| command_rules(t)));
+    for inner in permitted_commands(req).filter_map(nix_develop_inner) {
+        allow.extend(command_rules(&format!("Bash({inner}:*)")));
+    }
     deny.extend(req.denied_tools.iter().flat_map(|t| command_rules(t)));
     if !req.sandbox_off
         && let Some(s) = &req.sandbox
     {
         allow.extend(sandbox_rules(req, s));
+        allow.extend(extra_allow.iter().cloned());
         // No command may ask to run outside the sandbox.
         deny.push("unsandboxed(*)".into());
     }
+    let mut seen = std::collections::HashSet::new();
+    allow.retain(|r| seen.insert(r.clone()));
     deny.extend(
         req.deny_read
             .iter()
@@ -516,6 +575,145 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
         a.push(format!("-p={prompt}"));
     }
     a
+}
+
+/// Host-resolved Nix dev-shell environment and a read-only `nix` shim for
+/// sandboxed `agy` runs (ADR 0103).
+///
+/// `agy --sandbox` (macOS Seatbelt) cannot connect to Unix domain sockets such
+/// as `/nix/var/nix/daemon-socket/socket` via `write_file(...)` rules, so
+/// `nix develop --command <cmd>` fails inside the sandbox even when `/nix/store`
+/// is readable. Pre-entering the dev shell on the host and installing a small
+/// `nix` shim lets `nix develop --command <cmd>` exec `<cmd>` directly inside
+/// `agy --sandbox` with the Nix toolchain already on `PATH` and no sandbox
+/// bypass.
+struct NixShim {
+    #[cfg(unix)]
+    _dir: tempfile::TempDir,
+    allow_rules: Vec<String>,
+    env: Vec<(String, String)>,
+    path: String,
+}
+
+#[cfg(not(unix))]
+fn prepare_nix_shim(_req: &RunRequest) -> Option<NixShim> {
+    None
+}
+
+#[cfg(unix)]
+fn prepare_nix_shim(req: &RunRequest) -> Option<NixShim> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if req.sandbox_off || req.sandbox.is_none() {
+        return None;
+    }
+    if !permitted_commands(req).any(|c| nix_develop_inner(c).is_some()) {
+        return None;
+    }
+    if !req.cwd.join("flake.nix").is_file() {
+        return None;
+    }
+    let nix_bin = crate::gh::which("nix")?;
+    let output = crate::process::command(&nix_bin)
+        .args(["develop", "--command", "env", "-0"])
+        .current_dir(&req.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let mut env = Vec::new();
+    let mut nix_path = String::new();
+    for entry in output.stdout.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Ok(s) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((k, v)) = s.split_once('=') else {
+            continue;
+        };
+        if matches!(k, "PWD" | "OLDPWD" | "SHLVL" | "_") || req.env_remove.iter().any(|r| r == k) {
+            continue;
+        }
+        if k == "PATH" {
+            nix_path = v.to_string();
+        } else {
+            env.push((k.to_string(), v.to_string()));
+        }
+    }
+
+    let dir = tempfile::Builder::new()
+        .prefix("hallmark-nix-shim-")
+        .tempdir()
+        .ok()?;
+    let real_nix = crate::paths::display(&nix_bin).replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"${{1:-}}\" = \"develop\" ]; then\n\
+           shift\n\
+           while [ \"$#\" -gt 0 ]; do\n\
+             case \"$1\" in\n\
+               --command|-c)\n\
+                 shift\n\
+                 exec \"$@\"\n\
+                 ;;\n\
+               *)\n\
+                 shift\n\
+                 ;;\n\
+             esac\n\
+           done\n\
+         fi\n\
+         exec '{real_nix}' \"$@\"\n"
+    );
+    let shim_path = dir.path().join("nix");
+    std::fs::write(&shim_path, script).ok()?;
+    std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755)).ok()?;
+
+    let mut allow_rules = Vec::new();
+    let raw_dir = crate::paths::display(dir.path());
+    allow_rules.extend(path_rules("read_file", &raw_dir));
+    if let Ok(canon) = dunce::canonicalize(dir.path()) {
+        let canon_str = crate::paths::display(&canon);
+        if canon_str != raw_dir {
+            allow_rules.extend(path_rules("read_file", &canon_str));
+        }
+    }
+
+    let req_path = req
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.as_str());
+    let path = merge_paths(&raw_dir, req_path, &nix_path);
+
+    Some(NixShim {
+        _dir: dir,
+        allow_rules,
+        env,
+        path,
+    })
+}
+
+#[cfg(unix)]
+fn merge_paths(shim_dir: &str, req_path: Option<&str>, nix_path: &str) -> String {
+    let mut parts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for seg in std::iter::once(shim_dir)
+        .chain(req_path.into_iter().flat_map(|p| p.split(':')))
+        .chain(nix_path.split(':'))
+    {
+        if !seg.is_empty() && seen.insert(seg) {
+            parts.push(seg);
+        }
+    }
+    parts.join(":")
 }
 
 pub fn run(req: &RunRequest) -> RunOutcome {
@@ -562,7 +760,17 @@ fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) ->
         }
     };
 
-    let argv = args(req, &prompt, schema_file.as_ref().map(|t| t.path()));
+    let nix_shim = prepare_nix_shim(req);
+    let extra_allow: Vec<String> = nix_shim
+        .as_ref()
+        .map(|s| s.allow_rules.clone())
+        .unwrap_or_default();
+    let argv = args_with_extra(
+        req,
+        &prompt,
+        schema_file.as_ref().map(|t| t.path()),
+        &extra_allow,
+    );
 
     let mut cmd = crate::process::command(bin);
     cmd.args(&argv)
@@ -574,11 +782,22 @@ fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) ->
         } else {
             Stdio::null()
         });
+    if let Some(shim) = &nix_shim {
+        for (k, v) in &shim.env {
+            cmd.env(k, v);
+        }
+    }
     for k in &req.env_remove {
         cmd.env_remove(k);
     }
     for (k, v) in &req.env {
+        if nix_shim.is_some() && k == "PATH" {
+            continue;
+        }
         cmd.env(k, v);
+    }
+    if let Some(shim) = &nix_shim {
+        cmd.env("PATH", &shim.path);
     }
 
     let mut child = match spawn_group(&mut cmd) {
@@ -1935,6 +2154,89 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUC
             matches!(denied.failure, Some(Failure::Error { ref message }) if message.contains("read_file")),
             "{:?}",
             denied.failure
+        );
+    }
+
+    #[test]
+    fn extracts_nix_develop_inner_commands_and_allows_them() {
+        assert_eq!(
+            nix_develop_inner("nix develop --command cargo fmt --check"),
+            Some("cargo fmt --check")
+        );
+        assert_eq!(
+            nix_develop_inner("INSTA_UPDATE=always nix develop --command cargo test"),
+            Some("cargo test")
+        );
+        assert_eq!(
+            nix_develop_inner("/nix/var/nix/profiles/default/bin/nix develop . -c cargo clippy"),
+            Some("cargo clippy")
+        );
+        assert_eq!(nix_develop_inner("nix flake check"), None);
+        assert_eq!(nix_develop_inner("cargo test"), None);
+
+        let req = RunRequest {
+            cwd: PathBuf::from("/wt"),
+            permission_mode: Some("acceptEdits".into()),
+            commands: vec!["nix develop --command cargo fmt --check".into()],
+            allowed_tools: vec!["Bash(nix develop --command cargo fmt --check:*)".into()],
+            sandbox: Some(crate::config::Sandbox::default()),
+            ..Default::default()
+        };
+        let argv = args(&req, "hi", None);
+        let settings_idx = argv.iter().position(|a| a == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&argv[settings_idx + 1]).unwrap();
+        let allow: Vec<&str> = settings["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(allow.contains(&"command(cargo fmt --check)"), "{allow:?}");
+        assert!(allow.contains(&"command(cargo fmt --check *)"), "{allow:?}");
+    }
+
+    #[test]
+    fn direct_inner_command_clears_blocked_nix_develop_gate() {
+        let req = RunRequest {
+            cwd: PathBuf::from("/wt"),
+            permission_mode: Some("acceptEdits".into()),
+            commands: vec!["nix develop --command cargo fmt --check".into()],
+            allowed_tools: vec!["Bash(nix develop --command cargo fmt --check:*)".into()],
+            ..Default::default()
+        };
+        let mut blocked = BTreeMap::new();
+        note_gate(
+            &req,
+            &mut blocked,
+            &json!({
+                "parameters": { "CommandLine": "nix develop --command cargo fmt --check" },
+                "output": "error: cannot connect to socket at '/nix/var/nix/daemon-socket/socket': Operation not permitted"
+            }),
+        );
+        assert!(blocked.contains_key("nix develop --command cargo fmt --check"));
+
+        note_gate(
+            &req,
+            &mut blocked,
+            &json!({
+                "parameters": { "CommandLine": "cargo fmt --check && cargo clippy" },
+                "output": "Finished"
+            }),
+        );
+        assert!(blocked.is_empty(), "{blocked:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_paths_puts_shim_then_req_then_nix_without_duplicates() {
+        let merged = merge_paths(
+            "/tmp/shim",
+            Some("/hall/bin:/usr/bin"),
+            "/nix/store/cargo/bin:/usr/bin:/bin",
+        );
+        assert_eq!(
+            merged,
+            "/tmp/shim:/hall/bin:/usr/bin:/nix/store/cargo/bin:/bin"
         );
     }
 }
