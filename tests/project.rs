@@ -506,7 +506,7 @@ fn config_shows_and_changes_the_autopilot() {
 }
 
 /// An added project starts on autopilot; one registered before that was the
-/// default keeps its level until someone changes it (ADR 0101).
+/// default keeps its level until someone changes it (ADR 0102).
 #[test]
 fn an_added_project_defaults_to_autopilot_and_a_registered_one_keeps_its_level() {
     let env = env();

@@ -1,7 +1,7 @@
 # 0084. The Builder, autopilot, previews and acceptance
 
 Status: Accepted, 2026-11-28. Amends 0014, 0068. Amended by 0100: a new
-project's foundation gets an Architect's run first. Amended by 0101: Autopilot
+project's foundation gets an Architect's run first. Amended by 0102: Autopilot
 is the default for added repositories too. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 7).
 

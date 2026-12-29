@@ -365,7 +365,7 @@ pub enum Autopilot {
     /// You start items; the agent says "ready"; you or the merger merge.
     Assisted,
     /// The backlog starts within the WIP limit; the agent says "ready"; the
-    /// merger merges. Every project registers with it (ADR 0101).
+    /// merger merges. Every project registers with it (ADR 0102).
     #[default]
     Autopilot,
 }
@@ -373,7 +373,7 @@ pub enum Autopilot {
 impl Autopilot {
     /// The level where the registry has none: an entry from before 0.4, or a
     /// repository that isn't registered. Not the default, so an update never
-    /// starts a backlog (ADR 0101).
+    /// starts a backlog (ADR 0102).
     pub fn unrecorded() -> Autopilot {
         Autopilot::Assisted
     }

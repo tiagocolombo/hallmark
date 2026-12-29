@@ -53,7 +53,7 @@ machine. `hall config` writes them to the project registry:
   the other two, you do. A project registered before `autopilot` was the
   default for every project keeps its level, such as `assisted`, shown with
   the source `project`; `hall config unset autopilot` moves it to the default
-  ([ADR 0101](decisions/0101-every-project-starts-on-autopilot.md)). A
+  ([ADR 0102](decisions/0102-every-project-starts-on-autopilot.md)). A
   repository that isn't registered is on `assisted`.
 - `target`: where finished work goes
   ([ADR 0083](decisions/0083-shipping-targets.md)). `github` ships with the

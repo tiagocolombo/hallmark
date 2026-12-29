@@ -1,4 +1,4 @@
-# 0101. Every project starts on autopilot
+# 0102. Every project starts on autopilot
 
 Status: Accepted, 2026-12-28. Amends 0080 and 0084.
 

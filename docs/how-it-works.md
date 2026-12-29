@@ -33,7 +33,7 @@ and `hall web` read (ADR 0080).
   kept (`memory`), and whether it was `created` or `added`. Projects
   registered before 0.4 read as added, `github`, `assisted` and `local`.
 - Every project starts on `autopilot`, unless you give another level
-  ([ADR 0101](decisions/0101-every-project-starts-on-autopilot.md)). Projects
+  ([ADR 0102](decisions/0102-every-project-starts-on-autopilot.md)). Projects
   registered before that was the default keep the level they had.
 - A project `hall project new` makes has the Builder on: it builds started
   items that no session works on
