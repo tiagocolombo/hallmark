@@ -959,14 +959,37 @@ pub fn record_spent(hall: &Hall, actor: &str, id: PlanId, cost_usd: f64) -> Resu
 }
 
 /// Claims the planning of a plan's held stories until the file is dropped.
-/// None when another run has it.
+/// None when another run has it. A reader probes it for a moment, so it is
+/// asked for more than once.
 pub fn claim(hall: &Hall, id: PlanId) -> Result<Option<std::fs::File>> {
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(dir(hall, id).join("planning"))?;
-    Ok(lock.try_lock().is_ok().then_some(lock))
+    // Up to a second: far longer than a probe lasts, even on a busy machine.
+    for _ in 0..100 {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                crate::daemon::nap(std::time::Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a run holds [`claim`] on this plan right now.
+pub fn is_planning(hall: &Hall, id: PlanId) -> bool {
+    let Ok(lock) = std::fs::File::open(dir(hall, id).join("planning")) else {
+        return false;
+    };
+    matches!(
+        lock.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
 }
 
 /// Claims the planning of the project's brief, as [`claim`] does a plan's.
@@ -1524,6 +1547,25 @@ mod tests {
         assert_eq!(steps[0].after, [After::Decision(3)]);
         assert_eq!(changed.len(), 1, "{changed:?}");
         assert!(changed[0].starts_with("D2 is a new item"), "{changed:?}");
+    }
+
+    #[test]
+    fn a_claim_outlasts_a_readers_probe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hall = Hall {
+            root: tmp.path().join("hallmark"),
+        };
+        let id = PlanId(1);
+        std::fs::create_dir_all(dir(&hall, id)).unwrap();
+        let probe = std::fs::File::create(dir(&hall, id).join("planning")).unwrap();
+        probe.lock_shared().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                crate::daemon::nap(std::time::Duration::from_millis(100));
+                drop(probe);
+            });
+            assert!(claim(&hall, id).unwrap().is_some());
+        });
     }
 
     #[test]

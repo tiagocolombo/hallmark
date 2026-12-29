@@ -116,7 +116,7 @@ function runnable(cmd) {
   const a = split(cmd);
   if (a[0] !== 'hall' || !WEB.has(a[1])) return false;
   if (a.includes('--follow') || (a[1] === 'new' && a.includes('--open'))) return false;
-  if (a[1] === 'plan' && a[2] !== 'prioritize') return false;
+  if (a[1] === 'plan' && !['prioritize', 'apply', 'again'].includes(a[2])) return false;
   return true;
 }
 
@@ -135,6 +135,10 @@ function said(reply) {
   if (!reply) return 'done';
   for (const k of ['message', 'note', 'summary', 'doing']) if (typeof reply[k] === 'string') return reply[k];
   if (reply.now && reply.now.doing) return reply.now.doing;
+  if (reply.plan && reply.plan.id) {
+    if (typeof reply.changed !== 'boolean') return `Updated ${reply.plan.id}`;
+    return reply.changed ? `Applied ${reply.plan.id}` : `${reply.plan.id} was already applied`;
+  }
   if (reply.id && reply.state) return `${reply.id} is ${String(reply.state).replace(/_/g, ' ')}`;
   return 'done';
 }
@@ -155,6 +159,7 @@ async function run(cmd, opts = {}) {
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + label; }
   const r = await hall(args);
   S.running--;
+  if (args[0] === 'daemon') S.daemon = null;
   if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = label; }
   const e = errorOf(r);
   if (e) toast(`${e.code}: ${e.message}`, true);
@@ -841,22 +846,28 @@ function notice(e) {
     <div class="row">${actions(e.answer_with)}</div>`;
 }
 
+function answerForm(x, { note = 'the default', rows = 3 } = {}) {
+  const options = x.options || [];
+  const recommended = x.default && !options.includes(x.default);
+  return `${options.length ? `<div style="display:flex;flex-direction:column;gap:8px">${options.map((o, k) => `
+    <button type="button" class="btn opt" data-answer="${esc(o)}" data-qid="${esc(x.qid)}"><span class="mono" style="color:var(--brass)">${String.fromCharCode(97 + k)}</span>${esc(o)}
+    ${x.default === o ? `<span class="small muted" style="margin-left:auto">${esc(note)}</span>` : ''}</button>`).join('')}</div>` : ''}
+    ${recommended ? `<div class="small muted">Recommended: ${esc(x.default)}</div>` : ''}
+    <form data-form="answer" data-key="answer-${esc(x.qid)}" data-qid="${esc(x.qid)}" style="display:flex;flex-direction:column;gap:8px">
+      <label class="field">${options.length ? 'Or answer in your words' : 'Your answer'}<textarea name="answer" rows="${rows}" required></textarea></label>
+      <div class="row"><button class="btn primary">${x.session ? 'Answer and resume the session' : 'Answer'}</button>
+      ${x.session ? '<span class="small muted">The daemon resumes the asking session with your answer.</span>' : ''}</div></form>`;
+}
+
 async function explain(n, e, tab) {
   const r = await hall(['inbox', String(n), ...(tab === 'all' ? ['--all'] : [])]);
   const x = errorOf(r) ? e : Object.assign({}, e, r.reply);
-  const options = x.options || [];
   const question = x.kind === 'question' && x.qid;
   return `<div class="small muted">${esc(cap(label(x.kind)))} · ${esc(ago(x.since))}${x.item ? ` · <a href="#/item/${esc(x.item)}">${esc(x.item)}</a>` : ''}</div>
     <h2 style="font-size:15px">${esc(x.text)}</h2>
     ${x.why ? `<p style="margin:0">${esc(x.why)}</p>` : ''}
     ${(x.evidence || []).length ? `<ul style="margin:0;padding-left:18px">${x.evidence.map((v) => `<li>${esc(v)}</li>`).join('')}</ul>` : ''}
-    ${question ? `<div style="display:flex;flex-direction:column;gap:8px">${options.map((o, k) => `
-      <button type="button" class="btn opt" data-answer="${esc(o)}" data-qid="${esc(x.qid)}"><span class="mono" style="color:var(--brass)">${String.fromCharCode(97 + k)}</span>${esc(o)}
-      ${x.default === o ? '<span class="small muted" style="margin-left:auto">the default</span>' : ''}</button>`).join('')}</div>
-      <form data-form="answer" data-key="answer-${esc(x.qid)}" data-qid="${esc(x.qid)}" style="display:flex;flex-direction:column;gap:8px">
-        <label class="field">${options.length ? 'Or answer in your words' : 'Your answer'}<textarea name="answer" rows="3" required></textarea></label>
-        <div class="row"><button class="btn primary">${x.session ? 'Answer and resume the session' : 'Answer'}</button>
-        ${x.session ? '<span class="small muted">The daemon resumes the asking session with your answer.</span>' : ''}</div></form>` : ''}
+    ${question ? answerForm(x) : ''}
     <div class="row">${actions((x.actions || []).filter((a) => !question || !/^hall answer /.test(a.command)))}</div>`;
 }
 
@@ -1266,11 +1277,21 @@ async function thread(id) {
 // ------------------------------------------------------------------ Welcome
 
 // The first project (ADR 0100): a form, then the progress of the one run
-// that makes and plans it, then the plan's stories. All of it is read from
-// /api/welcome, so a reload shows the same.
-const WORKING = new Set(['creating', 'planning']);
+// that makes and plans it, then the plan's stories, questions and apply.
+// All of it is read from /api/welcome, so a reload shows the same.
+const WORKING = new Set(['creating', 'planning', 'replanning']);
 const WELCOME_EVERY = 3000;
 const alertCard = (title, text) => `<div class="card" role="alert" style="border-color:var(--stop)"><b>${esc(title)}</b><div>${esc(text)}</div></div>`;
+
+function welcomeReadyToReplan(w) {
+  const p = w && w.plan;
+  if (!p || w.state !== 'planned' || !(p.held || []).length) return false;
+  return !(p.stories || []).some((s) => s.question && !s.question.answer);
+}
+
+function welcomePending(w) {
+  return welcomeReadyToReplan(w) && !(w.plan.replan_failed || []).length;
+}
 
 async function welcome() {
   const w = await api('/api/welcome');
@@ -1282,10 +1303,14 @@ async function welcome() {
     save('hall-repo', w.path);
     S.data = null;
     await loadRepos();
+    if (S.repos.some((x) => x.path === w.path)) {
+      S.repo = w.path;
+      $('#repo').value = w.path;
+    }
   }
   if (w.state === 'new') return welcomeForm(w);
   if (w.state === 'failed' && !w.registered) return welcomeForm(w);
-  const [title, body] = WORKING.has(w.state) ? [`Working on ${w.name}`, welcomeProgress(w)]
+  const [title, body] = !w.plan && WORKING.has(w.state) ? [`Working on ${w.name}`, welcomeProgress(w)]
     : w.state === 'failed' ? [`${w.name} isn't planned yet`, alertCard('Planning it failed', w.error)
       + `<p style="margin:0">Your project and what you wrote are kept.</p>
         <div class="row"><button type="button" class="btn primary" data-welcome-retry>Try again</button></div>`]
@@ -1316,16 +1341,78 @@ function welcomeProgress(w) {
 }
 
 function welcomePlan(w) {
+  const p = w.plan;
+  const held = p.held || [];
+  const open = (p.stories || []).filter((s) => s.question && !s.question.answer);
+  const failed = p.replan_failed || [];
+  const updating = w.state === 'replanning' || (S.replanning === p.id && held.length > 0);
   const built = w.plan.state === 'applied' ? 'The plan is applied: its stories are on the board.'
     : (w.plan.applied || []).length ? 'Part of the plan is applied: those stories are on the board, and the rest wait.'
       : 'Nothing is built yet.';
+  const banner = updating
+    ? `<div class="card" role="status"><div class="row"><span class="spin"></span><b>Updating the plan with your answers</b></div>
+        <div>The Product Manager and the Lead are planning the stories you answered. It can take a few minutes.</div>
+        <div class="small muted">You can reload this page; the work goes on without starting a second run.</div></div>`
+    : held.length && !open.length && failed.length
+      ? alertCard('Updating the plan failed', failed[failed.length - 1])
+        + `<div class="row"><button type="button" class="btn primary" data-welcome-replan="${esc(p.id)}">Try again</button></div>`
+      : held.length && !open.length
+        ? `<div class="card" role="status"><b>Every question is answered</b>
+            <div>Update the plan with your answers to finish it before applying.</div>
+            <div class="row"><button type="button" class="btn primary" data-welcome-replan="${esc(p.id)}">Update the plan</button></div></div>`
+        : '';
+  const canApply = p.state !== 'applied' && !held.length && !updating;
   return `<p style="margin:0">${built} These are the stories, starting with the foundation the others are built on.</p>
+    ${banner}
     ${w.plan.stories.map((s) => `<section class="card" data-key="story-${esc(s.n)}"><h2>${esc(s.n)}. ${esc(s.title)}</h2>
       ${(s.criteria || []).length ? `<ul style="margin:0;padding-left:18px">${s.criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
       ${!s.question ? '' : s.question.answer
-        ? `<div><b>You answered:</b> ${esc(s.question.answer)}. It waits to be planned again.</div>`
-        : `<div><b>It waits for your answer:</b> ${esc(s.question.text)}</div>`}</section>`).join('')}
-    <div class="row"><a class="btn" href="#/floor">Open the board</a></div>`;
+        ? `<div><b>${esc(s.question.text)}</b></div>
+          <div><b>You answered:</b> ${esc(s.question.answer)}.${updating ? '' : ' It waits to be planned again.'}</div>`
+        : `<div><b>It waits for your answer:</b> ${esc(s.question.text)}</div>
+          ${answerForm(s.question, { note: 'recommended', rows: 2 })}`}</section>`).join('')}
+    ${open.length ? '<p class="small muted" style="margin:0">Answer the questions above to finish the plan before applying it.</p>' : ''}
+    <div class="row">${canApply ? `<button type="button" class="btn primary" data-welcome-apply="${esc(p.id)}">Apply the plan</button>` : ''}
+      <a class="btn${p.state === 'applied' ? ' primary' : ''}" href="#/floor">Open the board</a></div>`;
+}
+
+async function submitAnswer(qid, answer, button, keepOnError) {
+  // The repository selector changes before the old Welcome controls disappear.
+  if (route()[0] === 'welcome' && S.welcome?.path !== S.repo) return;
+  const r = await run('hall answer', { args: ['answer', qid, '--', answer], button, keepOnError, noRefresh: true });
+  // Welcome shows every question at once: keep what is typed for the others.
+  const keep = route()[0] === 'welcome';
+  if (!r || errorOf(r)) {
+    if (!keepOnError) { draw(keep); sidebar(); }
+    return;
+  }
+  await draw(keep);
+  if (route()[0] === 'welcome') {
+    if (welcomeReadyToReplan(S.welcome)) replanWelcome(S.welcome.plan.id);
+  } else {
+    sidebar();
+  }
+}
+
+async function replanWelcome(id) {
+  if (S.welcome?.path !== S.repo || S.replanning === id) return;
+  S.replanning = id;
+  draw(true);
+  const r = await hall(['plan', 'again', id]);
+  S.replanning = null;
+  const e = errorOf(r);
+  // Another run (the daemon, or an earlier tab) already has it: just follow it.
+  if (e && e.code !== 'WRONG_STATE') toast(`${e.code}: ${e.message}`, true);
+  if (route()[0] === 'welcome') draw(true);
+}
+
+async function applyWelcome(id, btn) {
+  if (S.welcome?.path !== S.repo || S.applying) return;
+  S.applying = true;
+  const r = await run(`hall plan apply ${id}`, { args: ['plan', 'apply', id], button: btn, noRefresh: true });
+  S.applying = false;
+  if (!r || errorOf(r)) return;
+  location.hash = '#/floor';
 }
 
 async function sendWelcome(call, btn) {
@@ -1606,7 +1693,7 @@ document.addEventListener('click', async (ev) => {
   const ansBtn = t.closest('[data-answer]');
   if (ansBtn) {
     ev.preventDefault();
-    await run('hall answer', { args: ['answer', ansBtn.dataset.qid, '--', ansBtn.dataset.answer], button: ansBtn });
+    await submitAnswer(ansBtn.dataset.qid, ansBtn.dataset.answer, ansBtn, false);
     return;
   }
   const runBtn = t.closest('[data-run]');
@@ -1654,6 +1741,10 @@ document.addEventListener('click', async (ev) => {
   }
   const again = t.closest('[data-welcome-retry]');
   if (again) { sendWelcome(async () => await api('/api/welcome', { retry: true }), again); return; }
+  const replanBtn = t.closest('[data-welcome-replan]');
+  if (replanBtn) { replanWelcome(replanBtn.dataset.welcomeReplan); return; }
+  const applyBtn = t.closest('[data-welcome-apply]');
+  if (applyBtn) { await applyWelcome(applyBtn.dataset.welcomeApply, applyBtn); return; }
   if (t.closest('[data-refresh]')) { draw(); return; }
   const up = t.closest('[data-update]');
   if (up) update(up);
@@ -1701,7 +1792,7 @@ document.addEventListener('submit', async (ev) => {
   if (kind === 'libsearch') { S.libq = String(new FormData(form).get('q') || '').trim(); draw(); }
   if (kind === 'answer') {
     const text = String(new FormData(form).get('answer') || '').trim();
-    if (text) await run('hall answer', { args: ['answer', form.dataset.qid, '--', text], button: form.querySelector('button'), keepOnError: true });
+    if (text) await submitAnswer(form.dataset.qid, text, form.querySelector('button'), true);
   }
 });
 
@@ -1726,6 +1817,7 @@ setInterval(() => {
   const [view, , tab] = route();
   if (view === 'welcome') {
     if (WORKING.has((S.welcome || {}).state) && Date.now() - S.lastTick >= WELCOME_EVERY) draw(true);
+    else if (welcomePending(S.welcome) && Date.now() - S.lastTick >= WELCOME_EVERY) draw(true);
     return;
   }
   if (!S.refresh) return;

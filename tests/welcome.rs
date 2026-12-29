@@ -46,6 +46,31 @@ fn steps(first: &[&str]) -> Value {
     ])
 }
 
+/// Initial planning with one held question, followed by replanning steps
+/// (whose PM runs `replan_first` first).
+fn questioned(replan_first: &[&str]) -> Value {
+    let mut held = story("Share by link");
+    held["criteria"] = json!([]);
+    held["question"] = json!("By link or by email?");
+    held["options"] = json!(["Link", "Email"]);
+    held["default"] = json!("Link");
+    json!([
+        {"role": "pm", "structured": {"stories": [story("Keep recipes"), held]}},
+        {"role": "intake", "structured": {"decisions": [
+            {"stories": [2], "decision": "new", "target": "", "after": [], "paths": [],
+             "estimate_lines": 40, "approach": "", "reason": "it fits"},
+            {"stories": [3], "decision": "new", "target": "", "after": [], "paths": [],
+             "estimate_lines": 40, "approach": "", "reason": "waits"}
+        ]}},
+        {"role": "pm", "run": replan_first,
+         "structured": {"stories": [story("Share by email")]}},
+        {"role": "intake", "structured": {"decisions": [
+            {"stories": [1], "decision": "new", "target": "", "after": [], "paths": [],
+             "estimate_lines": 30, "approach": "", "reason": "it fits"}
+        ]}},
+    ])
+}
+
 fn serve(env: &Env, steps: Value) -> Web {
     let script = env.script(steps);
     let runner = format!("fake:{}", script.display());
@@ -404,7 +429,384 @@ fn the_page_asks_shows_progress_and_the_stories() {
         "w.plan.state === 'applied' ?",
         "(w.plan.applied || []).length ?",
         "s.question.answer",
+        // Questions, replanning and applying on Welcome.
+        "answerForm(s.question, { note: 'recommended', rows: 2 })",
+        "data-welcome-replan=",
+        "data-welcome-apply=",
+        "location.hash = '#/floor';",
     ] {
         assert!(js.contains(needle), "app.js lost `{needle}`");
     }
+}
+
+#[test]
+fn questions_can_be_answered_reloaded_and_update_the_plan() {
+    let env = env();
+    let web = serve(&env, questioned(&[]));
+    post(&web, json!({ "name": "box", "brief": BRIEF }));
+    let v = wait_for(&web, "planned");
+    let q = &v["plan"]["stories"][2]["question"];
+    assert_eq!(q["text"], "By link or by email?", "{v}");
+    assert_eq!(q["options"], json!(["Link", "Email"]), "{v}");
+    assert_eq!(q["default"], "Link", "{v}");
+    assert_eq!(q["answer"], Value::Null, "{v}");
+    assert!(!v["plan"]["held"].as_array().unwrap().is_empty(), "{v}");
+    let qid = q["qid"].as_str().unwrap().to_string();
+    let repo = p(&root(&env).join("box"));
+
+    // Reloading while questions are open shows the same and runs nothing.
+    let calls = env.fake_calls().len();
+    assert_eq!(ask(&web), v);
+    let again = start_in(&env, &env.root, &[]);
+    assert_eq!(ask(&again), v);
+    assert_eq!(env.fake_calls().len(), calls);
+
+    // Answer through /api/run, reload, then update the plan through /api/run.
+    let (code, r) = web.run(&repo, &["answer", &qid, "--", "Email"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    assert_eq!(r["reply"]["answer"], "Email", "{r}");
+    let answered = ask(&web);
+    assert_eq!(answered["state"], "planned", "{answered}");
+    let q = &answered["plan"]["stories"][2]["question"];
+    assert_eq!(q["answer"], "Email", "{answered}");
+    assert_eq!(env.fake_calls().len(), calls);
+
+    let (code, r) = web.run(&repo, &["plan", "again", "P-0001"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    let updated = ask(&web);
+    assert_eq!(updated["state"], "planned", "{updated}");
+    assert!(updated["plan"].get("held").is_none(), "{updated}");
+    let story = &updated["plan"]["stories"][2];
+    assert_eq!(story["title"], "Share by email");
+    assert_eq!(story["criteria"], json!(["Share by email works"]));
+    assert!(story.get("question").is_none(), "{updated}");
+    let after = env.fake_calls().len();
+    assert_eq!(after, calls + 2);
+
+    // Repeating plan again starts no second run.
+    let (code, r) = web.run(&repo, &["plan", "again", "P-0001"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    assert_eq!(env.fake_calls().len(), after);
+}
+
+#[cfg(unix)]
+#[test]
+fn reloading_while_the_plan_is_updating_shows_it_and_starts_no_second_run() {
+    let env = env();
+    let go = env.root.join("go");
+    let wait = format!("while [ ! -f '{}' ]; do sleep 0.05; done", p(&go));
+    let web = serve(&env, questioned(&[&wait]));
+    post(&web, json!({ "name": "box", "brief": BRIEF }));
+    let v = wait_for(&web, "planned");
+    let question = &v["plan"]["stories"][2]["question"];
+    let qid = question["qid"].as_str().unwrap().to_string();
+    let repo = p(&root(&env).join("box"));
+    let (code, r) = web.run(&repo, &["answer", &qid, "--", "Email"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+
+    std::thread::scope(|s| {
+        let replan = s.spawn(|| web.run(&repo, &["plan", "again", "P-0001"]));
+        let updating = wait_for(&web, "replanning");
+        let q = &updating["plan"]["stories"][2]["question"];
+        assert_eq!(q["answer"], "Email", "{updating}");
+        let stories = updating["plan"]["stories"].as_array().unwrap();
+        assert_eq!(stories.len(), 3);
+        assert!(opens_on_welcome(&web));
+
+        // Another hall web sees the same updating plan and starts no second run.
+        let again = start_in(&env, &env.root, &[]);
+        assert_eq!(ask(&again), updating);
+        let (code, dup) = web.run(&repo, &["plan", "again", "P-0001"]);
+        assert_eq!(code, 200, "{dup}");
+        assert_ne!(dup["exit"], 0, "{dup}");
+        assert_eq!(dup["reply"]["error"]["code"], "WRONG_STATE", "{dup}");
+        let retry = post(&web, json!({ "retry": true })).1;
+        assert_eq!(retry["state"], "replanning");
+
+        std::fs::write(&go, "").unwrap();
+        let (code, r) = replan.join().unwrap();
+        assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    });
+
+    let updated = wait_for(&web, "planned");
+    assert!(updated["plan"].get("held").is_none(), "{updated}");
+    let story = &updated["plan"]["stories"][2];
+    assert_eq!(story["title"], "Share by email");
+    assert_eq!(env.fake_calls().len(), 4, "no second replan run");
+}
+
+#[test]
+fn applying_a_plan_through_the_web_runs_once_even_concurrently() {
+    let env = env();
+    let web = serve(&env, steps(&[]));
+    post(&web, json!({ "name": "box", "brief": BRIEF }));
+    wait_for(&web, "planned");
+    let repo = p(&root(&env).join("box"));
+
+    let (a, b) = std::thread::scope(|s| {
+        let first = s.spawn(|| web.run(&repo, &["plan", "apply", "P-0001"]));
+        let second = s.spawn(|| web.run(&repo, &["plan", "apply", "P-0001"]));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!((a.0, a.1["exit"].as_i64()), (200, Some(0)), "{a:?}");
+    assert_eq!((b.0, b.1["exit"].as_i64()), (200, Some(0)), "{b:?}");
+    let c1 = a.1["reply"]["changed"].as_bool();
+    let c2 = b.1["reply"]["changed"].as_bool();
+    assert_ne!(c1, c2, "{a:?} {b:?}");
+    assert!(c1 == Some(true) || c2 == Some(true), "{a:?} {b:?}");
+
+    let (code, third) = web.run(&repo, &["plan", "apply", "P-0001"]);
+    assert_eq!((code, third["exit"].as_i64()), (200, Some(0)), "{third}");
+    assert_eq!(third["reply"]["changed"], false, "{third}");
+
+    let (code, list) = web.run(&repo, &["status", "--open"]);
+    assert_eq!((code, list["exit"].as_i64()), (200, Some(0)), "{list}");
+    let items = list["reply"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{list}");
+    assert!(!opens_on_welcome(&web));
+}
+
+#[test]
+fn welcome_to_an_accepted_story_uses_only_the_web_api() {
+    let env = env();
+    let mut steps = questioned(&[]);
+    steps.as_array_mut().unwrap().extend([
+        json!({"role": "architect", "structured": {
+            "stack": "HTML", "note": "A static recipe site."
+        }}),
+        json!({
+            "role": "builder",
+            "files": {"app.txt": "hello\n"},
+            "run": [
+                "git add app.txt",
+                "git commit -qm \"feat: start the app\"",
+                "{hall} propose-ready --summary Built. --tested \"It starts.\""
+            ]
+        }),
+        json!({"role": "reviewer", "structured": {
+            "summary": "Looks good.", "findings": [], "prior": [], "learnings": []
+        }}),
+    ]);
+    let runner = format!("fake:{}", env.script(steps).display());
+    // Advance only the workers' clock past the Builder's one-minute grace period.
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let web = start_in(
+        &env,
+        &env.root,
+        &[
+            ("HALL_RUNNER", &runner),
+            ("HALL_WORKER_NOW", &now.to_string()),
+            ("HALL_DAEMON_POLL", "200ms"),
+            ("HALL_DAEMON_SERVICE_DRY", "1"),
+        ],
+    );
+    post(&web, json!({ "name": "box", "brief": BRIEF }));
+    let v = wait_for(&web, "planned");
+    let dir = root(&env).join("box");
+    let repo = p(&dir);
+    let question = &v["plan"]["stories"][2]["question"];
+    let qid = question["qid"].as_str().unwrap().to_string();
+
+    // Every human step goes through hall web, including starting the daemon.
+    let (code, r) = web.run(&repo, &["answer", &qid, "--", "Email"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    let (code, r) = web.run(&repo, &["plan", "again", "P-0001"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    let (code, r) = web.run(&repo, &["plan", "apply", "P-0001"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    assert_eq!(r["reply"]["changed"], true, "{r}");
+    assert!(!opens_on_welcome(&web));
+
+    let (code, r) = web.run(&repo, &["status", "--open"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    let id = r["reply"]["items"][0]["id"].as_str().unwrap().to_string();
+
+    let (code, r) = web.run(&repo, &["start", &id]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    let (code, r) = web.run(&repo, &["daemon", "start"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let (_, history) = web.run(&repo, &["history"]);
+        if history["reply"]["items"][0]["delivered"] == "merged" {
+            break;
+        }
+        hallmark::daemon::nap(Duration::from_millis(200));
+    }
+    let (code, stopped) = web.run(&repo, &["daemon", "stop"]);
+    assert_eq!(
+        (code, stopped["exit"].as_i64()),
+        (200, Some(0)),
+        "{stopped}"
+    );
+    assert_eq!(r["reply"]["running"], true, "{r}");
+    let calls = env.fake_calls();
+    assert!(calls.iter().any(|c| c["role"] == "builder"), "{calls:?}");
+    assert!(calls.iter().any(|c| c["role"] == "reviewer"), "{calls:?}");
+    // Git for Windows checks the merged file out with CRLF line endings.
+    let app = std::fs::read_to_string(dir.join("app.txt")).unwrap();
+    assert_eq!(app.lines().collect::<Vec<_>>(), ["hello"]);
+
+    let (code, r) = web.run(&repo, &["history"]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    assert_eq!(r["reply"]["items"][0]["id"], id, "{r}");
+    assert_eq!(r["reply"]["items"][0]["delivered"], "merged", "{r}");
+
+    let (code, r) = web.run(&repo, &["accept", &id]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    assert_eq!(r["reply"]["changed"], true, "{r}");
+    let (code, r) = web.run(&repo, &["status", &id]);
+    assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
+    assert!(r["reply"]["accepted"]["at"].is_string(), "{r}");
+}
+
+fn run_node(args: &[&str]) {
+    let result = std::process::Command::new("node").args(args).output();
+    if let Err(e) = &result
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return;
+    }
+    let output = result.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn welcome_page_actions() {
+    run_node(&["tests/welcome.js"]);
+}
+
+#[test]
+fn the_welcome_page_renders_questions_updates_and_applies() {
+    let js = include_str!("../src/web/assets/app.js");
+    let section = |a: &str, b: &str| js.split_once(a).unwrap().1.split_once(b).unwrap().0;
+    let script = format!(
+        "const esc = (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({{'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}}[c]));\n\
+         const WEB{}\n\
+         function split{}\n\
+         function said{}\n\
+         function answerForm{}\n\
+         const WORKING{}\n{}",
+        section("const WEB", "// Readers:"),
+        section("function split", "function toast"),
+        section("function said", "// Runs an offered"),
+        section("function answerForm", "async function explain"),
+        section("const WORKING", "async function sendWelcome"),
+        r#"
+const assert = require('node:assert/strict');
+const S = { welcome: null, replanning: null, applying: false };
+const location = { hash: '#/welcome' };
+const calls = [];
+let pendingApply = null;
+const errorOf = (r) => (r && r.reply && r.reply.error) || null;
+const toast = () => {};
+const route = () => (location.hash.replace(/^#\/?/, '') || 'floor').split('/');
+const draws = [];
+const draw = async (auto) => { draws.push(auto); };
+const sidebar = () => {};
+const hall = async (args) => {
+  calls.push(args);
+  if (args[0] === 'plan' && args[1] === 'apply') {
+    return new Promise((res) => { pendingApply = () => res({ exit: 0, reply: { changed: true, plan: { id: args[2] } } }); });
+  }
+  return { exit: 0, reply: { ok: true } };
+};
+const run = async (_cmd, opts) => hall(opts.args);
+
+assert.equal(runnable('hall plan apply P-0001'), true);
+assert.equal(runnable('hall plan again P-0001'), true);
+assert.equal(runnable('hall plan prioritize H-0001 now'), true);
+assert.equal(runnable('hall plan P-0001'), false);
+assert.equal(runnable('hall plan --open'), false);
+assert.equal(said({ changed: true, plan: { id: 'P-0001' } }), 'Applied P-0001');
+assert.equal(said({ changed: false, plan: { id: 'P-0001' } }), 'P-0001 was already applied');
+
+const openPlan = {
+  state: 'planned',
+  plan: {
+    id: 'P-0001',
+    state: 'proposed',
+    held: [{ decision: 2, questions: ['Q-1'] }],
+    stories: [
+      { n: 1, title: 'Foundation', criteria: ['Boots'] },
+      { n: 2, title: 'Share', criteria: [], question: { qid: 'Q-1', text: 'By link or by email?', options: ['Link', 'Email'], default: 'Link', answer: null } },
+    ],
+  },
+};
+const htmlOpen = welcomePlan(openPlan);
+assert(htmlOpen.includes('By link or by email?'));
+assert(htmlOpen.includes('data-answer="Link"'));
+assert(htmlOpen.includes('data-answer="Email"'));
+assert(htmlOpen.includes('>recommended<'));
+assert(htmlOpen.includes('data-form="answer" data-key="answer-Q-1"'));
+assert(!htmlOpen.includes('data-welcome-apply'));
+
+// A recommended answer to a question without options is still shown.
+const [foundation, share] = openPlan.plan.stories;
+const freeText = { ...share, question: { qid: 'Q-1', text: 'What name?', default: 'Recipe box', answer: null } };
+const htmlFree = welcomePlan({ ...openPlan, plan: { ...openPlan.plan, stories: [foundation, freeText] } });
+assert(htmlFree.includes('Recommended: Recipe box'));
+assert(htmlFree.includes('data-form="answer" data-key="answer-Q-1"'));
+assert(!htmlFree.includes('data-answer='));
+
+const updatingPlan = {
+  state: 'replanning',
+  plan: {
+    id: 'P-0001',
+    state: 'proposed',
+    held: [{ decision: 2, questions: ['Q-1'] }],
+    stories: [
+      { n: 1, title: 'Foundation', criteria: ['Boots'] },
+      { n: 2, title: 'Share', criteria: [], question: { qid: 'Q-1', text: 'By link or by email?', options: ['Link', 'Email'], default: 'Link', answer: 'Email' } },
+    ],
+  },
+};
+const htmlUpdating = welcomePlan(updatingPlan);
+assert(htmlUpdating.includes('role="status"'));
+assert(htmlUpdating.includes('Updating the plan with your answers'));
+assert(htmlUpdating.includes('By link or by email?'));
+assert(htmlUpdating.includes('Email'));
+assert(!htmlUpdating.includes('data-welcome-apply'));
+assert(WORKING.has('replanning'));
+
+const readyPlan = {
+  state: 'planned',
+  plan: {
+    id: 'P-0001',
+    state: 'proposed',
+    held: [],
+    stories: [
+      { n: 1, title: 'Foundation', criteria: ['Boots'] },
+      { n: 2, title: 'Share by email', criteria: ['Sends email'] },
+    ],
+  },
+};
+const htmlReady = welcomePlan(readyPlan);
+assert(htmlReady.includes('data-welcome-apply="P-0001"'));
+
+(async () => {
+  S.repo = '/a';
+
+  // Redrawing after an answer keeps what is typed for the other questions.
+  S.welcome = { ...openPlan, path: S.repo };
+  await submitAnswer('Q-1', 'Email', null, true);
+  await submitAnswer('Q-1', 'Email', null, false);
+  assert.deepEqual(draws, [true, true]);
+  calls.length = 0;
+
+  S.welcome = { ...readyPlan, path: S.repo };
+  const first = applyWelcome('P-0001', null);
+  const second = applyWelcome('P-0001', null);
+  assert.equal(calls.length, 1);
+  pendingApply();
+  await Promise.all([first, second]);
+  assert.equal(location.hash, '#/floor');
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"#
+    );
+    run_node(&["-e", &script]);
 }
