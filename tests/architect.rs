@@ -1017,6 +1017,98 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
 }
 
 #[test]
+fn foundation_layout_ignores_ancillary_root_files_and_docs_and_allows_split_dirs() {
+    let project = Project::new("Family recipes in Node");
+    // Remove README.md from main so the branch can test a newly added root README.md.
+    git(&project.dir, &["rm", "-q", "README.md"]);
+    git(
+        &project.dir,
+        &["commit", "-qm", "chore: start without readme"],
+    );
+    git(&project.wt, &["reset", "--hard", "main"]);
+    project.passes(json!([picks("Node")]), 1);
+    let wt = &project.wt;
+
+    let propose = || {
+        project.env.hall(
+            wt,
+            &[
+                "propose-ready",
+                "--allow-foundation-gates",
+                "--summary",
+                "Scaffolded the stack.",
+                "--tested",
+                "it starts and tests pass",
+            ],
+        )
+    };
+    let refuse = |needle: &str| {
+        let r = propose();
+        assert_ne!(r.code, 0, "expected refusal for {needle}: {}", r.stdout);
+        let msg = r.json["error"]["message"]
+            .as_str()
+            .unwrap_or(&r.stdout)
+            .to_lowercase();
+        assert!(msg.contains(needle), "expected `{needle}` in `{msg}`");
+        assert_eq!(project.state("H-0001"), "development");
+    };
+    let commit = |msg: &str| {
+        git(wt, &["add", "-A"]);
+        git(wt, &["commit", "-qm", msg]);
+    };
+    let write_cfg = |gates: &[&str]| {
+        std::fs::write(
+            wt.join(".hallmark.toml"),
+            foundation_config(gates, &["registry.npmjs.org"]),
+        )
+        .unwrap();
+    };
+
+    // Only hidden files and docs (no project files at all): refused.
+    std::fs::write(wt.join(".editorconfig"), "root = true\n").unwrap();
+    std::fs::create_dir_all(wt.join("docs")).unwrap();
+    std::fs::write(wt.join("docs/guide.md"), "# Guide\n").unwrap();
+    write_cfg(&["echo ok 1 - app"]);
+    commit("chore: hidden files and docs only");
+    refuse("repository root");
+
+    // Wrapped project accompanied by docs/guide.md: refused (docs/ does not
+    // count as a second top-level project directory).
+    std::fs::create_dir_all(wt.join("myapp/tests")).unwrap();
+    std::fs::write(wt.join("myapp/package.json"), "{}\n").unwrap();
+    std::fs::write(wt.join("myapp/tests/app.test.js"), "ok\n").unwrap();
+    write_cfg(&["cd myapp && echo ok 1 - app"]);
+    commit("chore: wrapped project with docs");
+    refuse("repository root");
+
+    // Wrapped project with a newly added root README.md: refused (ancillary
+    // root metadata must not hide a generator's wrapper directory).
+    git(wt, &["rm", "-q", "docs/guide.md"]);
+    std::fs::write(wt.join("README.md"), "# App\n").unwrap();
+    commit("chore: wrapped project with root readme");
+    refuse("repository root");
+
+    // Same with a root LICENSE file.
+    git(wt, &["rm", "-q", "README.md"]);
+    std::fs::write(wt.join("LICENSE"), "MIT\n").unwrap();
+    commit("chore: wrapped project with root license");
+    refuse("repository root");
+
+    // Project files split across src/ and tests/ with no root project file:
+    // accepted.
+    git(wt, &["rm", "-rq", "myapp", "LICENSE", ".editorconfig"]);
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    std::fs::create_dir_all(wt.join("tests")).unwrap();
+    std::fs::write(wt.join("src/index.js"), "export const ok = true;\n").unwrap();
+    std::fs::write(wt.join("tests/app.test.js"), "ok\n").unwrap();
+    write_cfg(&["echo ok 1 - split"]);
+    commit("feat: split across src and tests");
+    let good = propose();
+    assert_eq!(good.code, 0, "{}", good.stdout);
+    assert_eq!(project.state("H-0001"), "checks");
+}
+
+#[test]
 fn after_foundation_merges_later_items_use_its_gates_and_registries() {
     let project = Project::new("Family recipes in SvelteKit.");
     let gate = SMOKE;

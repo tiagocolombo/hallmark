@@ -561,10 +561,9 @@ pub fn check_foundation(
         }
     }
 
-    // Ignore metadata and docs when checking for a generator's wrapper directory.
-    let mut project = added
-        .iter()
-        .filter(|f| !f.starts_with('.') && !f.starts_with("docs/"));
+    // Ignore metadata, docs and ancillary root files when checking for a
+    // generator's wrapper directory.
+    let mut project = added.iter().filter(|f| !is_ancillary(f));
     let Some(first) = project.next() else {
         return Err(no_root());
     };
@@ -812,6 +811,33 @@ fn ls_tree_files(wt: &Path, rev: &str) -> Result<Vec<String>> {
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect())
+}
+
+fn is_ancillary(path: &str) -> bool {
+    if path.starts_with('.') || path.starts_with("docs/") {
+        return true;
+    }
+    if path.contains('/') {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or(&lower);
+    matches!(
+        stem,
+        "readme"
+            | "license"
+            | "licence"
+            | "copying"
+            | "notice"
+            | "changelog"
+            | "contributing"
+            | "authors"
+            | "code_of_conduct"
+            | "security"
+    ) || stem.starts_with("license-")
+        || stem.starts_with("license_")
+        || stem.starts_with("licence-")
+        || stem.starts_with("licence_")
 }
 
 fn is_test_dir(dir: &str) -> bool {

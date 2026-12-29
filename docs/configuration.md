@@ -451,7 +451,8 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   [a toolchain in the sandbox](#a-toolchain-in-the-sandbox)).
   `hall propose-ready`
   checks all of those before the foundation can be proposed. Hall ignores
-  dotfiles, hidden directories and `docs/` when checking the layout. It refuses
+  dotfiles, hidden directories, `docs/` and ancillary root files such as
+  `README` and `LICENSE` when checking the layout. It refuses
   a project if all remaining new files are under one top-level directory or
   there are none. One gate must print which
   or how many tests passed, not counting skipped ones. It must rerun them every
