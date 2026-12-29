@@ -1119,7 +1119,6 @@ async function submitNew(form) {
   S.running++;
   const r = await hall(args);
   S.running--;
-  if (args[0] === 'daemon') S.daemon = null;
   if (errorOf(r)) { out.innerHTML = failure(r, command(args)); return; }
   const x = r.reply;
   const kids = x.children || [];
@@ -1381,11 +1380,13 @@ async function submitAnswer(qid, answer, button, keepOnError) {
   // The repository selector changes before the old Welcome controls disappear.
   if (route()[0] === 'welcome' && S.welcome?.path !== S.repo) return;
   const r = await run('hall answer', { args: ['answer', qid, '--', answer], button, keepOnError, noRefresh: true });
+  // Welcome shows every question at once: keep what is typed for the others.
+  const keep = route()[0] === 'welcome';
   if (!r || errorOf(r)) {
-    if (!keepOnError) { draw(); sidebar(); }
+    if (!keepOnError) { draw(keep); sidebar(); }
     return;
   }
-  await draw();
+  await draw(keep);
   if (route()[0] === 'welcome') {
     if (welcomeReadyToReplan(S.welcome)) replanWelcome(S.welcome.plan.id);
   } else {
@@ -1396,13 +1397,13 @@ async function submitAnswer(qid, answer, button, keepOnError) {
 async function replanWelcome(id) {
   if (S.welcome?.path !== S.repo || S.replanning === id) return;
   S.replanning = id;
-  draw();
+  draw(true);
   const r = await hall(['plan', 'again', id]);
   S.replanning = null;
   const e = errorOf(r);
   // Another run (the daemon, or an earlier tab) already has it: just follow it.
   if (e && e.code !== 'WRONG_STATE') toast(`${e.code}: ${e.message}`, true);
-  if (route()[0] === 'welcome') draw();
+  if (route()[0] === 'welcome') draw(true);
 }
 
 async function applyWelcome(id, btn) {

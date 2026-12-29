@@ -705,7 +705,8 @@ let pendingApply = null;
 const errorOf = (r) => (r && r.reply && r.reply.error) || null;
 const toast = () => {};
 const route = () => (location.hash.replace(/^#\/?/, '') || 'floor').split('/');
-const draw = async () => {};
+const draws = [];
+const draw = async (auto) => { draws.push(auto); };
 const sidebar = () => {};
 const hall = async (args) => {
   calls.push(args);
@@ -744,6 +745,14 @@ assert(htmlOpen.includes('>recommended<'));
 assert(htmlOpen.includes('data-form="answer" data-key="answer-Q-1"'));
 assert(!htmlOpen.includes('data-welcome-apply'));
 
+// A recommended answer to a question without options is still shown.
+const [foundation, share] = openPlan.plan.stories;
+const freeText = { ...share, question: { qid: 'Q-1', text: 'What name?', default: 'Recipe box', answer: null } };
+const htmlFree = welcomePlan({ ...openPlan, plan: { ...openPlan.plan, stories: [foundation, freeText] } });
+assert(htmlFree.includes('Recommended: Recipe box'));
+assert(htmlFree.includes('data-form="answer" data-key="answer-Q-1"'));
+assert(!htmlFree.includes('data-answer='));
+
 const updatingPlan = {
   state: 'replanning',
   plan: {
@@ -781,6 +790,14 @@ assert(htmlReady.includes('data-welcome-apply="P-0001"'));
 
 (async () => {
   S.repo = '/a';
+
+  // Redrawing after an answer keeps what is typed for the other questions.
+  S.welcome = { ...openPlan, path: S.repo };
+  await submitAnswer('Q-1', 'Email', null, true);
+  await submitAnswer('Q-1', 'Email', null, false);
+  assert.deepEqual(draws, [true, true]);
+  calls.length = 0;
+
   S.welcome = { ...readyPlan, path: S.repo };
   const first = applyWelcome('P-0001', null);
   const second = applyWelcome('P-0001', null);
