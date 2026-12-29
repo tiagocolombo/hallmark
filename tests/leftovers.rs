@@ -210,13 +210,14 @@ fn the_next_run_finishes_what_a_run_left_however_it_ended() {
 }
 
 #[test]
-fn a_report_that_says_incomplete_leaves_its_edits_to_the_next_run() {
+fn an_incomplete_report_without_claims_leaves_its_edits_to_the_next_run() {
     for engine in ["codex", "antigravity"] {
         let env = Env::initialized();
         set_config(&env, "roles.fix.engine", &format!(r#""{engine}""#));
         let report = |complete: bool| {
+            let fixed = if complete { vec!["F1"] } else { vec![] };
             json!({"complete": complete, "files": ["retry.rs"], "summary": "fix: lock",
-                   "fixed": ["F1"], "disputed": []})
+                   "fixed": fixed, "disputed": []})
         };
         let (id, wt) = left(&env, json!({"structured": report(false)}));
         assert_eq!(events(&env, &id, "run_failed").len(), 1, "{engine}");
