@@ -2,7 +2,8 @@
 
 Status: Accepted, 2026-12-29. Amends 0019 and 0030: uncommitted changes in an
 item's worktree no longer always stop the fixer and the Delivery office.
-Amends 0031: a CI fix that is already on the branch goes to review.
+Also amends 0030 and 0031. When the branch is ahead of the PR, a run addressing
+PR comments or CI failures goes to review even if it commits nothing.
 
 ## Context
 
@@ -34,9 +35,10 @@ the PR. The next run rightly changed nothing, and "changed nothing" held it.
   uncommitted then counts as the run's, for that review round. A rebase it left
   half done is started again.
 - **A rebase waits for a clean worktree**, so a run finishes the edits first.
-- **A CI fix run that changes nothing** sends the item to review when the branch
-  is ahead of the PR: the PR's head is an ancestor of the branch's. A branch
-  behind or diverged holds the item, as does one with nothing new.
+- **A run addressing CI failures or PR comments that commits nothing** sends
+  the item to review when the branch is ahead of the PR. The PR's head must
+  be an ancestor of a newer branch head. A branch behind or diverged holds
+  the item, as does one with nothing new.
 
 Two failed runs in a row still hold the item, so a run that can't finish its
 own edits reaches you.

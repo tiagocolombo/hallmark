@@ -363,6 +363,11 @@ fn a_refused_retry_does_not_consume_the_refused_list() {
         &["retry", &id, "--tokens", "2M", "--reason", "wrong flag"],
     );
     assert_ne!(bad.code, 0, "{}", bad.stdout);
+    let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
+    let item = hall(&env).load_item(id.parse().unwrap()).unwrap();
+    let sorted = hallmark::leftovers::sort(&repo, &item).unwrap();
+    assert_eq!(sorted.theirs, ["README.md"]);
+    assert!(sorted.ours.is_empty());
     // A plain retry then hands over README.md as expected.
     let ok = env.hall(&env.repo, &["retry", &id, "--reason", "go on"]);
     assert_eq!(ok.code, 0, "{}", ok.stdout);
@@ -462,6 +467,13 @@ fn a_changed_submodule_is_recorded_and_handed_over() {
     let sorted = hallmark::leftovers::sort(&repo, &item).unwrap();
     assert_eq!(sorted.ours, ["vendor/lib"]);
     assert!(sorted.theirs.is_empty());
+
+    // The retry only handed over v2.
+    std::fs::write(sub_wt.join("lib.rs"), "v3\n").unwrap();
+    git(&sub_wt, &["commit", "-qam", "v3"]);
+    let sorted = hallmark::leftovers::sort(&repo, &item).unwrap();
+    assert_eq!(sorted.theirs, ["vendor/lib"]);
+    assert!(sorted.ours.is_empty());
 }
 
 #[test]
