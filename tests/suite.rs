@@ -62,6 +62,8 @@ mod usage_notify;
 mod web;
 mod welcome;
 mod words;
+#[cfg(unix)]
+mod workflow;
 
 /// Cargo doesn't look for test files itself any more (`autotests = false`):
 /// one that is missing above would never run.
@@ -84,21 +86,31 @@ fn every_test_file_is_in_a_program() {
     }
 }
 
-/// The Windows jobs name each test program (ADR 0094): one they leave out
+/// The sharded jobs name each test program: one they leave out
 /// would never run there.
 #[test]
 fn every_test_program_runs_on_windows() {
+    check_test_programs("windows");
+}
+
+#[test]
+fn every_test_program_runs_on_macos() {
+    check_test_programs("macos");
+}
+
+fn check_test_programs(os: &str) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
-    let start = ci.find("\n  windows-parts:").unwrap();
-    let words: Vec<&str> = ci[start..].split_whitespace().collect();
+    let parts = ci.split_once(&format!("\n  {os}-parts:")).unwrap().1;
+    let parts = parts.split_once(&format!("\n  {os}:")).unwrap().0;
+    let words: Vec<&str> = parts.split_whitespace().collect();
     let manifest: toml::Value = toml::from_str(&manifest).unwrap();
     for t in manifest["test"].as_array().unwrap() {
         let name = t["name"].as_str().unwrap();
         assert!(
             words.windows(2).any(|w| w == ["--test", name]),
-            "add `--test {name}` to the Windows part 3 in ci.yml"
+            "add `--test {name}` to {os}-parts in ci.yml"
         );
     }
 }
