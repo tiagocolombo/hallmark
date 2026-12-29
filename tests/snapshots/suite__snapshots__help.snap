@@ -673,7 +673,7 @@ expression: v
           "takes_value": true
         },
         {
-          "help": "What was done, for the human deciding. It becomes the What of the PR description",
+          "help": "What was done, for the human deciding. It becomes the What of the PR description. Required unless --foundation-head is given",
           "name": "summary",
           "required": false,
           "syntax": "--summary <summary>",

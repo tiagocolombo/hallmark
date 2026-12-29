@@ -494,7 +494,7 @@ pub struct ProposeReadyArgs {
     #[arg(long, requires = "allow_foundation_gates")]
     pub foundation_head: Option<String>,
     /// What was done, for the human deciding. It becomes the What of the PR
-    /// description.
+    /// description. Required unless --foundation-head is given.
     #[arg(long, required_unless_present = "foundation_head")]
     pub summary: Option<String>,
     /// Why the change is needed: the PR description's Why. Without it, the
