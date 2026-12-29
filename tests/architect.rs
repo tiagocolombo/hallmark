@@ -92,7 +92,9 @@ impl Project {
     }
 
     fn item_events(&self, id: &str, kind: &str) -> Vec<Value> {
-        let path = self.dir.join(format!(".git/hallmark/items/{id}/events.jsonl"));
+        let path = self
+            .dir
+            .join(format!(".git/hallmark/items/{id}/events.jsonl"));
         let text = std::fs::read_to_string(path).unwrap();
         text.lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -416,7 +418,11 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     // 8. Uncommitted edit to `.hallmark.toml` does not count.
     write_cfg(&["git --version"], &["registry.npmjs.org"]);
     let dirty = propose();
-    assert_eq!(dirty.json["error"]["code"], "DIRTY_WORKTREE", "{}", dirty.stdout);
+    assert_eq!(
+        dirty.json["error"]["code"], "DIRTY_WORKTREE",
+        "{}",
+        dirty.stdout
+    );
     assert_eq!(project.state("H-0001"), "development");
 
     // 9. No committed test file.
@@ -461,7 +467,13 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
     project.worker("assayer", json!([approve()]));
     assert_eq!(project.state("H-0001"), "hallmarked");
     let shipped = project.worker("shipper", json!([]));
-    assert!(shipped["what"].as_str().unwrap().contains("merged into main"), "{shipped}");
+    assert!(
+        shipped["what"]
+            .as_str()
+            .unwrap()
+            .contains("merged into main"),
+        "{shipped}"
+    );
     assert_eq!(project.state("H-0001"), "closed");
     assert!(project.dir.join("app.txt").is_file());
     assert!(project.dir.join("tests/smoke.test.txt").is_file());
@@ -499,9 +511,15 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
         .map(|t| t.as_str().unwrap())
         .collect();
     assert!(!tools.contains(&"Bash"), "{tools:?}");
-    assert!(tools.contains(&format!("Bash({gate}:*)").as_str()), "{tools:?}");
+    assert!(
+        tools.contains(&format!("Bash({gate}:*)").as_str()),
+        "{tools:?}"
+    );
     if !cfg!(windows) {
-        assert_eq!(run_settings(later)["sandbox"]["network"]["allowedDomains"], json!([reg]));
+        assert_eq!(
+            run_settings(later)["sandbox"]["network"]["allowedDomains"],
+            json!([reg])
+        );
     }
 
     // Assayer checks H-0002 with the foundation's merged gate and catches the
@@ -681,7 +699,10 @@ fn later_items_never_start_the_architect() {
             .collect();
         assert!(!tools.contains(&"Bash"), "{tools:?}");
         if !cfg!(windows) {
-            assert_eq!(run_settings(c)["sandbox"]["network"]["allowedDomains"], json!([]));
+            assert_eq!(
+                run_settings(c)["sandbox"]["network"]["allowedDomains"],
+                json!([])
+            );
         }
     }
     assert!(project.calls("architect").is_empty());
@@ -712,6 +733,9 @@ fn existing_repositories_never_start_the_architect() {
         .collect();
     assert!(!tools.contains(&"Bash"), "{tools:?}");
     if !cfg!(windows) {
-        assert_eq!(run_settings(c)["sandbox"]["network"]["allowedDomains"], json!([]));
+        assert_eq!(
+            run_settings(c)["sandbox"]["network"]["allowedDomains"],
+            json!([])
+        );
     }
 }

@@ -421,8 +421,10 @@ fn ls_tree_files(wt: &Path, rev: &str) -> Result<Vec<String>> {
 
 fn is_test_dir(dir: &str) -> bool {
     let d = dir.to_ascii_lowercase();
-    matches!(d.as_str(), "test" | "tests" | "__tests__" | "spec" | "specs")
-        || d.ends_with(".tests")
+    matches!(
+        d.as_str(),
+        "test" | "tests" | "__tests__" | "spec" | "specs"
+    ) || d.ends_with(".tests")
         || d.ends_with(".test")
 }
 
@@ -512,9 +514,15 @@ mod tests {
 
     #[test]
     fn valid_domain_accepts_bare_hostnames_and_rejects_wildcards_or_urls() {
-        assert_eq!(valid_domain("Registry.NPMJS.org"), Some("registry.npmjs.org".into()));
+        assert_eq!(
+            valid_domain("Registry.NPMJS.org"),
+            Some("registry.npmjs.org".into())
+        );
         assert_eq!(valid_domain("crates.io"), Some("crates.io".into()));
-        assert_eq!(valid_domain("files.pythonhosted.org"), Some("files.pythonhosted.org".into()));
+        assert_eq!(
+            valid_domain("files.pythonhosted.org"),
+            Some("files.pythonhosted.org".into())
+        );
         for bad in [
             "",
             " ",
@@ -542,7 +550,10 @@ mod tests {
             parse_registries(Some(&ok)),
             Ok(vec!["registry.npmjs.org".into(), "crates.io".into()])
         );
-        assert_eq!(parse_registries(Some(&serde_json::json!({"registries": []}))), Ok(vec![]));
+        assert_eq!(
+            parse_registries(Some(&serde_json::json!({"registries": []}))),
+            Ok(vec![])
+        );
         assert!(parse_registries(Some(&serde_json::json!({}))).is_err());
         assert!(
             parse_registries(Some(&serde_json::json!({"registries": ["*.npmjs.org"]}))).is_err()
