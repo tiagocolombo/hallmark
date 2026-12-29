@@ -75,6 +75,10 @@ pass.
   only with a concrete, checkable reason (the code path it describes can't
   happen because ..., the test at ... already covers it). "I disagree" is not
   a reason. The next review rules on every dispute.
+- If a finding asks for evidence no run here can produce, such as the time of
+  a CI job that only runs after the merge, dispute it too: say what is
+  missing, why it can't exist yet, and the closest evidence you have. Never
+  hold back the other fixes for it.
 - You can fix and dispute in one call:
   `hall fixed F1 F2 --dispute F3 --reason "..." --item <id>`.
 - `hall findings <id>` shows the open findings and failing checks again.

@@ -315,6 +315,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .args(args)
         .envs(git_env())
+        .env_remove("GIT_EDITOR")
         .output()
         .unwrap();
     assert!(

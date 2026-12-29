@@ -961,7 +961,10 @@ fn mediated_builder_honors_confirmation_and_rejects_changed_inputs() {
         let mut build = codex_build();
         match case {
             "ask" => build["structured"]["ask"] = json!(true),
-            "incomplete" => build["structured"]["complete"] = json!(false),
+            "incomplete" => {
+                build["structured"]["complete"] = json!(false);
+                build["structured"]["summary"] = json!(format!("Blocked\n  {}", "é".repeat(300)));
+            }
             "staged" => build["run"] = json!(["git add built"]),
             "head" => build["run"] = json!(["git commit --allow-empty -qm other"]),
             "branch" => build["run"] = json!(["git switch -c unrelated"]),
@@ -995,6 +998,12 @@ fn mediated_builder_honors_confirmation_and_rejects_changed_inputs() {
             _ => unreachable!(),
         }
         let step = pass(&env, &env.script(json!([build])));
+        if case == "incomplete" {
+            let failed = events(&env, &id, "run_failed");
+            let reason = failed[0]["reason"].as_str().unwrap();
+            let summary = reason.split_once("did not finish the change: ").unwrap().1;
+            assert_eq!(summary, format!("Blocked {}…", "é".repeat(231)));
+        }
         if case == "ask" {
             assert_eq!(state(&env, &id), "awaiting_you", "{step}");
             assert_eq!(events(&env, &id, "proposed_ready").len(), 1);

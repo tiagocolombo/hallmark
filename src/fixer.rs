@@ -272,6 +272,27 @@ fn said_to_fixer(repo: &Repo, id: ItemId, events: &[Event]) -> Result<()> {
     )
 }
 
+/// The writer and settlement must agree on which claims count before
+/// the writer commits any edits from an incomplete run.
+pub(crate) fn open_claims(report: FixReport, events: &[Event]) -> (Vec<String>, Vec<Dispute>) {
+    let ledger = Ledger::from_events(events);
+    let open: Vec<String> = ledger.open().iter().map(|t| t.finding.id.clone()).collect();
+    let fixed: Vec<String> = crate::commands::fix::split_ids(&report.fixed)
+        .into_iter()
+        .filter(|f| open.contains(f))
+        .collect();
+    let disputed = report
+        .disputed
+        .into_iter()
+        .map(|d| Dispute {
+            id: d.id.trim().to_ascii_uppercase(),
+            reason: d.reason,
+        })
+        .filter(|d| open.contains(&d.id) && !fixed.contains(&d.id) && !d.reason.trim().is_empty())
+        .collect();
+    (fixed, disputed)
+}
+
 /// After a run: the script decides whether the item is resubmitted.
 pub fn settle(repo: &Repo, id: ItemId, wt: &Path, report: Option<FixReport>) -> Result<Progress> {
     let item = repo.hall.load_item(id)?;
@@ -302,21 +323,7 @@ pub fn settle(repo: &Repo, id: ItemId, wt: &Path, report: Option<FixReport>) -> 
     // Claims about findings that aren't open are dropped rather than
     // failing the whole submission; the review settles the rest.
     let events = repo.hall.read_item(id)?;
-    let ledger = Ledger::from_events(&events);
-    let open: Vec<String> = ledger.open().iter().map(|t| t.finding.id.clone()).collect();
-    let fixed: Vec<String> = crate::commands::fix::split_ids(&report.fixed)
-        .into_iter()
-        .filter(|f| open.contains(f))
-        .collect();
-    let disputed: Vec<Dispute> = report
-        .disputed
-        .into_iter()
-        .map(|d| Dispute {
-            id: d.id.trim().to_ascii_uppercase(),
-            reason: d.reason,
-        })
-        .filter(|d| open.contains(&d.id) && !fixed.contains(&d.id) && !d.reason.trim().is_empty())
-        .collect();
+    let (fixed, disputed) = open_claims(report, &events);
     let failing = failing_checks(&events);
     if !moved && disputed.is_empty() {
         return failed(repo, id, nothing_reason(&failing, &summary));

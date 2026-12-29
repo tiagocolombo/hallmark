@@ -72,7 +72,9 @@ has a test that fails without the fix. A fix without one stays open.
 
 Dispute only when the finding is wrong, with a reason the reviewer can check:
 the code path can't happen (say why), an existing test already covers it
-(name it), or the repo's rules ask for exactly this. Disagreeing on taste is
+(name it), or the repo's rules ask for exactly this. Dispute it as well when
+it asks for evidence that can't exist before the merge: say what is missing
+and why, and give the closest evidence you have. Disagreeing on taste is
 not a dispute; fix it or leave a minor open. A disputed blocker or major
 still blocks until the reviewer withdraws it.
 

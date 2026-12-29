@@ -70,7 +70,7 @@ impl Writer {
             }
         };
         schema["properties"]["files"] = json!({"type":"array","items":{"type":"string"},"description":"Exact individual worktree-relative paths to commit, including deletions."});
-        schema["properties"]["complete"] = json!({"type":"boolean","description":"True only when ready to submit. False leaves all edits for a retry."});
+        schema["properties"]["complete"] = json!({"type":"boolean","description":"True only when ready to submit. False leaves all edits for a retry, unless a fix report names a finding it fixed or disputes."});
         schema["required"]
             .as_array_mut()
             .ok_or_else(|| HallError::internal("missing writer schema"))?
@@ -79,6 +79,9 @@ impl Writer {
         run.allowed_tools.retain(|t| !is_forbidden_tool(t));
         run.denied_tools = MEDIATED.map(String::from).to_vec();
         run.prompt.push_str("\n\nMediated submission protocol (overrides instructions to commit or submit): edit files in the worktree and run tests where the sandbox allows. Do not stage, commit, or run hall fixed or propose-ready. Hall validates the worktree, commits the reported files, and runs the full gates after your report. List every changed file to commit, including deletions and earlier partial work for this task. Return complete=false if blocked.");
+        if run.role == "fixer" {
+            run.prompt.push_str(" Findings you fixed or dispute are submitted even when others stay open, so list only those whose edits are finished.");
+        }
         Ok(Some(Self {
             id,
             head: git::head(&run.cwd)?,
@@ -93,18 +96,35 @@ impl Writer {
         run: &RunRequest,
         report: &serde_json::Value,
     ) -> Result<()> {
-        if report["complete"] != true {
-            return Err(HallError::usage("the writer did not finish the change"));
-        }
-        let files: Vec<String> = serde_json::from_value(report["files"].clone())?;
         let summary = report["summary"].as_str().unwrap_or_default().trim();
         let tested = report["tested"].as_str().unwrap_or_default().trim();
         let builder = run.role == "builder";
-        if summary.is_empty() || (builder && tested.is_empty()) {
-            return Err(HallError::usage("incomplete submission report"));
-        }
         let wt = &run.cwd;
         repo.hall.with_repo_lock(|| {
+            // Only claims that survive settlement justify committing a
+            // partial fix. Other findings stay open for review (ADR 0107).
+            if report["complete"] != true {
+                let partial = if run.role == "fixer" {
+                    let events = repo.hall.read_item(self.id)?;
+                    let claims = serde_json::from_value(report.clone())?;
+                    let (fixed, disputed) = crate::fixer::open_claims(claims, &events);
+                    !fixed.is_empty() || !disputed.is_empty()
+                } else {
+                    false
+                };
+                if !partial {
+                    let mut why = String::from("the writer did not finish the change");
+                    if !summary.is_empty() {
+                        why.push_str(": ");
+                        why.push_str(&crate::output::clip(summary, 240));
+                    }
+                    return Err(HallError::usage(why));
+                }
+            }
+            let files: Vec<String> = serde_json::from_value(report["files"].clone())?;
+            if summary.is_empty() || (builder && tested.is_empty()) {
+                return Err(HallError::usage("incomplete submission report"));
+            }
             let item = repo.hall.load_item(self.id)?;
             let state = if builder {
                 State::Development

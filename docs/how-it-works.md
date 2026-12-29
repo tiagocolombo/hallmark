@@ -508,6 +508,8 @@ When an agent asks a question, its session ID is saved. When you answer
 (`hall answer`, the terminal app, the web app, or just telling Claude), the daemon resumes
 that session with your answer, so the agent keeps its context.
 
+A fixer that is stuck on one finding still submits the ones it fixed or
+disputes; the rest stay open for the next round.
 
 ### When an engine runs out of credits
 
