@@ -635,7 +635,8 @@ is `grep`; `Glob` is `ls` and `git ls-files`), and deny reading `deny_read`
 and, for a Builder or fixer whose changes Hall commits, `git add`,
 `git commit`, `hall fixed` and `hall propose-ready`. They also carry
 `allow_read`, `allow_write`, `unix_sockets` and `domains`, and what the run's
-permitted gates and `dev_commands` need for `nix` and `cargo`
+permitted gates and `dev_commands` need for `nix` and `cargo`; a read-only run
+permitted none of those commands gets only the read rules
 ([ADR 0103](decisions/0103-agy-runs-the-gates.md)). When the sandbox still
 refuses a gate, a writer's run fails and the next engine goes on from its
 edits. Codex gets no extra writable directories. Hall checks the lease, worktree, Git

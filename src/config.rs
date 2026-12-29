@@ -1733,8 +1733,8 @@ pub struct RoleBudget {
     pub timeout: Option<String>,
     /// Used when `model` is unavailable (a run that fails fast without
     /// tokens is retried once with it), overloaded (`--fallback-model`) or
-    /// rate-limited, or when the engine's CLI can't start or its output
-    /// can't be read.
+    /// rate-limited, when the engine's CLI can't start or its output can't be
+    /// read, or when its sandbox refuses a gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
 }

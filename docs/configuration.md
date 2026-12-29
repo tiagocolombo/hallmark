@@ -805,8 +805,9 @@ or Delivery run's gate, and then hands the changed worktree to the next engine,
 which goes on from the edits. Hall skips other models on the same limited engine. When the chain
 runs out and any engine in it is only rate-limited, Hall pauses model workers
 until the earliest reset. When the primary itself couldn't start or its output
-couldn't be read, there is no pause: the run fails with that error, as it does
-with no fallback. A missing reset uses a 30-minute retry interval.
+couldn't be read, or an engine's sandbox refused a gate, there is no pause: the
+run fails with that error, as it does with no fallback. A missing reset uses a
+30-minute retry interval.
 The pause appears in the inbox and follows the budget notification route.
 Use `hall daemon resume` to retry early after a top-up.
 
@@ -847,8 +848,8 @@ Architect),
 `[budget.librarian]` and `[budget.build]` (the Builder). A table's
 `model` wins over `<role>_model`, and its `fallback` is used when `model` is
 unavailable (a run that fails fast without tokens is retried once with it),
-overloaded or rate-limited, or when the engine's CLI can't start or its output
-can't be read.
+overloaded or rate-limited, when the engine's CLI can't start or its output
+can't be read, or when its sandbox refuses a gate.
 
 Every run has a per-run cap, `max_usd`, passed to Claude as
 `--max-budget-usd`. When a role's table doesn't set it, the default applies:

@@ -45,11 +45,16 @@ next engine in the fallback chain takes over, even when the worktree changed:
 the edits are made and only their check is missing. Other launch failures still
 need an unchanged worktree. When no later engine finishes, the blocked gate is
 the run's failure, even if another engine is rate-limited. With no fallback, the
-edits stay in the worktree, so no second run starts: the item is held, and the
-hold names the refused gate.
+edits stay in the worktree. A fixer or Delivery run that addresses CI or
+comments isn't started again over them: the item is held, and the hold names the
+refused gate. A Builder goes on from its own uncommitted edits, and a conflict
+rebase is aborted and tried again.
 
-Hall recognises a refusal by the last line of output, from the shell, `nix` or
-`cargo`. A test that prints "operation not permitted" while failing isn't one.
+Hall recognises a refusal by a line of output from the shell, `nix` or `cargo`.
+`nix`'s and `cargo`'s own errors, and a shell line that names a permitted
+command's program, count wherever they stand, since the typed line may print
+more after them. Another shell line counts only as the last one. A test that
+prints "operation not permitted" while failing isn't a refusal.
 A sandbox refusal counts when the command is typed some other way too, if its
 program is one that a permitted command starts with.
 
