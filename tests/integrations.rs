@@ -926,20 +926,40 @@ fn the_opencode_plugin_blocks_and_tells() {
             .join("engines/.config/opencode/plugins/hallmark.js"),
     );
     fs::write(env.root.join("plugin.mjs"), js.unwrap()).unwrap();
+    // A commit in an item's worktree, for the shell post-hook to record.
+    let (id, wt) = env.new_item("adapter");
+    fs::write(wt.join("work.txt"), "work").unwrap();
+    for args in [
+        &["add", "work.txt"][..],
+        &["commit", "-qm", "opencode work"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&wt)
+            .status();
+        assert!(git.unwrap().success(), "{args:?}");
+    }
     let test = env.root.join("test.mjs");
     let dir = json!(p(&env.repo));
+    let wt = json!(p(&wt));
+    let reply = json!(json!({ "id": id }).to_string());
     fs::write(
         &test,
         format!(
             r#"import assert from "node:assert/strict";
 import {{ Hallmark }} from "./plugin.mjs";
 const h = await Hallmark({{ directory: {dir} }});
-await h["chat.message"]({{ sessionID: "s" }}, {{ parts: [{{ type: "text", text: "hi" }}] }});
+await h["chat.message"]({{ sessionID: "s" }}, {{ parts: [{{ type: "text", text: "ask opencode" }}] }});
 const system = [];
 await h["experimental.chat.system.transform"]({{ sessionID: "s" }}, {{ system }});
 assert.match(system.join(), /Hallmark tracks changes/);
 await assert.rejects(h["tool.execute.before"]({{ tool: "write", sessionID: "s" }}, {{ args: {{ filePath: {dir} + "/src/a.rs" }} }}), /NO_ITEM/);
 await h["tool.execute.before"]({{ tool: "bash", sessionID: "s" }}, {{ args: {{ command: "ls" }} }});
+const after = (args, output) => h["tool.execute.after"]({{ tool: "bash", sessionID: "s", args }}, {{ output }});
+await after({{ command: "hall new x" }}, {reply});
+await after({{ command: "git commit -m work", workdir: {wt} }}, "");
+await h["experimental.text.complete"]({{ sessionID: "s" }}, {{ text: "done by opencode" }});
+await h.event({{ event: {{ type: "session.idle", properties: {{ sessionID: "s" }} }} }});
 "#
         ),
     )
@@ -957,6 +977,11 @@ await h["tool.execute.before"]({{ tool: "bash", sessionID: "s" }}, {{ args: {{ c
             let out = out.unwrap();
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{err}");
+            // The prompt, the commit and the turn: all on the bound item.
+            let log = env.hall(&env.repo, &["log", &id]).stdout;
+            for said in ["ask opencode", "opencode work", "done by opencode"] {
+                assert!(log.contains(said), "missing {said}: {log}");
+            }
         }
     }
 }
