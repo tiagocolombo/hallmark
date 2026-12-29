@@ -146,6 +146,24 @@ a.kpi:hover { background: var(--panel-2); color: var(--ink); }
 .kpi.warn .n { color: var(--warn); }
 .kpi .spark { color: var(--muted); margin-top: 2px; width: 100%; max-width: 160px; height: 26px; }
 
+/* active models per role on the Floor */
+.models-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.models-lbl { font-size: 11px; font-weight: 600; color: var(--muted); margin-right: 2px; }
+.model-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--ink-2); font-size: 11px; text-decoration: none; max-width: 100%; }
+.model-chip:hover { border-color: var(--field); color: var(--ink); }
+.model-chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); }
+.model-chip.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, transparent); background: var(--stop-soft); }
+.model-chip .mc-lane { font-weight: 600; color: var(--ink); }
+.model-chip.warn .mc-lane { color: var(--warn); }
+.model-chip.stop .mc-lane { color: var(--stop); }
+.model-chip .mc-role { color: var(--muted); }
+.model-chip .mc-val { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-st { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.kb-model { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; margin-top: 2px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink-2); font-size: 11px; max-width: 100%; }
+.kb-model code { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-model.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); }
+.kb-model.stop { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 45%, transparent); background: var(--stop-soft); }
+
 /* the filters */
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; color: var(--muted); }
 .filters .grow { flex: 1; }

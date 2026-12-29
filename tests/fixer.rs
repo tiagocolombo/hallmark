@@ -1061,7 +1061,7 @@ fn antigravity_fixer_omits_commit_and_submit_commands_from_settings() {
 set -eu
 [ "${{1:-}}" = --version ] && exit 0
 case " $* " in *" --sandbox "*) ;; *) exit 1;; esac
-case " $* " in *" --mode accept-edits "*) ;; *) exit 1;; esac
+case " $* " in *" --mode auto "*) ;; *) exit 1;; esac
 case " $* " in *" --json-schema "*) ;; *) exit 1;; esac
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --settings ]; then printf '%s' "$2" > '{}'; break; fi
@@ -1078,6 +1078,7 @@ printf '%s\n' '{}'
     let out = env
         .cmd(&env.repo)
         .env("HALL_ANTIGRAVITY", &cli)
+        .env("HALL_AGY_SANDBOX", "works")
         .env("TEST_HALL", env!("CARGO_BIN_EXE_hall"))
         .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
         .args(["daemon", "run", "--once", "--only", "fixer"])
@@ -1101,12 +1102,14 @@ printf '%s\n' '{}'
     assert!(allow.contains(&"command(git status)"), "{allow:?}");
     assert!(allow.contains(&"command(git diff *)"), "{allow:?}");
     assert!(allow.contains(&"command(hall findings *)"), "{allow:?}");
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
     for forbidden in [
         "command(git add",
         "command(git commit",
         "command(hall fixed",
         "command(hall propose-ready",
     ] {
+        assert!(deny.contains(&json!(format!("{forbidden} *)"))), "{deny:?}");
         assert!(
             !allow.iter().any(|rule| rule.starts_with(forbidden)),
             "{forbidden} unexpectedly allowed in {allow:?}"

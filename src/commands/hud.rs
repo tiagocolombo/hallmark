@@ -33,8 +33,40 @@ pub struct HudOut {
     /// The last lines of this repo's Live log, oldest first.
     pub live: Vec<String>,
     pub today: HudToday,
+    /// Active engine and model for each role and Floor lane.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<HudRole>,
     /// One line, as the band above Claude Code's prompt shows it.
     pub line: String,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct HudRole {
+    /// intake, builder, reviewer, fixer, librarian.
+    pub role: String,
+    /// Floor lane or room: Backlog, Development, Review, Fixing, Library.
+    pub lane: String,
+    /// Active engine right now (primary, or the fallback while the primary is
+    /// limited or couldn't run last time).
+    pub engine: String,
+    /// Active model right now.
+    pub model: String,
+    /// Configured primary `engine:model` when routed to a fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary: Option<String>,
+    /// `primary`, `fallback`, or `exhausted`.
+    pub status: String,
+    /// When the rate-limited cooldown ends, if on fallback or exhausted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    /// Number of currently active leased runs for this role. Planning (intake)
+    /// runs take no lease and aren't counted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub active: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -216,6 +248,45 @@ pub fn hud(cwd: &Path, a: HudArgs) -> Result<Response> {
     };
 
     let live = tail(&repo.hall.live_log(), a.lines);
+    let leases = crate::lease::all(&repo.hall);
+    let roles: Vec<HudRole> = crate::runner::routing::role_states(&repo)
+        .into_iter()
+        .map(|rs| {
+            use crate::config::Role;
+            let lane = match rs.role {
+                Role::Intake => "Backlog",
+                Role::Builder => "Development",
+                Role::Reviewer => "Review",
+                Role::Fixer => "Fixing",
+                Role::Librarian => "Library",
+            };
+            let active = leases
+                .iter()
+                .filter(|l| match rs.role {
+                    Role::Builder => l.role == "builder",
+                    Role::Fixer => l.role == "fixer",
+                    Role::Reviewer => {
+                        l.role == "assayer"
+                            && items
+                                .iter()
+                                .any(|i| i.id == l.item && i.state == State::Review)
+                    }
+                    Role::Intake => false,
+                    Role::Librarian => l.role == "librarian",
+                })
+                .count();
+            HudRole {
+                role: rs.role.as_str().into(),
+                lane: lane.into(),
+                engine: rs.engine,
+                model: rs.model,
+                primary: rs.primary,
+                status: rs.status.into(),
+                until: rs.until,
+                active,
+            }
+        })
+        .collect();
     let item = mine.as_ref().map(|i| with_now(&repo, i, &items));
     let line = line(
         &repo.name,
@@ -234,6 +305,7 @@ pub fn hud(cwd: &Path, a: HudArgs) -> Result<Response> {
         daemon,
         live,
         today,
+        roles,
         line,
     };
     let mut next = vec!["hall inbox".to_string()];

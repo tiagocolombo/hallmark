@@ -587,6 +587,7 @@ fn a_session_takes_the_item_over_from_codex_and_antigravity() {
         let out = env
             .cmd(&env.repo)
             .env(var, &cli)
+            .env("HALL_AGY_SANDBOX", "works")
             .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
             .env("HALL_WORKER_NOW", now.to_string())
             .args(["daemon", "run", "--once", "--only", "builder"])
@@ -1099,7 +1100,7 @@ fn antigravity_builder_proposes_without_access_to_shared_git_metadata() {
 set -eu
 [ "${{1:-}}" = --version ] && exit 0
 case " $* " in *" --sandbox "*) ;; *) exit 1;; esac
-case " $* " in *" --mode accept-edits "*) ;; *) exit 1;; esac
+case " $* " in *" --mode auto "*) ;; *) exit 1;; esac
 case " $* " in *" --json-schema "*) ;; *) exit 1;; esac
 case " $* " in *" --add-dir "*) exit 1;; esac
 while [ "$#" -gt 0 ]; do
@@ -1118,6 +1119,7 @@ printf '%s\n' '{}'
     let out = env
         .cmd(&env.repo)
         .env("HALL_ANTIGRAVITY", cli)
+        .env("HALL_AGY_SANDBOX", "works")
         .env("TEST_HALL", env!("CARGO_BIN_EXE_hall"))
         .env("HALL_WORKER_NOW", now.to_string())
         .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
@@ -1143,15 +1145,70 @@ printf '%s\n' '{}'
         .collect();
     assert!(allow.contains(&"command(git status)"), "{allow:?}");
     assert!(allow.contains(&"command(git diff *)"), "{allow:?}");
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    assert!(
+        deny.iter()
+            .any(|rule| rule.as_str().unwrap().ends_with("/.ssh/*)")),
+        "{deny:?}"
+    );
     for forbidden in [
         "command(git add",
         "command(git commit",
         "command(hall fixed",
         "command(hall propose-ready",
     ] {
+        assert!(deny.contains(&json!(format!("{forbidden} *)"))), "{deny:?}");
         assert!(
             !allow.iter().any(|rule| rule.starts_with(forbidden)),
             "{forbidden} unexpectedly allowed in {allow:?}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_builder_agy_refuses_without_a_sandbox_is_built_by_codex() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = on();
+    set_config(&env, "roles.build.engine", r#""antigravity""#);
+    set_config(&env, "roles.build.fallback", r#"["codex:gpt-5"]"#);
+    let (id, _) = env.new_item("No agy sandbox");
+    let stub = |name: &str, body: String| {
+        let path = env.root.join(name);
+        let mut script = String::from("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n");
+        script.push_str(&body);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let started = env.root.join("agy-started");
+    let agy = stub(
+        "agy-stub",
+        format!("echo ran > '{}'\nexit 1\n", started.display()),
+    );
+    let report = json!({"files":["built"], "complete":true,"tested":"Checked","summary":"feat: build","ask":false});
+    let response =
+        json!({"type":"item.completed","item":{"type":"agent_message","text":report.to_string()}});
+    let codex = stub(
+        "codex-stub",
+        format!("echo ok > built\nprintf '%s\\n' '{response}'\n"),
+    );
+    let now = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let out = env
+        .cmd(&env.repo)
+        .env("HALL_ANTIGRAVITY", agy)
+        .env("HALL_CODEX", codex)
+        .env("HALL_AGY_SANDBOX", "broken")
+        .env("HALL_WORKER_NOW", now.to_string())
+        .env("HALL_PLUGIN_DIR", env.root.join("plugin"))
+        .args(["daemon", "run", "--once", "--only", "builder"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        state(&env, &id),
+        "checks",
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!started.exists(), "agy ran without a sandbox");
 }
