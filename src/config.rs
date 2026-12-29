@@ -1919,7 +1919,7 @@ fn check_assay_dir(dir: &str) -> Result<()> {
 /// `deny_read` one, after expanding `~`. For a `deny_read` pattern with
 /// wildcards: an entry that contains the directory the pattern starts in, or
 /// that the pattern matches (itself or a parent).
-fn read_overlap(s: &Sandbox) -> Option<(&str, &str)> {
+pub(crate) fn read_overlap(s: &Sandbox) -> Option<(&str, &str)> {
     let home = dirs::home_dir();
     let expand = |p: &str| {
         let path = match (&home, p.strip_prefix('~')) {

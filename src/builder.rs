@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::architect;
-use crate::config::Role;
+use crate::config::{Role, Sandbox};
 use crate::error::Result;
 use crate::event::{Body, Event, short};
 use crate::item::{HoldKind, Item, ItemId, State};
@@ -135,6 +135,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         // inside the sandbox.
         req.allowed_tools.push("Bash".into());
         runner::allow_domains(&mut req, &registries);
+        runner::allow_paths(&mut req, &architect::caches(&sandbox(repo), &registries));
         req.sandboxed_claude_suffix = "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
              gates run here inside the command sandbox.\n";
     }
@@ -260,6 +261,15 @@ pub(crate) fn tools(commands: &[String]) -> Vec<String> {
     t
 }
 
+/// The sandbox settings a run gets: a linked worktree's are not trusted.
+fn sandbox(repo: &Repo) -> Sandbox {
+    if runner::config_trusted(repo) {
+        repo.config.sandbox.clone()
+    } else {
+        Sandbox::default()
+    }
+}
+
 struct Foundation<'a> {
     noted: bool,
     registries: &'a [String],
@@ -304,6 +314,29 @@ fn prompt(
             let list: Vec<String> = f.registries.iter().map(|r| format!("`{r}`")).collect();
             format!("; your sandbox can currently reach {}", list.join(", "))
         };
+        let base = sandbox(repo);
+        let caches = architect::caches(&base, f.registries);
+        let cache_rule = if caches.is_empty() {
+            "If the stack installs from a registry, also list its package cache in both \
+             `[sandbox] allow_write` and `allow_read`, keeping the other `allow_read` entries."
+                .to_string()
+        } else {
+            let with = |old: &[String]| {
+                let mut all = old.to_vec();
+                for c in &caches {
+                    if !all.contains(c) {
+                        all.push(c.clone());
+                    }
+                }
+                serde_json::json!(all).to_string()
+            };
+            format!(
+                "Under `[sandbox]` also write these two lines, so later runs can use the \
+                 package caches:\n   `allow_write = {}`\n   `allow_read = {}`",
+                with(&base.allow_write),
+                with(&base.allow_read)
+            )
+        };
         let note = if f.noted {
             format!(", `{}`", architect::NOTE)
         } else {
@@ -324,7 +357,7 @@ fn prompt(
              4. Add at least one test and make sure it passes.\n\
              5. Set the project's `gates` (the test command and any format, lint or type checks) \
              and `[sandbox] domains` (the package registries the stack needs{regs}) in \
-             `.hallmark.toml`, keeping its existing settings, and commit everything.\n"
+             `.hallmark.toml`, keeping its existing settings, and commit everything. {cache_rule}\n"
         ));
     }
     if let Some(w) = crate::words::pending(events, ACTOR) {

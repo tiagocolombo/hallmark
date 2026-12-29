@@ -634,7 +634,10 @@ pub(crate) fn propose_as(
         if crate::architect::designs(repo, &events)?
             && let Err(e) = crate::architect::check_foundation(repo, &item, allow)
         {
-            if writer.is_none() || e.code != ErrorCode::GateDenied {
+            // A Builder that can't pass the flag waits for a person: a
+            // mediated writer, and one that runs unconfined.
+            let asks = writer.is_some() || unconfined_builder(repo, &actor);
+            if !asks || e.code != ErrorCode::GateDenied {
                 return Err(e);
             }
             needs_consent = true;
@@ -659,24 +662,53 @@ pub(crate) fn propose_as(
                 return Err(HallError::usage("the lease, item or branch changed"));
             }
             if needs_consent {
-                let reason = format!(
-                    "Inspect commit {head} and its gates before running branch code with your \
-                     privileges. If trusted, run hall propose-ready {} --allow-foundation-gates \
-                     --summary \"<what was built>\" --tested \"<how each criterion is met>\"",
-                    item.id
-                );
-                let held = Body::Held {
-                    kind: HoldKind::Other,
-                    reason: reason.clone(),
-                };
-                repo.hall
-                    .append_item(item.id, &ev(&actor, Some(item.id), held))?;
-                return Ok(reply(&repo.hall.load_item(item.id)?, true, Some(reason)));
+                return hold_for_consent(repo, &item, head, &a, &actor);
             }
             record_proposal(repo, item, a, actor)
         });
     }
+    if needs_consent {
+        let head = git::head(Path::new(&item.worktree))?;
+        return repo.hall.with_repo_lock(|| {
+            let item = repo.hall.load_item(item.id)?;
+            if item.state != State::Development || item.attended || item.hold.is_some() {
+                return Err(HallError::usage("the item changed"));
+            }
+            hold_for_consent(repo, &item, &head, &a, &actor)
+        });
+    }
     record_proposal(repo, item, a, actor)
+}
+
+/// Whether this is the headless Builder's own call, with no sandbox around it.
+fn unconfined_builder(repo: &Repo, actor: &str) -> bool {
+    let sandbox = if crate::runner::config_trusted(repo) {
+        repo.config.sandbox.clone()
+    } else {
+        Default::default()
+    };
+    actor == crate::builder::ACTOR
+        && std::env::var_os("HALL_HEADLESS").is_some()
+        && crate::runner::settings(&sandbox, cfg!(windows))
+            .get("sandbox")
+            .is_none()
+}
+
+fn hold_for_consent(
+    repo: &Repo,
+    item: &Item,
+    head: &str,
+    a: &ProposeReadyArgs,
+    actor: &str,
+) -> Result<Response> {
+    let reason = crate::architect::consent_reason(item.id, head, a);
+    let held = Body::Held {
+        kind: HoldKind::Other,
+        reason: reason.clone(),
+    };
+    repo.hall
+        .append_item(item.id, &ev(actor, Some(item.id), held))?;
+    Ok(reply(&repo.hall.load_item(item.id)?, true, Some(reason)))
 }
 
 fn record_proposal(

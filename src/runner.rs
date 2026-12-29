@@ -421,7 +421,17 @@ fn deny_read(s: &crate::config::Sandbox) -> Vec<String> {
 /// duplicates. Used for a new project's foundation run, before its
 /// `.hallmark.toml` is on the base (ADR 0080).
 pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
-    if domains.is_empty() {
+    extend_sandbox(req, "network", "allowedDomains", domains);
+}
+
+/// Lets the run's sandboxed commands read and write `paths`, for the same run.
+pub fn allow_paths(req: &mut RunRequest, paths: &[String]) {
+    extend_sandbox(req, "filesystem", "allowWrite", paths);
+    extend_sandbox(req, "filesystem", "allowRead", paths);
+}
+
+fn extend_sandbox(req: &mut RunRequest, section: &str, key: &str, values: &[String]) {
+    if values.is_empty() {
         return;
     }
     if let Some(i) = req.extra_args.iter().position(|a| a == "--settings")
@@ -429,11 +439,11 @@ pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
         && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(raw)
         && let Some(arr) = v
             .get_mut("sandbox")
-            .and_then(|s| s.get_mut("network"))
-            .and_then(|n| n.get_mut("allowedDomains"))
+            .and_then(|s| s.get_mut(section))
+            .and_then(|n| n.get_mut(key))
             .and_then(|d| d.as_array_mut())
     {
-        for d in domains {
+        for d in values {
             let dv = serde_json::Value::String(d.clone());
             if !arr.contains(&dv) {
                 arr.push(dv);

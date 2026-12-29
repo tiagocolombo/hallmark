@@ -142,10 +142,15 @@ fn foundation_config(gates: &[&str], domains: &[&str]) -> String {
         .map(|x| format!("\"{x}\""))
         .collect::<Vec<_>>()
         .join(", ");
+    let caches = if domains.contains(&"registry.npmjs.org") {
+        "allow_write = [\"~/.npm\"]\nallow_read = [\"~/.npm\"]\n"
+    } else {
+        ""
+    };
     format!(
         "base = \"main\"\nbuilder = true\ngates = [{g}]\n\n\
          [budget]\nper_item = \"2M\"\n\n\
-         [sandbox]\ndomains = [{d}]\n"
+         [sandbox]\ndomains = [{d}]\n{caches}"
     )
 }
 
@@ -265,6 +270,12 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
             run_settings(bcall)["sandbox"]["network"]["allowedDomains"],
             json!(["registry.npmjs.org"])
         );
+        let files = &run_settings(bcall)["sandbox"]["filesystem"];
+        for list in ["allowWrite", "allowRead"] {
+            let paths = files[list].as_array().unwrap();
+            assert!(paths.contains(&json!("~/.npm")), "{list}: {files}");
+        }
+        assert!(prompt.contains("allow_write = [\"~/.npm\"]"), "{prompt}");
     }
     assert_eq!(project.calls("architect").len(), 1);
 }
@@ -417,6 +428,46 @@ fn foundation_gates_require_explicit_consent_on_the_host() {
     ));
     assert!(wt.join("marker").exists());
     assert_ne!(project.state("H-0001"), "development");
+}
+
+#[test]
+fn a_foundation_is_refused_without_the_stacks_package_cache() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    let wt = &project.wt;
+    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
+    let cfg = cfg.replace("allow_read = [\"~/.npm\"]\n", "");
+    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+    crate::common::commit_file(wt, "app.test.js", "test()");
+    let args = ["propose-ready", "--summary", "App", "--tested", "test"];
+    let r = project.env.hall(wt, &args);
+    let message = r.json["error"]["message"].as_str().unwrap();
+    assert!(message.contains("`~/.npm`"), "{message}");
+}
+
+/// A Builder with no sandbox isn't told to pass the flag: it waits for a
+/// person, who is offered the command with the Builder's own words.
+#[test]
+fn an_unconfined_builders_foundation_waits_for_a_person() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    let off = "base = 'main'\nbuilder = true\nsandbox.mode = 'off'\n";
+    std::fs::write(project.dir.join(".hallmark.toml"), off).unwrap();
+    let mut build = builds_with(&["git --version"], &["registry.npmjs.org"]);
+    build["run"][2] = json!("{hall} propose-ready --summary Set-up. --tested \"it starts\"");
+
+    let did = project.passes(json!([build]), 2);
+
+    assert!(did[0].contains("held"), "{did:?}");
+    assert!(did[1].contains("idle"), "{did:?}");
+    assert_eq!(project.calls("builder").len(), 1);
+    assert!(project.events("run_failed").is_empty());
+    assert_eq!(project.state("H-0001"), "development");
+    let command = "hall propose-ready H-0001 --allow-foundation-gates --summary=Set-up. --tested=";
+    let inbox = ok(project.env.hall(&project.dir, &["inbox"]));
+    assert!(inbox.to_string().contains(command), "{inbox}");
+    let status = ok(project.env.hall(&project.dir, &["status", "H-0001"]));
+    assert!(status.to_string().contains(command), "{status}");
 }
 
 #[test]
@@ -678,6 +729,10 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
         assert_eq!(
             run_settings(later)["sandbox"]["network"]["allowedDomains"],
             json!([reg])
+        );
+        assert_eq!(
+            run_settings(later)["sandbox"]["filesystem"]["allowWrite"],
+            json!(["~/.npm"])
         );
     }
 

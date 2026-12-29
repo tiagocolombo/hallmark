@@ -13,7 +13,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, FILE_NAME as CONFIG_FILE, Role};
+use crate::config::{Config, FILE_NAME as CONFIG_FILE, Role, Sandbox};
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{Body, Event};
 use crate::git;
@@ -117,6 +117,32 @@ pub fn registries(repo: &Repo, id: ItemId) -> Vec<String> {
             && !out.contains(&host)
         {
             out.push(host);
+        }
+    }
+    out
+}
+
+/// The package manager caches a run needs, read and written, to install from
+/// `registries` in the sandbox. One that `deny_read` covers is left out.
+pub fn caches(sandbox: &Sandbox, registries: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for registry in registries {
+        let dirs: &[&str] = match registry.trim().to_ascii_lowercase().as_str() {
+            "registry.npmjs.org" => &["~/.npm"],
+            "crates.io" | "index.crates.io" | "static.crates.io" => {
+                &["~/.cargo/registry", "~/.cargo/git"]
+            }
+            "pypi.org" | "files.pythonhosted.org" => {
+                &["~/.cache/pip", "~/Library/Caches/pip", "~/.cache/uv"]
+            }
+            _ => &[],
+        };
+        for dir in dirs {
+            let mut probe = sandbox.clone();
+            probe.allow_read = vec![dir.to_string()];
+            if !out.iter().any(|d| d == dir) && crate::config::read_overlap(&probe).is_none() {
+                out.push(dir.to_string());
+            }
         }
     }
     out
@@ -240,6 +266,43 @@ fn parse_registries(
         }
     }
     Ok(out)
+}
+
+/// How the reason of a hold that waits for a person to run the foundation's
+/// gates starts.
+const CONSENT: &str = "Foundation consent: ";
+
+/// The reason of that hold, ending with the command that gives the consent.
+pub fn consent_reason(item: ItemId, head: &str, a: &crate::cli::ProposeReadyArgs) -> String {
+    let mut cmd = format!("hall propose-ready {item} --allow-foundation-gates");
+    let texts = [
+        ("summary", Some(a.summary.as_str())),
+        ("tested", a.tested.as_deref()),
+        ("why", a.why.as_deref()),
+        ("how", a.how.as_deref()),
+        ("revert", a.revert.as_deref()),
+    ];
+    for (flag, text) in texts {
+        if let Some(text) = text {
+            // One line, so that the command can be pasted into any shell.
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let quoted = crate::commands::new::shell_quote(&line);
+            cmd.push_str(&format!(" --{flag}={quoted}"));
+        }
+    }
+    if a.ask {
+        cmd.push_str(" --ask");
+    }
+    format!(
+        "{CONSENT}Inspect commit {head} and its gates before running branch code with your \
+         privileges. If trusted, run {cmd}"
+    )
+}
+
+/// The command in a hold's reason, when it is a [`consent_reason`].
+pub fn consent_command(reason: &str) -> Option<&str> {
+    let rest = reason.strip_prefix(CONSENT)?;
+    rest.find("hall propose-ready ").map(|at| &rest[at..])
 }
 
 /// Verifies that a new project's foundation item is ready to be proposed:
@@ -398,6 +461,20 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
                 )
                 .next([hint()]));
             }
+        }
+    }
+
+    for cache in caches(&cfg.sandbox, &cfg.sandbox.domains) {
+        if !cfg.sandbox.allow_write.contains(&cache) || !cfg.sandbox.allow_read.contains(&cache) {
+            return Err(HallError::new(
+                ErrorCode::Usage,
+                format!(
+                    "include the package cache `{cache}` in both `[sandbox] allow_write` and \
+                     `allow_read` in the committed {CONFIG_FILE} (keep the other `allow_read` \
+                     entries), so later runs can install"
+                ),
+            )
+            .next([hint()]));
         }
     }
 
