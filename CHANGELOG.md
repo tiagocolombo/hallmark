@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- Updated `zbus` to 6.10.0 to fix a D-Bus denial of service in the desktop notification dependency ([RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html)).
-
 ## [0.3.81](https://github.com/tiagocolombo/hallmark/compare/v0.3.80...v0.3.81) - 2026-12-29
 
 ### Fixed
