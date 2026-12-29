@@ -167,7 +167,8 @@ fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
         return Err(configure());
     }
     // OpenRouter's model list is public; only its key endpoint checks the key.
-    let openrouter = name.eq_ignore_ascii_case("openrouter") || host == "openrouter.ai";
+    let openrouter = p.kind == ApiKind::OpenaiCompatible
+        && (name.eq_ignore_ascii_case("openrouter") || host == "openrouter.ai");
     let key = keys::resolve(name, &p);
     let auth = || {
         let hint = p
@@ -268,7 +269,7 @@ fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
         200..=299 if listed => Ok(if key.is_some() {
             "Provider reachable with API key."
         } else {
-            "Local provider reachable without a key."
+            "Provider reachable without a key."
         }),
         401 | 403 => Err(auth()),
         400 if invalid_key(&body) => Err(auth()),

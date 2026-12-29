@@ -127,6 +127,25 @@ command = "{}"
     let out = run(ready, "Logged in");
     let reset = doctor_engine(&out, "codex");
     assert_eq!(reset["ok"], true, "{reset}");
+    // One engine of a chain still limited doesn't mark the recovered one.
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        "[roles.review]\nengine = \"claude\"\nfallback = [\"codex:other\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        &path,
+        r#"{"limits":{"claude":"2099-01-01T00:00:00Z","codex":"2000-01-01T00:00:00Z"},"last":{},"exhausted":["reviewer"]}"#,
+    )
+    .unwrap();
+    let out = run(ready, "Logged in");
+    let recovered = doctor_engine(&out, "codex");
+    assert_eq!(recovered["ok"], true, "{recovered}");
+    for name in ["claude", "codex"] {
+        let row = doctor_engine(&out, name);
+        let detail = row["detail"].as_str().unwrap();
+        assert!(!detail.contains("chain exhausted"), "{row}");
+    }
     fs::remove_file(&path).unwrap();
     let out = run(ready, "Not authenticated");
     assert!(
@@ -349,7 +368,7 @@ esac
 #[test]
 fn doctor_engine_api_reads_provider_errors_and_key_needs() {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
     const BAD_KEY: &str = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#;
     const BUSY: &str = r#"{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}]}}"#;
     let env = Env::initialized();
@@ -384,9 +403,10 @@ kind = "gemini"
     fs::write(env.repo.join(".hallmark.toml"), toml).unwrap();
 
     let stop = Arc::new(AtomicBool::new(false));
-    let spent = Arc::new(AtomicBool::new(false));
+    // What OpenRouter's key endpoint answers.
+    let key_reply = Arc::new(AtomicU8::new(0));
     let serve = |server: tiny_http::Server| {
-        let (stop, spent) = (stop.clone(), spent.clone());
+        let (stop, key_reply) = (stop.clone(), key_reply.clone());
         std::thread::spawn(move || {
             while !stop.load(SeqCst) {
                 let wait = std::time::Duration::from_millis(50);
@@ -395,10 +415,13 @@ kind = "gemini"
                 };
                 let (code, body) = match req.url() {
                     "/lan/models" | "/six/models" | "/openrouter/models" => (200, r#"{"data":[]}"#),
-                    "/openrouter/key" if spent.load(SeqCst) => {
-                        (200, r#"{"data":{"limit":5,"limit_remaining":0}}"#)
-                    }
-                    "/openrouter/key" => (401, r#"{"error":{"message":"No auth"}}"#),
+                    "/openrouter/key" => match key_reply.load(SeqCst) {
+                        0 => (401, r#"{"error":{"message":"No auth"}}"#),
+                        1 => (200, r#"{"data":{"limit":5,"limit_remaining":0}}"#),
+                        2 => (200, r#"{"data":{"limit":null,"limit_remaining":null}}"#),
+                        _ => (200, r#"{"data":{"limit":5,"limit_remaining":2.5}}"#),
+                    },
+                    "/openrouter/v1/models" => (200, r#"{"data":[]}"#),
                     "/badgoogle/v1beta/models" => (400, BAD_KEY),
                     "/busygoogle/v1beta/models" => (429, BUSY),
                     "/unpaid/models" => (402, "{}"),
@@ -430,8 +453,21 @@ kind = "gemini"
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
     let report = run();
-    spent.store(true, SeqCst);
+    key_reply.store(1, SeqCst);
     let empty = run();
+    key_reply.store(2, SeqCst);
+    let unlimited = run();
+    key_reply.store(3, SeqCst);
+    let funded = run();
+    // The Anthropic kind asks for a model list, whatever the provider's name.
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        format!(
+            "[engines.providers.openrouter]\nbase_url = \"{base}/openrouter\"\nkind = \"anthropic\"\napi_key_env = \"TEST_DOCTOR_KEY\"\n"
+        ),
+    )
+    .unwrap();
+    let anthropic = run();
     stop.store(true, SeqCst);
     for t in threads {
         t.join().unwrap();
@@ -439,6 +475,15 @@ kind = "gemini"
 
     for name in ["lan", "six"] {
         let row = doctor_engine(&report, name);
+        assert_eq!(row["ok"], true, "{row}");
+        let detail = row["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("Provider reachable without a key."),
+            "{row}"
+        );
+    }
+    for report in [&unlimited, &funded, &anthropic] {
+        let row = doctor_engine(report, "openrouter");
         assert_eq!(row["ok"], true, "{row}");
     }
     for (name, detail, fix) in [

@@ -119,8 +119,8 @@ That one command does every step and reports each one; it is safe to repeat:
 
    A failed engine makes `healthy` false. Doctor reports suspensions, depleted
    credits and rate limits returned by these checks, along with active
-   Hallmark cooldowns and the last exhausted role chains. It leaves the
-   cooldown file unchanged. A pass means no limit was reported. Some
+   Hallmark cooldowns and role chains whose engines are all still limited.
+   It leaves the cooldown file unchanged. A pass means no limit was reported. Some
    services only disclose a balance or enforce a quota during generation.
 
 **The first time, on a terminal, `hall setup` asks first.** When you have no
