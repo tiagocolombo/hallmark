@@ -643,10 +643,9 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     let calls = env.fake_calls();
     assert!(calls.iter().any(|c| c["role"] == "builder"), "{calls:?}");
     assert!(calls.iter().any(|c| c["role"] == "reviewer"), "{calls:?}");
-    assert_eq!(
-        std::fs::read_to_string(dir.join("app.txt")).unwrap(),
-        "hello\n"
-    );
+    // Git for Windows checks the merged file out with CRLF line endings.
+    let app = std::fs::read_to_string(dir.join("app.txt")).unwrap();
+    assert_eq!(app.lines().collect::<Vec<_>>(), ["hello"]);
 
     let (code, r) = web.run(&repo, &["history"]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
