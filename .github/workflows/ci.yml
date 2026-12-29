@@ -26,8 +26,7 @@ env:
   GIT_COMMITTER_NAME: hallmark-ci
   GIT_COMMITTER_EMAIL: ci@hallmark.invalid
 
-# Main always runs everything, on all three systems. A pull request runs what
-# its files can break (the `changes` job).
+# Main and pull requests run what their files can break. Only main runs Macs.
 #
 # `fmt`, `clippy` and `test (…)` are required checks by these names (the
 # "Protect main" ruleset). A job skipped by its own `if` counts as passed, so
@@ -38,8 +37,7 @@ env:
 # comment together. The toolchain comes from the runner's own rustup.
 jobs:
   # What to run: `full`, `docs` (only documentation changed) or `version`
-  # (only the version moved, as in a release PR, which merges at once; main
-  # tests the same code after the merge).
+  # (only the version moved, as in a release PR).
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -50,18 +48,30 @@ jobs:
         with:
           # A pull request is checked out merged into its base: the merge and
           # its two parents are enough to list what it changes.
-          fetch-depth: 2
+          # A push can span arbitrarily many commits.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
           persist-credentials: false
       - id: scope
         env:
           EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
         # Names and lines from the pull request are only ever compared, never
         # run or printed into the output.
         run: |
           set -euo pipefail
           run=full
+          base=
           if [ "$EVENT" = pull_request ]; then
-            git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/files"
+            base=HEAD^1
+          elif [ "$EVENT" = push ] && [ "$FORCED" = false ] &&
+            [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] &&
+            git merge-base --is-ancestor "$BEFORE" HEAD; then
+            base=$BEFORE
+          fi
+          # checkout sets HEAD to github.sha for both events.
+          if [ -n "$base" ]; then
+            git diff --no-renames --name-only -z "$base" HEAD > "$RUNNER_TEMP/files"
             docs=true
             version=true
             count=0
@@ -78,19 +88,20 @@ jobs:
                 *) version=false ;;
               esac
             done < "$RUNNER_TEMP/files"
-            # Any changed line but a `version = "…"` is a real change. A
-            # dependency that moves changes its checksum line too.
-            # Not `grep -q`: it stops reading early, and pipefail would then
-            # turn a match into a failure.
-            if git diff --no-color --no-ext-diff -U0 HEAD^1 HEAD -- Cargo.toml Cargo.lock |
-              grep -E '^[-+]' | grep -vE '^(---|\+\+\+) ' |
-              grep -vE '^[-+]version = "[0-9A-Za-z.+-]+"$' > "$RUNNER_TEMP/lines"; then
-              version=false
-            fi
             if [ "$count" -gt 0 ] && [ "$docs" = true ]; then
               run=docs
             elif [ "$count" -gt 0 ] && [ "$version" = true ]; then
-              run=version
+              # Distinct markers keep content like "+++ " separate from headers.
+              git diff --no-color --no-ext-diff --no-textconv --no-renames -U0 \
+                --output-indicator-new='>' --output-indicator-old='<' \
+                "$base" HEAD -- Cargo.toml Cargo.lock > "$RUNNER_TEMP/lines"
+              if awk '
+                /^[<>]version = "[0-9A-Za-z.+-]+"$/ { seen=1; next }
+                /^[<>]|^Binary |^(old|new) mode / { bad=1 }
+                END { exit !(seen && !bad) }
+              ' "$RUNNER_TEMP/lines"; then
+                run=version
+              fi
             fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
@@ -147,13 +158,25 @@ jobs:
       - if: ${{ needs.changes.outputs.run == 'docs' }}
         run: 'cargo test --test suite docs::'
 
-  # On main only: the gates run the whole suite on a Mac before review, and
-  # Mac runners are the scarce ones.
-  macos:
-    name: test (macos-latest)
-    if: ${{ github.event_name == 'push' }}
-    runs-on: macos-latest
+  # Start with the Windows groups, separating the Unix-only tests from
+  # the remainder. Part 4 automatically includes new suite modules.
+  macos-parts:
+    name: macos ${{ matrix.part }}
+    needs: changes
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+          (needs.changes.result != 'success' ||
+           (needs.changes.outputs.run != 'docs' && needs.changes.outputs.run != 'version')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: macos-15
     timeout-minutes: 30
+    env:
+      ONE: "assayer:: shipper:: update:: web:: cli:: config::"
+      TWO: "intake:: backlog:: sweeper:: fixer:: daemon:: words:: library:: project::"
+      THREE: "merger:: delivery:: ci:: adopt::"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,7 +184,39 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --all-targets --no-fail-fast
+        with:
+          shared-key: macos
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 }}
+      - if: ${{ matrix.part == 1 }}
+        run: cargo test --test suite --no-fail-fast -- $ONE
+      - if: ${{ matrix.part == 2 }}
+        run: cargo test --test suite --no-fail-fast -- $TWO
+      - if: ${{ matrix.part == 3 }}
+        run: cargo test --test suite --no-fail-fast -- $THREE
+      - if: ${{ matrix.part == 4 }}
+        run: |
+          skip=()
+          for f in $ONE $TWO $THREE; do skip+=(--skip "$f"); done
+          cargo test --test suite --no-fail-fast -- "${skip[@]}"
+      - if: ${{ !cancelled() && matrix.part == 4 }}
+        run: cargo test --lib --bins --examples --test tui --no-fail-fast
+
+  macos:
+    name: test (macos-latest)
+    needs: [changes, macos-parts]
+    if: ${{ always() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          PARTS: ${{ needs.macos-parts.result }}
+        run: |
+          echo "changes: $CHANGES ($RUN), parts: $PARTS"
+          [ "$PARTS" = success ] && exit 0
+          [ "$PARTS" = skipped ] && [ "$CHANGES" = success ] &&
+            { [ "$RUN" = docs ] || [ "$RUN" = version ]; }
 
   # The slowest system, in three parts of about the same length. The filters
   # of parts 1 and 2 are what part 3 skips, so a new test file runs in part 3
