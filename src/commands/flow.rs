@@ -452,6 +452,12 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
         .per_item
         .as_deref()
         .and_then(crate::budget::Cap::parse);
+    // Letting go of an item stopped over uncommitted changes hands them to the
+    // next run (ADR 0105). Before the hold lifts, so the daemon can't get in
+    // first.
+    if item.hold.is_some() {
+        crate::leftovers::release(&repo, &item)?;
+    }
     // A grant is in weighted tokens: it raises a token `per_item` only.
     let (per_item, dollar_cap) = match per_item {
         Some(crate::budget::Cap::Tokens(t)) => (Some(t), false),

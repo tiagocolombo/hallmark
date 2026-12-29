@@ -18,19 +18,25 @@ the PR. The next run rightly changed nothing, and "changed nothing" held it.
 ## Decision
 
 - **Hallmark records what each fix run leaves**, for the Repair Shop, the
-  Delivery office and an external engine alike: every uncommitted file with the
-  hash of its content, in `left.json` in the item's directory.
-- **A file that still has that content is the next run's**, whose prompt (or
-  brief, as `left_uncommitted`) names it, to finish and commit.
-- **A tracked file with any other content is a person's**, and stops the item
-  as before. Releasing the item (`hall retry`) hands it to the next run: the
-  person has seen the files named and said to go on.
+  Delivery office and an external engine alike: every uncommitted file with its
+  index entry and its worktree content (a symlink as its own text, never
+  followed), in `left.json` in the item's directory. A file that can't be read
+  matches nothing.
+- **A file that still has both is the next run's**, in the same review round.
+  Its prompt (or brief, as `left_uncommitted`) names it, to finish and commit.
+  A fallback engine on the same tick is told what the one before it left.
+- **A tracked file with anything else is a person's**, and stops the item as
+  before. Releasing the item (`hall retry`) hands over the files it was stopped
+  over, as they are at that moment: the person has seen them named and said to
+  go on. A retry for any other reason hands over nothing, and a later edit is
+  the person's again.
 - **When Hallmark dies during a run**, there is no end to compare with. What is
   uncommitted then counts as the run's, for that review round. A rebase it left
   half done is started again.
 - **A rebase waits for a clean worktree**, so a run finishes the edits first.
 - **A CI fix run that changes nothing** sends the item to review when the branch
-  has commits its PR doesn't. Otherwise it holds the item, as before.
+  is ahead of the PR: the PR's head is an ancestor of the branch's. A branch
+  behind or diverged holds the item, as does one with nothing new.
 
 Two failed runs in a row still hold the item, so a run that can't finish its
 own edits reaches you.

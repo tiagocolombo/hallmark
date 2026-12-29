@@ -1482,8 +1482,23 @@ pub fn run_metered(
         _ => None,
     }
     .filter(|it| Path::new(&it.worktree) == req.cwd);
+    // What the prompt already names, so that a fallback's can name instead
+    // what the engine before it left.
+    let named = match &fixing {
+        Some(it) => crate::leftovers::section(&crate::leftovers::sort(repo, it)?.ours),
+        None => String::new(),
+    };
+    let mut attempts = 0;
     let outcome = routing::run(repo, item, req, |candidate| {
         let mut run = candidate.clone();
+        if let Some(it) = fixing.as_ref().filter(|_| attempts > 0) {
+            let left = crate::leftovers::sort(repo, it)?.ours;
+            if !named.is_empty() {
+                run.prompt = run.prompt.replace(&named, "");
+            }
+            run.prompt.push_str(&crate::leftovers::section(&left));
+        }
+        attempts += 1;
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
         // Recorded before the report is checked: a refused one leaves its
@@ -1503,6 +1518,12 @@ pub fn run_metered(
             result.failure = Some(Failure::Error {
                 message: e.to_string(),
             });
+        }
+        // Hallmark commits a mediated writer's work after the snapshot.
+        if let Some(it) = &fixing
+            && result.failure.is_none()
+        {
+            crate::leftovers::prune(repo, it)?;
         }
         Ok(result)
     })?;

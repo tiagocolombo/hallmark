@@ -60,7 +60,7 @@ echo '{message}'
             if ready() {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            hallmark::daemon::nap(std::time::Duration::from_millis(20));
         }
         panic!("writer did not reach the expected step");
     };
@@ -91,21 +91,14 @@ echo '{message}'
 }
 
 #[test]
-fn allowing_another_round_does_not_release_a_persons_changes() {
-    use hallmark::event::{Body, Event};
+fn changes_no_run_was_refused_over_stay_a_persons() {
     let env = Env::initialized();
     let (id, wt, _) = fixing_item(&env, "Retry webhooks");
     let item = hall(&env).load_item(id.parse().unwrap()).unwrap();
     let repo = hallmark::repo::Repo::discover(&env.repo).unwrap();
-    let retry = Event::new(
-        "you",
-        Some(item.id),
-        Body::Retried {
-            reason: "go".into(),
-        },
-    );
     std::fs::write(wt.join("retry.rs"), "mine").unwrap();
-    let sorted = hallmark::leftovers::sort(&repo, &item, &[retry]).unwrap();
+    hallmark::leftovers::release(&repo, &item).unwrap();
+    let sorted = hallmark::leftovers::sort(&repo, &item).unwrap();
     assert_eq!(sorted.theirs, ["retry.rs"]);
 }
 

@@ -107,8 +107,9 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     // A person's changes are not ours to commit: count them as another failed
     // attempt without spending a run.
     let events = repo.hall.read_item(id)?;
-    let left = crate::leftovers::sort(repo, item, &events)?;
+    let left = crate::leftovers::sort(repo, item)?;
     if !left.theirs.is_empty() {
+        crate::leftovers::refuse(repo, item, &left.theirs)?;
         return failed(
             repo,
             id,

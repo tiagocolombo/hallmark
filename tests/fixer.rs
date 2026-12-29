@@ -1137,7 +1137,11 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
             "item":{"type":"agent_message","text":report.to_string()}});
         let codex = stub(
             "codex-stub",
-            format!("grep -q lock retry.rs || exit 1\nprintf '%s\\n' '{message}'\n"),
+            format!(
+                "grep -q lock retry.rs || exit 1\n{{ printf '%s\\n' \"$@\"; cat; }} > '{}'\n\
+                 printf '%s\\n' '{message}'\n",
+                env.root.join("codex-prompt").display()
+            ),
         );
         // A gate's program, behind a link: it is allowed, never started.
         let marker = env.root.join("gatetool-ran");
@@ -1178,6 +1182,12 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
             assert_eq!(state(&env, &id), "checks", "{said}");
             assert_ne!(before, head);
             assert!(failed.is_empty(), "{failed:?}");
+            // The fallback is told what the first engine left.
+            let told = std::fs::read_to_string(env.root.join("codex-prompt")).unwrap();
+            assert!(
+                told.contains("uncommitted in the worktree: retry.rs"),
+                "{told}"
+            );
         } else {
             assert_eq!(state(&env, &id), "fixing", "{said}");
             assert_eq!(before, head);

@@ -953,14 +953,25 @@ fn new_pr_comments_are_addressed_and_reviewed_again() {
     assert_eq!(fb[0]["comments"][0]["author"], "ana");
     assert_eq!(fb[0]["comments"][0]["body"], "Cap retries at 6.");
 
-    // The dev run commits a change; the item goes to review.
-    let fixes = json!([{
+    // A first run leaves its edit uncommitted; the next is told, commits it,
+    // and the item goes to review.
+    let leaves = json!([{
         "role": "fixer",
         "files": {"retry.rs": "fn retry() {\n    deliver_at_most(6);\n}\n"},
+        "result": "capped at 6"
+    }]);
+    pass(&env, &gh, "delivery", leaves);
+    let fixes = json!([{
+        "role": "fixer",
         "run": ["git commit -qam 'Cap retries at 6 (review)'"],
         "result": "capped at 6"
     }]);
     let step = pass(&env, &gh, "delivery", fixes);
+    let prompt = last_prompt(&env);
+    assert!(
+        prompt.contains("uncommitted in the worktree: retry.rs"),
+        "{prompt}"
+    );
     assert!(
         step["what"].as_str().unwrap().contains("sent to review"),
         "{step}"
@@ -1336,6 +1347,11 @@ fn uncommitted_changes_are_finished_before_the_rebase() {
         step["what"].as_str().unwrap().contains("rebased next"),
         "{step}"
     );
+    let prompt = last_prompt(&env);
+    assert!(
+        prompt.contains("uncommitted in the worktree: README.md"),
+        "{prompt}"
+    );
     assert_eq!(git(&wt, &["show", "HEAD:README.md"]).trim(), "by hand");
     assert_eq!(state(&env, &id), "development");
     let step = pass(&env, &gh, "delivery", resolving_run());
@@ -1343,6 +1359,53 @@ fn uncommitted_changes_are_finished_before_the_rebase() {
         step["what"].as_str().unwrap().contains("sent to review"),
         "{step}"
     );
+}
+
+#[test]
+fn a_new_file_alone_is_finished_before_the_rebase() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (id, wt) = waits_for_a_rebase(&env, &gh);
+    let round = hall(&env).load_item(id.parse().unwrap()).unwrap().round;
+    died(&env, &id, round);
+    std::fs::write(wt.join("retry_test.rs"), "half a test\n").unwrap();
+    // A run that leaves it there hasn't finished.
+    let nothing = json!([{"role": "fixer", "result": "done"}]);
+    let step = pass(&env, &gh, "delivery", nothing);
+    assert!(
+        step["what"].as_str().unwrap().contains("uncommitted"),
+        "{step}"
+    );
+    let prompt = last_prompt(&env);
+    assert!(
+        prompt.contains("uncommitted in the worktree: retry_test.rs"),
+        "{prompt}"
+    );
+    let commits = json!([{"role": "fixer",
+        "run": ["git add retry_test.rs", "git commit -qm 'Finish it'"], "result": "done"}]);
+    let step = pass(&env, &gh, "delivery", commits);
+    assert!(
+        step["what"].as_str().unwrap().contains("rebased next"),
+        "{step}"
+    );
+}
+
+#[test]
+fn a_branch_that_lacks_the_prs_head_is_not_a_ci_fix() {
+    for diverged in [false, true] {
+        let env = Env::initialized();
+        let gh = fake_gh(&env);
+        remote_with_main(&env);
+        let (id, wt, _) = reopened_for_ci(&env, &gh);
+        git(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+        if diverged {
+            commit_file(&wt, "other.rs", "other\n");
+        }
+        let nothing = json!([{"role": "fixer", "result": "nothing to do"}]);
+        pass(&env, &gh, "delivery", nothing);
+        assert_eq!(state(&env, &id), "development", "diverged: {diverged}");
+        assert_eq!(events(&env, &id, "held").len(), 1, "diverged: {diverged}");
+    }
 }
 
 #[test]

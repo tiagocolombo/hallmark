@@ -242,11 +242,11 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         );
     }
     let events = repo.hall.read_item(id)?;
-    let mut left = crate::leftovers::sort(repo, item, &events)?;
+    let mut left = crate::leftovers::sort(repo, item)?;
     if left.died && git::rebase_in_progress(&wt) {
         // Hallmark died during its own run: that rebase is started again.
         abort(&wt);
-        left = crate::leftovers::sort(repo, item, &events)?;
+        left = crate::leftovers::sort(repo, item)?;
     }
     if git::rebase_in_progress(&wt) {
         return held(
@@ -260,6 +260,7 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         );
     }
     if !left.theirs.is_empty() {
+        crate::leftovers::refuse(repo, item, &left.theirs)?;
         // Held as what the item was doing, so the inbox explains the right
         // problem.
         let kind = if item.rebase.is_some() {
@@ -292,7 +293,7 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         return fix_ci(ctx, item, &wt, &ci, &left.ours);
     };
     // A rebase needs a clean worktree, so earlier edits are finished first.
-    if !git::dirty_files(&wt)?.is_empty() {
+    if !left.ours.is_empty() || !git::dirty_files(&wt)?.is_empty() {
         return finish(ctx, item, &wt, &events, &left.ours);
     }
     let Some(target) = base_ref(&wt, &req.onto) else {
@@ -855,7 +856,8 @@ fn dev_run(
                 .unwrap_or_default()
         }
     };
-    if !git::dirty_files(wt)?.is_empty() {
+    // New files the run left count too: `dirty_files` sees tracked ones only.
+    if !git::dirty_files(wt)?.is_empty() || !crate::leftovers::sort(repo, item)?.ours.is_empty() {
         return failed(
             repo,
             id,
@@ -876,7 +878,11 @@ fn dev_run(
     let head = git::head(wt)?;
     // A CI fix can be on the branch already, not yet on the PR: a run that
     // finds nothing to add sends that one to review.
-    let ahead = item.ci_fix.is_some() && item.pr_head.as_ref().is_some_and(|at| *at != head);
+    let ahead = item.ci_fix.is_some()
+        && item
+            .pr_head
+            .as_ref()
+            .is_some_and(|at| *at != head && git::is_ancestor(wt, at, &head));
     if head == before && !ahead {
         let why = if said.trim().is_empty() {
             task.nothing.to_string()
