@@ -153,14 +153,26 @@ fn left_outside(worktrees: &[git::Worktree], dir: &Path, repo_name: &str) -> Opt
     ))
 }
 
-fn claude_version(claude: &str) -> Option<String> {
-    let out = crate::process::command(claude)
-        .arg("--version")
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+fn engine_check(
+    config: &crate::config::Config,
+    name: &str,
+    status: crate::runner::routing::EngineStatus,
+) -> Check {
+    let (mut detail, fix) = crate::engine::check::doctor::probe(name, config);
+    let mut fixes: Vec<_> = fix.into_iter().collect();
+    if let Some(until) = status.until {
+        detail.push_str(&format!(" Hallmark rate-limited until {until}."));
+        fixes.push(format!("retry {name} after {until}"));
+    }
+    if !status.exhausted_roles.is_empty() {
+        let roles = status.exhausted_roles.join(", ");
+        detail.push_str(&format!(" Last engine chain exhausted for {roles}."));
+        fixes.push(format!("check {roles} fallbacks and retry"));
+    }
+    if fixes.is_empty() {
+        detail.push_str(" Ready. No reported credit or rate limits.");
+    }
+    check(name, fixes.is_empty(), detail, Some(&fixes.join(", then ")))
 }
 
 /// Formal specs check (ADR 0097): reports the configured TLA+ runner
@@ -353,36 +365,25 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
             Some("install gh, or `hall config set --user tools.gh /path/to/gh`"),
         )),
     }
-    let claude = crate::config::Tool::Claude.command();
-    let claude_ok = match claude_version(&claude) {
-        Some(v) => {
-            checks.push(check("claude", true, v, None));
-            true
-        }
-        None => {
-            checks.push(check(
-                "claude",
-                false,
-                "Claude Code not found",
-                Some(
-                    "install Claude Code, or `hall config set --user tools.claude /path/to/claude`",
-                ),
-            ));
-            false
+    let repo = Repo::discover(cwd);
+    let default;
+    let config = match &repo {
+        Ok(r) => &r.config,
+        Err(_) => {
+            default = crate::config::Config::default();
+            &default
         }
     };
+    for (name, status) in crate::runner::routing::configured_engines(repo.as_ref().ok()) {
+        checks.push(engine_check(config, &name, status));
+    }
 
     let plugin_dir = user_dir()
         .join("claude-plugin")
         .join("plugins")
         .join("hallmark");
     let hooks = plugin_dir.join("hooks").join("hooks.json");
-    let installed = claude_ok
-        && crate::process::command(&claude)
-            .args(["plugin", "list", "--json"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("hallmark@hallmark"))
-            .unwrap_or(false);
+    let installed = crate::engine::check::doctor::plugin_installed();
     checks.push(check(
         "plugin",
         installed,
@@ -412,7 +413,7 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
         Some("hall setup claude"),
     ));
 
-    match Repo::discover(cwd) {
+    match repo {
         Err(_) => checks.push(check(
             "repo",
             true,
@@ -840,6 +841,29 @@ fn verify_fresh_copy(repo: &Repo) -> std::result::Result<String, String> {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn doctor_engine_text_includes_condition_and_fix_once_per_engine() {
+        let config =
+            Config::parse("[engines.custom.mine]\ncommand = 'missing-adapter-for-test'").unwrap();
+        let row = engine_check(
+            &config,
+            "mine",
+            crate::runner::routing::EngineStatus {
+                until: Some("2099-01-01T00:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        );
+        let text = DoctorOut {
+            healthy: false,
+            checks: vec![row],
+            factory: None,
+        }
+        .render();
+        assert_eq!(text.matches("✗ mine:").count(), 1);
+        assert!(text.contains("rate-limited until 2099-01-01"));
+        assert!(text.contains("engines.custom.mine.command"));
+    }
 
     #[test]
     fn a_review_timeout_raised_for_slow_gates_is_flagged() {

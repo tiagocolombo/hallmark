@@ -1,0 +1,232 @@
+//! Non-generating readiness probes for the engines selected by doctor.
+use super::{CLIS, EngineState, ask, check_cli, keys, locate, lookup_provider, time_limit};
+use crate::config::{ApiKind, Config};
+use serde_json::Value;
+
+type Problem = (String, String);
+
+pub(crate) fn plugin_installed() -> bool {
+    locate(&crate::config::Tool::Claude.command())
+        .and_then(|path| ask(&path, &["plugin", "list", "--json"]))
+        .is_some_and(|a| a.out.contains("hallmark@hallmark"))
+}
+
+pub(crate) fn probe(name: &str, config: &Config) -> (String, Option<String>) {
+    if let Some(tool) = CLIS.into_iter().find(|t| t.name() == name) {
+        let c = check_cli(tool, false);
+        let detail = match &c.version {
+            Some(v) => format!("{v}. {}", c.detail),
+            None => c.detail,
+        };
+        let fix = if c.state == EngineState::Unknown && c.version.is_none() {
+            Some(format!(
+                "repair {name} or set tools.{name} to a runnable executable"
+            ))
+        } else {
+            c.steps.first().map(|s| s.command.clone())
+        };
+        return (detail, fix);
+    }
+    if let Some((_, adapter)) = config
+        .engines
+        .custom
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+    {
+        // Never pass the configured prompt arguments or any stdin.
+        let answer = locate(adapter.command.trim()).and_then(|path| ask(&path, &["--version"]));
+        if let Some(a) = answer {
+            if let Some((reason, fix)) = blocked(&a.out) {
+                return (reason, Some(fix));
+            }
+            if a.ok {
+                return ("Custom command is runnable.".into(), None);
+            }
+        }
+        return (
+            "Custom command cannot run --version.".into(),
+            Some(format!(
+                "install the adapter or correct engines.custom.{name}.command"
+            )),
+        );
+    }
+    match api(name, config) {
+        Ok(detail) => (detail.into(), None),
+        Err((reason, fix)) => (reason, Some(fix)),
+    }
+}
+
+fn limited(reset: Option<jiff::Timestamp>) -> Problem {
+    let until = reset.map(|t| format!(" until {t}")).unwrap_or_default();
+    (
+        format!("rate-limited{until}"),
+        format!("wait{until} before retrying"),
+    )
+}
+
+/// Interpret status messages without echoing raw diagnostics or credentials.
+pub(super) fn blocked(text: &str) -> Option<Problem> {
+    account_status(&serde_json::from_str(text).unwrap_or_default(), text, None)
+}
+
+fn account_status(status: &Value, text: &str, retry: Option<jiff::Timestamp>) -> Option<Problem> {
+    let message = if status.is_object() {
+        ["status", "message", "error", "code"]
+            .iter()
+            .filter_map(|k| status.get(k))
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        text.to_string()
+    };
+    let lower = message.to_ascii_lowercase();
+    if status["suspended"] == true || lower.contains("suspended") {
+        return Some((
+            "account suspended".into(),
+            "contact the provider to restore the account".into(),
+        ));
+    }
+    let limit = crate::runner::rate_limit(&message);
+    if status["exhausted"] == true
+        || status["credits"].as_f64() == Some(0.0)
+        || lower.contains("exhausted")
+        || lower.contains("insufficient_quota")
+        || (lower.contains("credit") && limit.is_some())
+    {
+        return Some((
+            "credits exhausted".into(),
+            "add credits or check the provider's billing settings".into(),
+        ));
+    }
+    if status["rateLimited"] == true
+        || status["rate_limited"] == true
+        || lower.contains("rate-limited")
+        || limit.is_some()
+    {
+        let reset = ["resetAt", "reset_at", "resetsAt"].iter().find_map(|key| {
+            status[key]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .or_else(|| {
+                    status[key]
+                        .as_i64()
+                        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+                })
+        });
+        return Some(limited(reset.or(retry).or(limit.flatten())));
+    }
+    None
+}
+
+fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
+    let configure = || {
+        (
+            "Invalid provider configuration.".into(),
+            format!("check engines.providers.{name}.base_url and headers"),
+        )
+    };
+    let p = lookup_provider(name, config).ok_or_else(configure)?;
+    let base = p.base_url.trim_end_matches('/');
+    let uri = base.parse::<ureq::http::Uri>().map_err(|_| configure())?;
+    let host = uri.host().ok_or_else(configure)?;
+    if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.query().is_some() {
+        return Err(configure());
+    }
+    let local = host.eq_ignore_ascii_case("localhost") || host == "[::1]" || host == "127.0.0.1";
+    let key = keys::resolve(name, &p);
+    let auth = || {
+        let hint = p
+            .api_key_env
+            .as_ref()
+            .map(|v| format!("set {v} or "))
+            .unwrap_or_default();
+        (
+            "API key missing or rejected.".into(),
+            format!("{hint}hall engines key set {name} --stdin"),
+        )
+    };
+    if !local && key.is_none() {
+        return Err(auth());
+    }
+    let (url, header) = match p.kind {
+        ApiKind::OpenaiCompatible => (format!("{base}/models"), "Authorization"),
+        ApiKind::Anthropic => {
+            let base = base
+                .strip_suffix("/v1/messages")
+                .or_else(|| base.strip_suffix("/v1"))
+                .unwrap_or(base);
+            (format!("{base}/v1/models"), "x-api-key")
+        }
+        ApiKind::Gemini => (format!("{base}/v1beta/models"), "x-goog-api-key"),
+    };
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(time_limit()))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut req = agent.get(&url);
+    if p.kind == ApiKind::Anthropic {
+        req = req.header("anthropic-version", "2023-06-01");
+    }
+    if let Some((secret, _)) = &key {
+        let value = if p.kind == ApiKind::OpenaiCompatible {
+            format!("Bearer {secret}")
+        } else {
+            secret.clone()
+        };
+        req = req.header(header, &value);
+    }
+    for (k, v) in &p.headers {
+        req = req.header(k, v);
+    }
+    let unreachable = || {
+        (
+            "Provider endpoint unreachable.".into(),
+            format!(
+                "start the provider or check engines.providers.{name}.base_url and connectivity"
+            ),
+        )
+    };
+    let mut response = req.call().map_err(|_| unreachable())?;
+    let code = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .read_to_string()
+        .unwrap_or_default();
+    let retry = response
+        .headers()
+        .get("retry-after")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.parse::<u32>().ok())
+        .and_then(|secs| {
+            crate::worker::now()
+                .checked_add(jiff::SignedDuration::from_secs(secs.into()))
+                .ok()
+        });
+    let json: Value = serde_json::from_str(&body).unwrap_or_default();
+    if let Some(problem) = account_status(&json, &body, retry) {
+        return Err(problem);
+    }
+    match code {
+        200..=299 if !json["error"].is_null() => Err(auth()),
+        200..=299 if json["data"].is_array() || json["models"].is_array() => Ok(if key.is_some() {
+            "Provider reachable with API key."
+        } else {
+            "Local provider reachable without a key."
+        }),
+        401 | 403 => Err(auth()),
+        402 => Err((
+            "credits exhausted".into(),
+            "check billing and add credits".into(),
+        )),
+        429 => Err(limited(retry)),
+        _ => Err((
+            format!("Provider model list unavailable (HTTP {code})."),
+            unreachable().1,
+        )),
+    }
+}

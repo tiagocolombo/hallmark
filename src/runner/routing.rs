@@ -64,6 +64,64 @@ pub(crate) fn retry_all(hall: &crate::journal::Hall) {
     update(hall, |s| s.limits.clear());
 }
 
+#[derive(Default)]
+pub(crate) struct EngineStatus {
+    pub until: Option<Timestamp>,
+    pub exhausted_roles: Vec<&'static str>,
+}
+
+/// Doctor reads one snapshot, including fallbacks that aren't active yet.
+pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<String, EngineStatus> {
+    use crate::config::Role;
+    let mut engines = BTreeMap::from([("claude".into(), EngineStatus::default())]);
+    let Some(repo) = repo else {
+        return engines;
+    };
+    let config = &repo.config;
+    let state = read_state(&repo.hall);
+    for name in config
+        .engines
+        .custom
+        .keys()
+        .chain(config.engines.providers.keys())
+    {
+        engines.entry(name.to_ascii_lowercase()).or_default();
+    }
+    for role in [
+        Role::Intake,
+        Role::Builder,
+        Role::Reviewer,
+        Role::Fixer,
+        Role::Librarian,
+    ] {
+        let r = crate::engine::resolve_role(config, role);
+        for target in targets_for(
+            config,
+            &r.engine,
+            &r.model,
+            &r.fallbacks,
+            r.fallback_model.as_deref(),
+        ) {
+            let name = if target.engine == "api" {
+                crate::engine::api::provider_name(&target.model, config)
+            } else {
+                target.engine.clone()
+            };
+            let status = engines.entry(name).or_default();
+            status.until = status.until.max(state.limits.get(&target.engine).copied());
+            if state.exhausted.contains(role.as_str())
+                && !status.exhausted_roles.contains(&role.as_str())
+            {
+                status.exhausted_roles.push(role.as_str());
+            }
+        }
+    }
+    for (name, status) in &mut engines {
+        status.until = status.until.max(state.limits.get(name).copied());
+    }
+    engines
+}
+
 /// Active routing state for one role, computed from config and live rate limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RoleState {

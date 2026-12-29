@@ -7,6 +7,276 @@ use std::process::Stdio;
 
 use crate::common::{Env, git};
 
+fn doctor_engine<'a>(report: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    let rows: Vec<_> = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["name"] == name)
+        .collect();
+    assert_eq!(rows.len(), 1, "{name}: {report}");
+    let row = rows[0];
+    if row["ok"] == false {
+        assert_eq!(report["healthy"], false);
+        assert!(row["fix"].is_string());
+        assert!(report["next"].as_array().unwrap().contains(&row["fix"]));
+    }
+    row
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_engines_probe_only_configured_status_and_preserve_limits() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::initialized();
+    let stub = env.root.join("stub");
+    fs::write(
+        &stub,
+        r#"#!/bin/sh
+echo "$*" >> calls
+case "$*" in
+  --version) echo v1 ;;
+  "auth status") echo "$AUTH" ;;
+  "login status") echo "$LOGIN" >&2 ;;
+  "plugin list --json") echo '["hallmark@hallmark"]' ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        format!(
+            r#"[roles.review]
+engine = "codex"
+fallback = ["codex:other"]
+[engines]
+fallback = ["CODEX:gpt"]
+[engines.custom.mine]
+command = "{}"
+"#,
+            stub.display()
+        ),
+    )
+    .unwrap();
+    let run = |auth, login| {
+        let out = env
+            .std_cmd(&env.repo)
+            .env("HALL_CLAUDE", &stub)
+            .env("HALL_CODEX", &stub)
+            .env("HALL_GEMINI", &stub)
+            .env("HALL_OPENCODE", &stub)
+            .env("AUTH", auth)
+            .env("LOGIN", login)
+            .args(["doctor", "--json"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let ready = r#"{"loggedIn":true}"#;
+    let report = run(ready, "Logged in");
+    for name in ["claude", "codex", "mine"] {
+        assert_eq!(doctor_engine(&report, name)["ok"], true);
+    }
+    for name in ["gemini", "opencode", "antigravity", "openai"] {
+        assert!(
+            !report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["name"] == name)
+        );
+    }
+    let calls = fs::read_to_string(env.repo.join("calls")).unwrap();
+    assert_eq!(calls.lines().filter(|s| *s == "--version").count(), 3);
+    assert_eq!(calls.lines().count(), 6, "{calls}");
+    let out = run(r#"{"loggedIn":false}"#, "Not logged in");
+    assert_eq!(doctor_engine(&out, "plugin")["ok"], true);
+    for (name, login) in [("claude", "claude auth login"), ("codex", "codex login")] {
+        assert!(
+            doctor_engine(&out, name)["fix"]
+                .as_str()
+                .unwrap()
+                .contains(login)
+        );
+    }
+    let out = run(r#"{"loggedIn":true,"suspended":true}"#, "credits exhausted");
+    for (name, reason) in [("claude", "suspended"), ("codex", "exhausted")] {
+        let row = doctor_engine(&out, name);
+        assert_eq!(row["ok"], false);
+        assert!(row["detail"].as_str().unwrap().contains(reason));
+    }
+    let path = env.repo.join(".git/hallmark/engine-limits.json");
+    let state = r#"{"limits":{"codex":"2099-01-01T00:00:00Z","claude":"2000-01-01T00:00:00Z"},"last":{},"exhausted":["reviewer"]}"#;
+    fs::write(&path, state).unwrap();
+    let out = run(ready, "Logged in");
+    assert_eq!(doctor_engine(&out, "claude")["ok"], true);
+    let limited = doctor_engine(&out, "codex");
+    assert_eq!(limited["ok"], false);
+    for part in ["rate-limited", "2099-01-01", "exhausted"] {
+        assert!(limited["detail"].as_str().unwrap().contains(part));
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), state);
+    let out = run(ready, "Not authenticated");
+    assert!(
+        doctor_engine(&out, "codex")["fix"]
+            .as_str()
+            .unwrap()
+            .contains("codex login")
+    );
+}
+
+#[test]
+fn doctor_engine_sources_and_missing_tools() {
+    let env = Env::initialized();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        r#"[engines]
+vendor = "google"
+fallback = ["opencode:m"]
+[budget.review]
+model = "codex:x"
+[roles.fix]
+fallback = ["gemini:y", "api:google/z"]
+[engines.custom.missing]
+command = "no-such-hall-engine"
+"#,
+    )
+    .unwrap();
+    let mut cmd = env.std_cmd(&env.repo);
+    for name in ["ANTIGRAVITY", "CODEX", "GEMINI", "OPENCODE"] {
+        cmd.env(format!("HALL_{name}"), env.root.join("absent"));
+    }
+    let out = cmd
+        .env_remove("GEMINI_API_KEY")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&out.stdout).unwrap();
+    for name in [
+        "antigravity",
+        "codex",
+        "gemini",
+        "opencode",
+        "missing",
+        "google",
+    ] {
+        assert_eq!(doctor_engine(&report, name)["ok"], false);
+    }
+    assert!(
+        doctor_engine(&report, "google")["fix"]
+            .as_str()
+            .unwrap()
+            .contains("hall engines key set google")
+    );
+}
+
+#[test]
+fn doctor_engine_api_checks_keys_limits_and_reachability_without_inference() {
+    let env = Env::initialized();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let addr = server.server_addr();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        format!(
+            r#"[engines.providers.local]
+base_url = "http://{addr}/local"
+[engines.providers.remote]
+base_url = "http://{addr}/remote"
+api_key_env = "TEST_DOCTOR_KEY"
+[engines.providers.stored]
+base_url = "http://{addr}/stored"
+kind = "anthropic"
+[engines.providers.limited]
+base_url = "http://{addr}/limited"
+kind = "gemini"
+[engines.providers.down]
+base_url = "http://127.0.0.1:0"
+[engines.providers.invalid]
+base_url = "http://{addr}/invalid"
+"#
+        ),
+    )
+    .unwrap();
+    let key = env.hall(
+        &env.repo,
+        &[
+            "engines",
+            "key",
+            "set",
+            "stored",
+            "--value",
+            "stored-secret",
+        ],
+    );
+    assert_eq!(key.code, 0);
+    let handle = std::thread::spawn(move || {
+        for _ in 0..5 {
+            let req = server
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert_eq!(req.method(), &tiny_http::Method::Get);
+            let header = |name| {
+                req.headers()
+                    .iter()
+                    .find(|h| h.field.equiv(name))
+                    .map(|h| h.value.as_str())
+            };
+            let (code, body) = match req.url() {
+                "/local/models" => {
+                    assert_eq!(header("Authorization"), None);
+                    (200, r#"{"data":[]}"#)
+                }
+                "/stored/v1/models" => {
+                    assert_eq!(header("x-api-key"), Some("stored-secret"));
+                    (200, r#"{"data":[]}"#)
+                }
+                "/remote/models" => {
+                    assert_eq!(header("Authorization"), Some("Bearer env-secret"));
+                    (401, "env-secret")
+                }
+                "/limited/v1beta/models" => (429, "too many requests"),
+                "/invalid/models" => (200, r#"{"error":{"message":"invalid API key"}}"#),
+                path => panic!("{path}"),
+            };
+            let response = tiny_http::Response::from_string(body)
+                .with_status_code(code)
+                .with_header(tiny_http::Header::from_bytes("Retry-After", "60").unwrap());
+            req.respond(response).unwrap();
+        }
+    });
+    let out = env
+        .std_cmd(&env.repo)
+        .env("TEST_DOCTOR_KEY", "env-secret")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("-secret"));
+    let report = serde_json::from_slice(&out.stdout).unwrap();
+    for name in ["local", "stored"] {
+        assert_eq!(doctor_engine(&report, name)["ok"], true);
+    }
+    assert!(
+        doctor_engine(&report, "remote")["fix"]
+            .as_str()
+            .unwrap()
+            .contains("hall engines key set remote")
+    );
+    assert_eq!(doctor_engine(&report, "down")["ok"], false);
+    assert_eq!(doctor_engine(&report, "invalid")["ok"], false);
+    let limited = doctor_engine(&report, "limited");
+    assert_eq!(limited["ok"], false);
+    assert!(
+        limited["detail"]
+            .as_str()
+            .unwrap()
+            .contains("rate-limited until")
+    );
+    handle.join().unwrap();
+}
+
 #[test]
 fn engines_list_and_key_management_work_and_mask_secrets() {
     let env = Env::initialized();
