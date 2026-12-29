@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.72](https://github.com/tiagocolombo/hallmark/compare/v0.3.71...v0.3.72) - 2026-12-29
+
+### Added
+
+- Let an Architect pick a new project's stack ([#298](https://github.com/tiagocolombo/hallmark/pull/298))
+
 ## [0.3.71](https://github.com/tiagocolombo/hallmark/compare/v0.3.70...v0.3.71) - 2026-12-28
 
 ### Fixed
