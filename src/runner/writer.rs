@@ -198,7 +198,8 @@ impl Writer {
                 repo,
                 crate::cli::ProposeReadyArgs {
                     id: Some(self.id.to_string()),
-                    summary: summary.into(),
+                    summary: Some(summary.into()),
+                    foundation_head: None,
                     tested: Some(tested.into()),
                     why: None,
                     how: None,
@@ -264,7 +265,8 @@ mod tests {
         git::run(&dir, &["commit", "-q", "--allow-empty", "-m", "takeover"]).unwrap();
         let args = crate::cli::ProposeReadyArgs {
             id: Some(id.to_string()),
-            summary: "Built".into(),
+            summary: Some("Built".into()),
+            foundation_head: None,
             tested: Some("Smoke".into()),
             why: None,
             how: None,

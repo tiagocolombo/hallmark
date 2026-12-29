@@ -449,7 +449,9 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   lists in your `.hallmark.toml` and `hall retry` the item (see
   [a toolchain in the sandbox](#a-toolchain-in-the-sandbox)).
   `hall propose-ready`
-  checks all of those before the foundation can be proposed; once it merges,
+  checks all of those before the foundation can be proposed. The stack's
+  manifest must be at the root, and one gate must print how many tests passed
+  (a quiet runner such as Gradle needs test logging turned on). Once it merges,
   later items use its gates and registries. The Architect runs under
   `[budget.intake]` ($0.50 per run by default), and not again once the note is
   committed. A foundation that already has code gets no Architect run, and no
@@ -484,8 +486,9 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   tried once more from its commits. The second failure holds the item.
   One case is held at once, with no second run: a built foundation whose
   Builder can't allow its gates (an engine other than Claude, or no sandbox). Inspect
-  the branch, then run the `hall propose-ready <id> --allow-foundation-gates`
-  command the inbox gives; `hall retry` would only build it again.
+  the branch, then run the `hall propose-ready <id> --allow-foundation-gates
+  --foundation-head <sha>` command the inbox gives, which only works while the
+  branch is at that commit; `hall retry` would only build it again.
   `hall retry` lets it try again, unless a session has joined the item since
   (opening the failed run counts): then the item is yours, and the reply says
   so.

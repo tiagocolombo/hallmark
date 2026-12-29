@@ -606,6 +606,37 @@ pub(crate) fn propose_as(
     if let Some(e) = rebase_pending(&item) {
         return Err(e);
     }
+    // The inspected commit, checked before anything of the branch runs.
+    let mut a = a;
+    if let Some(expected) = a.foundation_head.clone() {
+        let head = git::head(Path::new(&item.worktree))?;
+        if head != expected {
+            return Err(HallError::new(
+                ErrorCode::WrongState,
+                format!(
+                    "{}'s branch is at {head}, not the inspected {expected}; inspect the new \
+                     commit before allowing its gates",
+                    item.id
+                ),
+            )
+            .next([format!("hall status {}", item.id)]));
+        }
+        if a.summary.is_none()
+            && let Some(r) = crate::architect::report(repo, item.id, &head)
+        {
+            a.summary = Some(r.summary);
+            a.why = a.why.or(r.why);
+            a.how = a.how.or(r.how);
+            a.tested = a.tested.or(r.tested);
+            a.revert = a.revert.or(r.revert);
+            a.ask |= r.ask;
+        }
+        if a.summary.is_none() {
+            return Err(HallError::usage(
+                "no report is kept for that commit; pass --summary and --tested",
+            ));
+        }
+    }
     let no_consent = cannot_consent(&actor);
     // A repeat of the call that was held for a person.
     if no_consent
@@ -618,6 +649,8 @@ pub(crate) fn propose_as(
         return Ok(held_for_a_person(&item, false));
     }
     let mut needs_consent = false;
+    // The commit the foundation's checks were about.
+    let mut validated = a.foundation_head.clone();
     // The Product Manager's acceptance criteria (ADR 0068): each one must be
     // accounted for in `--tested` before the item is proposed.
     if item.state == State::Development {
@@ -642,15 +675,16 @@ pub(crate) fn propose_as(
             )]));
         }
         let allow = a.allow_foundation_gates && !no_consent;
-        if crate::architect::designs(repo, &events)?
-            && let Err(e) = crate::architect::check_foundation(repo, &item, allow)
-        {
-            // A Builder that can't pass the flag waits for a person.
-            let asks = writer.is_some() || no_consent;
-            if !asks || e.code != ErrorCode::GateDenied {
-                return Err(e);
+        if crate::architect::designs(repo, &events)? {
+            validated = validated.or_else(|| git::head(Path::new(&item.worktree)).ok());
+            if let Err(e) = crate::architect::check_foundation(repo, &item, allow) {
+                // A Builder that can't pass the flag waits for a person.
+                let asks = writer.is_some() || no_consent;
+                if !asks || e.code != ErrorCode::GateDenied {
+                    return Err(e);
+                }
+                needs_consent = true;
             }
-            needs_consent = true;
         }
     }
     if let Some((lease, head)) = writer {
@@ -674,7 +708,7 @@ pub(crate) fn propose_as(
             if needs_consent {
                 return hold_for_consent(repo, &item, head, &a, &actor);
             }
-            record_proposal(repo, item, a, actor)
+            record_proposal(repo, item, a, actor, validated.as_deref())
         });
     }
     if needs_consent {
@@ -687,7 +721,7 @@ pub(crate) fn propose_as(
             hold_for_consent(repo, &item, &head, &a, &actor)
         });
     }
-    record_proposal(repo, item, a, actor)
+    record_proposal(repo, item, a, actor, validated.as_deref())
 }
 
 /// Whether this is a headless Builder's own call that may not allow the
@@ -720,7 +754,17 @@ fn hold_for_consent(
     a: &ProposeReadyArgs,
     actor: &str,
 ) -> Result<Response> {
-    let reason = crate::architect::consent_reason(item.id, head, a);
+    let report = crate::architect::Report {
+        head: head.to_string(),
+        summary: a.summary.clone().unwrap_or_default(),
+        why: a.why.clone(),
+        how: a.how.clone(),
+        tested: a.tested.clone(),
+        revert: a.revert.clone(),
+        ask: a.ask,
+    };
+    crate::architect::save_report(repo, item.id, &report)?;
+    let reason = crate::architect::consent_reason(item.id, head);
     let held = Body::Held {
         kind: HoldKind::Other,
         reason: reason.clone(),
@@ -740,7 +784,20 @@ fn record_proposal(
     item: Item,
     a: ProposeReadyArgs,
     actor: String,
+    validated: Option<&str>,
 ) -> Result<Response> {
+    if let Some(sha) = validated
+        && git::head(Path::new(&item.worktree))? != sha
+    {
+        return Err(HallError::new(
+            ErrorCode::WrongState,
+            format!(
+                "{}'s commit changed during its checks; propose again",
+                item.id
+            ),
+        )
+        .next([crate::commands::propose_ready_hint(&item)]));
+    }
     // Nothing left to confirm: straight to review (`auto_ready`).
     let wait_for = if a.ask {
         Some("you asked for the human's call".to_string())
@@ -748,7 +805,10 @@ fn record_proposal(
         left_to_confirm(repo, &item)?
     };
     let head = (wait_for.is_none())
-        .then(|| git::head(Path::new(&item.worktree)).ok())
+        .then(|| {
+            let now = || git::head(Path::new(&item.worktree)).ok();
+            validated.map(String::from).or_else(now)
+        })
         .flatten();
     let (item, (changed, sent)) = repo.hall.transact(item.id, |item, _| match item.state {
         State::Development => {
@@ -756,7 +816,7 @@ fn record_proposal(
                 &actor,
                 Some(item.id),
                 Body::ProposedReady {
-                    summary: a.summary.clone(),
+                    summary: a.summary.clone().unwrap_or_default(),
                     why: a.why.clone().filter(|w| !w.trim().is_empty()),
                     how: a.how.clone().filter(|h| !h.trim().is_empty()),
                     tested: a.tested.clone().filter(|t| !t.trim().is_empty()),

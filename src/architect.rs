@@ -43,9 +43,50 @@ const CHOICE_FILE: &str = "architect.json";
 /// `items/<id>/`: its own `hall propose-ready` can't read the main checkout.
 const ALLOW_READ_FILE: &str = "allow_read.json";
 
+/// What the Builder proposed with, kept with a consent hold so that the
+/// command a person runs carries none of the model's text.
+const REPORT_FILE: &str = "foundation_report.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Choice {
     registries: Vec<String>,
+    /// Kept so that an interrupted note commit is redone without another run.
+    #[serde(default)]
+    stack: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// A Builder's `hall propose-ready` report, for the commit it was about.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub head: String,
+    pub summary: String,
+    pub why: Option<String>,
+    pub how: Option<String>,
+    pub tested: Option<String>,
+    pub revert: Option<String>,
+    pub ask: bool,
+}
+
+/// Writes `path` whole or not at all.
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn save_report(repo: &Repo, id: ItemId, report: &Report) -> Result<()> {
+    let path = repo.hall.item_dir(id).join(REPORT_FILE);
+    write_atomic(&path, &serde_json::to_string_pretty(report)?)
+}
+
+/// The report kept with a consent hold, if it is about `head`.
+pub fn report(repo: &Repo, id: ItemId, head: &str) -> Option<Report> {
+    let path = repo.hall.item_dir(id).join(REPORT_FILE);
+    let r: Report = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    (r.head == head).then_some(r)
 }
 
 /// Whether the item with these events is a new project's foundation: the
@@ -133,9 +174,12 @@ pub fn save_allow_read(repo: &Repo, id: ItemId, list: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The list [`save_allow_read`] recorded, or this caller's own when no
-/// Builder ran.
+/// The main checkout's current list when this caller can read it, else the
+/// one [`save_allow_read`] recorded for the Builder's run.
 fn run_allow_read(repo: &Repo, id: ItemId) -> Vec<String> {
+    if runner::config_trusted(repo) {
+        return repo.config.sandbox.allow_read.clone();
+    }
     let path = repo.hall.item_dir(id).join(ALLOW_READ_FILE);
     std::fs::read_to_string(path)
         .ok()
@@ -188,6 +232,10 @@ pub fn work(
     let repo = ctx.repo;
     let id = item.id;
     let wt = Path::new(&item.worktree);
+    // A choice saved by a run whose note never got committed.
+    if let Some(c) = saved(repo, id) {
+        return commit_choice(repo, id, wt, &c);
+    }
     let prompt = prompt(repo, item, events);
     let mut req = runner::request(repo, Role::Intake, Some(ACTOR), prompt, wt)?;
     req.role = ACTOR.into();
@@ -258,14 +306,34 @@ pub fn work(
         Ok(r) => r,
         Err(reason) => return runner::failed(repo, id, ACTOR, reason),
     };
-    let choice = serde_json::to_string_pretty(&Choice { registries })?;
-    match commit(wt, &stack, note) {
-        Ok(()) => {
-            std::fs::write(repo.hall.item_dir(id).join(CHOICE_FILE), choice)?;
-            Ok(Progress::worked(format!(
-                "{id}: the Architect picked {stack}; its note is in {NOTE}"
-            )))
-        }
+    let choice = Choice {
+        registries,
+        stack,
+        note: note.to_string(),
+    };
+    // Saved before the commit that marks the step done, so it is never lost.
+    write_atomic(
+        &repo.hall.item_dir(id).join(CHOICE_FILE),
+        &serde_json::to_string_pretty(&choice)?,
+    )?;
+    commit_choice(repo, id, wt, &choice)
+}
+
+/// Whether a choice with its note is saved for `id`.
+pub fn saved_note(repo: &Repo, id: ItemId) -> bool {
+    saved(repo, id).is_some()
+}
+
+fn saved(repo: &Repo, id: ItemId) -> Option<Choice> {
+    choice(repo, id).filter(|c| !c.stack.is_empty() && !c.note.is_empty())
+}
+
+fn commit_choice(repo: &Repo, id: ItemId, wt: &Path, c: &Choice) -> Result<Progress> {
+    match commit(wt, &c.stack, &c.note) {
+        Ok(()) => Ok(Progress::worked(format!(
+            "{id}: the Architect picked {}; its note is in {NOTE}",
+            c.stack
+        ))),
         Err(e) => {
             let reason = format!("the design note could not be committed: {}", e.message);
             runner::failed(repo, id, ACTOR, reason)
@@ -302,29 +370,13 @@ fn parse_registries(
 const CONSENT: &str = "Foundation consent: ";
 
 /// The reason of that hold, ending with the command that gives the consent.
-pub fn consent_reason(item: ItemId, head: &str, a: &crate::cli::ProposeReadyArgs) -> String {
-    let mut cmd = format!("hall propose-ready {item} --allow-foundation-gates");
-    let texts = [
-        ("summary", Some(a.summary.as_str())),
-        ("tested", a.tested.as_deref()),
-        ("why", a.why.as_deref()),
-        ("how", a.how.as_deref()),
-        ("revert", a.revert.as_deref()),
-    ];
-    for (flag, text) in texts {
-        if let Some(text) = text {
-            // One line, so that the command can be pasted into any shell.
-            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let quoted = crate::commands::new::shell_quote(&line);
-            cmd.push_str(&format!(" --{flag}={quoted}"));
-        }
-    }
-    if a.ask {
-        cmd.push_str(" --ask");
-    }
+/// The command names the inspected commit and carries no model-written text,
+/// which a shell could evaluate.
+pub fn consent_reason(item: ItemId, head: &str) -> String {
     format!(
         "{CONSENT}Inspect commit {head} and its gates before running branch code with your \
-         privileges. If trusted, run {cmd}"
+         privileges. If trusted, run hall propose-ready {item} --allow-foundation-gates \
+         --foundation-head {head}"
     )
 }
 
@@ -410,16 +462,20 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
         .map(String::as_str)
         .filter(|f| !base_set.contains(f) && *f != NOTE)
         .collect();
-    if added.is_empty() || !added.iter().any(|f| !f.contains('/')) {
-        return Err(HallError::new(
+    let no_root = || {
+        HallError::new(
             ErrorCode::Usage,
             format!(
-                "{} has no scaffolded project files at the repository root; move the generated \
-                 project up to the root and commit before proposing",
+                "{} has no scaffolded project manifest (such as package.json or Cargo.toml) at \
+                 the repository root; move the generated project up to the root and commit before \
+                 proposing",
                 item.id
             ),
         )
-        .next([hint()]));
+        .next([hint()])
+    };
+    if added.is_empty() {
+        return Err(no_root());
     }
 
     let cfg_text = git::run(wt, &["show", &format!("HEAD:{CONFIG_FILE}")]).map_err(|_| {
@@ -493,6 +549,11 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
         }
     }
 
+    let chosen = registries(repo, item.id);
+    if !head_files.iter().any(|f| root_manifest(f, &chosen)) {
+        return Err(no_root());
+    }
+
     // A list in the file replaces the default: one without the toolchain
     // folders this run had would break every later run.
     let dropped: Vec<String> = run_allow_read(repo, item.id)
@@ -545,6 +606,8 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
              using --allow-foundation-gates",
         ));
     }
+    let head = git::head(wt)?;
+    let mut tested = false;
     for (cmd, timeout) in foundation_gates(repo, &cfg) {
         let run = crate::fixer::run_command(cmd, wt, timeout, &[("HALL_NO_HOOKS", "1")]);
         if let Some(why) = run.failure() {
@@ -558,8 +621,158 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
             )
             .next([cmd.to_string(), hint()]));
         }
+        tested |= shows_passing_test(&run.stdout) || shows_passing_test(&run.stderr);
+    }
+    if git::head(wt)? != head {
+        return Err(HallError::new(
+            ErrorCode::WrongState,
+            format!(
+                "{}'s commit changed while its foundation gates ran; inspect it and propose again",
+                item.id
+            ),
+        )
+        .next([hint()]));
+    }
+    if !tested {
+        return Err(HallError::new(
+            ErrorCode::ChecksFailed,
+            format!(
+                "no foundation gate of {} reported a passing test; make the test gate run at \
+                 least one and print how many passed",
+                item.id
+            ),
+        )
+        .next([hint()]));
     }
     Ok(())
+}
+
+/// Whether `output` is a test runner's report of at least one passing test:
+/// TAP, `go test`, or a count such as `3 passed`.
+fn shows_passing_test(output: &str) -> bool {
+    output.lines().any(|line| {
+        let line = strip_ansi(line).to_ascii_lowercase();
+        // `go test`: `ok  <package>  0.2s`; no tests gives `?` or says so.
+        let go = line.starts_with("ok ")
+            && !line.contains("[no tests")
+            && line
+                .split_whitespace()
+                .skip(2)
+                .any(|w| w == "(cached)" || w.strip_suffix('s').is_some_and(is_decimal));
+        // TAP: `ok 1 - name`, unless it was skipped.
+        let tap = line
+            .strip_prefix("ok ")
+            .and_then(|r| r.split_whitespace().next())
+            .is_some_and(positive)
+            && !line.contains("# skip")
+            && !line.contains("# todo");
+        if go || tap || line.starts_with("--- pass:") {
+            return true;
+        }
+        let words: Vec<&str> = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has = |w: &str| words.contains(&w);
+        words.windows(2).any(|w| {
+            let (a, b) = (w[0], w[1]);
+            // `3 passed`, `1 passing`, `pass 1`, `Passed: 1`.
+            let counted = matches!(b, "passed" | "passing" | "pass") && positive(a)
+                || matches!(a, "passed" | "pass") && positive(b);
+            // Runners that say how many ran, and fail when one fails.
+            let ran = positive(a)
+                && match b {
+                    "example" | "examples" => has("failures"),
+                    "runs" => has("assertions"),
+                    "test" | "tests" => has("failures") || has("ok") || has("passed"),
+                    _ => false,
+                };
+            let ran_after = positive(b)
+                && (matches!(a, "ran" | "executed") && (has("test") || has("tests"))
+                    || a == "run" && has("failures"));
+            counted || ran || ran_after
+        }) || line.contains("all tests passed!") && line.contains('+')
+    })
+}
+
+fn positive(word: &str) -> bool {
+    word.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
+fn is_decimal(s: &str) -> bool {
+    s.contains('.') && s.parse::<f64>().is_ok()
+}
+
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+        } else if chars.next() == Some('[') {
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        }
+    }
+    out
+}
+
+/// Whether `file` is what a generator puts at a project's root for the
+/// package `registries` chosen; with none known, any stack's manifest.
+fn root_manifest(file: &str, registries: &[String]) -> bool {
+    const NODE: &[&str] = &["package.json", "deno.json", "deno.jsonc"];
+    const PYTHON: &[&str] = &[
+        "pyproject.toml",
+        "setup.py",
+        "requirements.txt",
+        "Pipfile",
+        "manage.py",
+    ];
+    const JVM: &[&str] = &[
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    ];
+    // An entry starting with a dot is an extension: the project names it.
+    const STACKS: [(&str, &[&str]); 10] = [
+        ("registry.npmjs.org", NODE),
+        ("crates.io", &["Cargo.toml"]),
+        ("index.crates.io", &["Cargo.toml"]),
+        ("pypi.org", PYTHON),
+        ("proxy.golang.org", &["go.mod"]),
+        ("repo.maven.apache.org", JVM),
+        ("repo1.maven.org", JVM),
+        ("api.nuget.org", &[".sln", ".slnx", ".csproj", ".fsproj"]),
+        ("rubygems.org", &["Gemfile"]),
+        ("repo.packagist.org", &["composer.json"]),
+    ];
+    const OTHERS: &[&str] = &[
+        "Makefile",
+        "CMakeLists.txt",
+        "build.zig",
+        "mix.exs",
+        "Package.swift",
+        "pubspec.yaml",
+        "index.html",
+    ];
+    if file.contains('/') {
+        return false;
+    }
+    let is = |names: &[&str]| {
+        names
+            .iter()
+            .any(|n| file == *n || n.starts_with('.') && file.ends_with(n))
+    };
+    let mut known = STACKS
+        .iter()
+        .filter(|(r, _)| registries.iter().any(|c| c == r))
+        .peekable();
+    if known.peek().is_some() {
+        known.any(|(_, names)| is(names))
+    } else {
+        is(OTHERS) || STACKS.iter().any(|(_, names)| is(names))
+    }
 }
 
 fn foundation_gates<'a>(repo: &Repo, cfg: &'a Config) -> impl Iterator<Item = (&'a str, u64)> {
@@ -786,6 +999,46 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
         assert!(
             parse_registries(Some(&serde_json::json!({"registries": ["*.npmjs.org"]}))).is_err()
         );
+    }
+
+    #[test]
+    fn only_a_report_of_a_passing_test_counts() {
+        for yes in [
+            "ok 1 - project",
+            "test result: ok. 3 passed; 0 failed; 0 ignored",
+            "===== 1 passed in 0.02s =====",
+            "Tests:       2 passed, 2 total",
+            "      \u{1b}[32mTests \u{1b}[39m 1 passed (1)",
+            "  1 passing (4ms)",
+            "# pass 1",
+            "Passed!  - Failed:     0, Passed:     1, Skipped:     0",
+            "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0",
+            "1 example, 0 failures",
+            "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips",
+            "OK (1 test, 1 assertion)",
+            "Ran 1 test in 0.000s",
+            "All 1 tests passed.",
+            "1 test, 0 failures",
+            "ok  \texample.com/app\t0.215s",
+            "--- PASS: TestSmoke (0.00s)",
+            "00:01 +1: All tests passed!",
+        ] {
+            assert!(shows_passing_test(yes), "{yes}");
+        }
+        for no in [
+            "git version 2.47.0",
+            "test result: ok. 0 passed; 0 failed",
+            "Ran 0 tests in 0.000s",
+            "0 passing",
+            "# pass 0",
+            "ok 1 - project # SKIP",
+            "?   \texample.com/app\t[no test files]",
+            "ok  \texample.com/app\t0.2s [no tests to run]",
+            "All checks passed!",
+            "BUILD SUCCESSFUL in 3s",
+        ] {
+            assert!(!shows_passing_test(no), "{no}");
+        }
     }
 
     #[test]

@@ -712,8 +712,9 @@ new` writes). `agents/builder.md`:
 - runs foundation gates in the sandbox through
   `hall propose-ready --allow-foundation-gates`. Only a confined Claude
   Builder can: any other (another engine, or no sandbox) has its foundation
-  held until a human inspects the branch and runs the command in the hold,
-  which carries the Builder's summary and tested text;
+  held until a human inspects the branch and runs the command in the hold. It
+  names the inspected commit (`--foundation-head`) and carries no model text:
+  the Builder's report is kept under the item's journal directory;
 - gives way to a session: binding one ends the Builder's lease
   (`lease::take_over`), and the runner, which looks at that file every two
   seconds, stops the run. No `run_failed` is recorded.
@@ -727,10 +728,11 @@ new` writes). `agents/builder.md`:
   a short design note and the stack's package registry hostnames. A stack the
   brief names is the one it picks;
 - writes nothing: Hallmark commits the note as `docs/stack.md` on the item's
-  branch and records the registries under the item's journal directory so the
-  foundation Builder run gets them in its sandbox before `.hallmark.toml` is
-  on the base. While the branch's history has `docs/stack.md`, it doesn't run
-  again;
+  branch. It first records the stack, note and registries under the item's
+  journal directory, so the foundation Builder run gets the registries in its
+  sandbox (on any engine) before `.hallmark.toml` is on the base, and an
+  interrupted commit is redone without another run. While the branch's history
+  has `docs/stack.md`, it doesn't run again;
 - the foundation Builder's prompt adds the scaffold rules (generate into
   `_scaffold`, move up to the root, keep existing files, add a passing test,
   set `gates`, `[sandbox] domains` and the package caches in
@@ -815,7 +817,7 @@ changes (ADR 0030).
 | escalated | the item is `escalated`; the entry carries the escalating verdict's summary | that item |
 | ready? | the item is `awaiting_you` | nothing |
 | budget, run_failed, checks, ship_failed, conflict, feedback, ci_failed | a hold: a per-item cap, two failed runs in a row, `max_check_failures` failed checks in a row, a failed ship, a rebase the Delivery office couldn't finish, PR comments or failing CI its dev run didn't act on | that item, until `hall retry` (which, for a budget hold, grants the item more tokens); a `ci_failed` hold also clears when a re-run of the PR's checks passes (ADR 0047) |
-| other | a hold: a built foundation whose Builder couldn't allow its gates (another engine than Claude, or no sandbox) | that item, until you inspect the branch and run the `hall propose-ready <id> --allow-foundation-gates` command the entry gives first; `hall retry` only starts another Builder run |
+| other | a hold: a built foundation whose Builder couldn't allow its gates (another engine than Claude, or no sandbox) | that item, until you inspect the branch and run the `hall propose-ready <id> --allow-foundation-gates --foundation-head <sha>` command the entry gives first; `hall retry` only starts another Builder run |
 | dirty_base | a hold: shipping on this machine, and the base's checkout has uncommitted changes, which it names (ADR 0083) | that item, until you commit or stash them; it then merges by itself |
 | merge_failed, lit | a hold on a shipped item: the merger's merge command failed, or the PR is ready but touches a `[merge] lit` path (ADR 0048) | that item, until `hall retry` (try again; for `lit`, merge this head, or count as one person's approval when the hold waits for approvals by tier, which the merger lifts once enough arrive, ADR 0063) or the PR merges or closes |
 | paused | the daemon paused its model workers: a run exhausted its provider chain, or the loop spent its daily budget (ADR 0016) | every model run, until the reset (the earliest provider reset, using 30 minutes for an unknown reset) or `hall daemon resume`; no item is held |

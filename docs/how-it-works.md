@@ -494,7 +494,8 @@ dismiss it or start the follow-up,
 [ADR 0061](decisions/0061-a-revert-is-a-signal.md)), or
 a new project's foundation that is built but that the Builder couldn't propose
 itself (an engine other than Claude, or no sandbox: inspect the branch, then run the
-`hall propose-ready <id> --allow-foundation-gates` command the entry gives;
+`hall propose-ready <id> --allow-foundation-gates --foundation-head <sha>`
+command the entry gives;
 `hall retry` would only build it again), or a plan's answered
 stories that the daemon failed twice to plan again (`replan_failed`;
 `hall plan again P-1` tries once more,

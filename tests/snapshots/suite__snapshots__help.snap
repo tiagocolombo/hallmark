@@ -666,9 +666,16 @@ expression: v
           "takes_value": false
         },
         {
+          "help": "The foundation commit you inspected: refused when the branch has moved. Without --summary, takes the report kept with the hold",
+          "name": "foundation_head",
+          "required": false,
+          "syntax": "--foundation-head <foundation_head>",
+          "takes_value": true
+        },
+        {
           "help": "What was done, for the human deciding. It becomes the What of the PR description",
           "name": "summary",
-          "required": true,
+          "required": false,
           "syntax": "--summary <summary>",
           "takes_value": true
         },
@@ -711,7 +718,7 @@ expression: v
       ],
       "name": "propose-ready",
       "schema": "hall schema propose-ready",
-      "usage": "hall propose-ready [OPTIONS] --summary <SUMMARY> [ID]"
+      "usage": "hall propose-ready [OPTIONS] [ID]"
     },
     {
       "about": "Ask the human a question; it lands in the inbox",
