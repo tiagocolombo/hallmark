@@ -18,12 +18,18 @@ pub(crate) fn probe(name: &str, config: &Config) -> (String, Option<String>) {
             Some(v) => format!("{v}. {}", c.detail),
             None => c.detail,
         };
-        let fix = if c.state == EngineState::Unknown && c.version.is_none() {
-            Some(format!(
+        let fix = match c.state {
+            EngineState::Unknown if c.version.is_none() => Some(format!(
                 "repair {name} or set tools.{name} to a runnable executable"
-            ))
-        } else {
-            c.steps.first().map(|s| s.command.clone())
+            )),
+            // Not knowing isn't signed out: the credential may be in the
+            // environment or the OS keychain. Only a reported block fails.
+            EngineState::Unknown => c
+                .steps
+                .iter()
+                .find(|s| s.kind == "account")
+                .map(|s| s.command.clone()),
+            _ => c.steps.first().map(|s| s.command.clone()),
         };
         return (detail, fix);
     }
@@ -88,10 +94,22 @@ fn account_status(status: &Value, text: &str, retry: Option<jiff::Timestamp>) ->
         ));
     }
     let limit = crate::runner::rate_limit(&message);
+    // Credit and billing wording only: Google calls every 429, a per-minute
+    // limit included, `RESOURCE_EXHAUSTED`.
     if status["exhausted"] == true
         || status["credits"].as_f64() == Some(0.0)
-        || lower.contains("exhausted")
-        || lower.contains("insufficient_quota")
+        || [
+            "credits exhausted",
+            "credit exhausted",
+            "credits are exhausted",
+            "insufficient_quota",
+            "insufficient credits",
+            "out of credits",
+            "no credits remaining",
+            "credit balance is too low",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
         || (lower.contains("credit") && limit.is_some())
     {
         return Some((
@@ -119,6 +137,21 @@ fn account_status(status: &Value, text: &str, retry: Option<jiff::Timestamp>) ->
     None
 }
 
+/// The wait in a Google error body, `"retryDelay": "37s"`, in whole seconds.
+fn retry_delay(body: &Value) -> Option<u32> {
+    body["error"]["details"].as_array()?.iter().find_map(|d| {
+        let secs: f64 = d["retryDelay"].as_str()?.strip_suffix('s')?.parse().ok()?;
+        Some(secs.ceil() as u32)
+    })
+}
+
+/// Google answers a bad key with HTTP 400, not 401.
+fn invalid_key(body: &str) -> bool {
+    ["API_KEY_INVALID", "API key not valid", "Incorrect API key"]
+        .iter()
+        .any(|p| body.contains(p))
+}
+
 fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
     let configure = || {
         (
@@ -133,7 +166,8 @@ fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
     if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.query().is_some() {
         return Err(configure());
     }
-    let local = host.eq_ignore_ascii_case("localhost") || host == "[::1]" || host == "127.0.0.1";
+    // OpenRouter's model list is public; only its key endpoint checks the key.
+    let openrouter = name.eq_ignore_ascii_case("openrouter") || host == "openrouter.ai";
     let key = keys::resolve(name, &p);
     let auth = || {
         let hint = p
@@ -146,10 +180,11 @@ fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
             format!("{hint}hall engines key set {name} --stdin"),
         )
     };
-    if !local && key.is_none() {
+    if crate::engine::api::needs_key(&p) && key.is_none() {
         return Err(auth());
     }
     let (url, header) = match p.kind {
+        ApiKind::OpenaiCompatible if openrouter => (format!("{base}/key"), "Authorization"),
         ApiKind::OpenaiCompatible => (format!("{base}/models"), "Authorization"),
         ApiKind::Anthropic => {
             let base = base
@@ -197,28 +232,46 @@ fn api(name: &str, config: &Config) -> Result<&'static str, Problem> {
         .limit(1024 * 1024)
         .read_to_string()
         .unwrap_or_default();
+    let json: Value = serde_json::from_str(&body).unwrap_or_default();
     let retry = response
         .headers()
         .get("retry-after")
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.parse::<u32>().ok())
+        .or_else(|| retry_delay(&json))
         .and_then(|secs| {
             crate::worker::now()
                 .checked_add(jiff::SignedDuration::from_secs(secs.into()))
                 .ok()
         });
-    let json: Value = serde_json::from_str(&body).unwrap_or_default();
     if let Some(problem) = account_status(&json, &body, retry) {
         return Err(problem);
     }
+    let listed = if openrouter {
+        json["data"].is_object()
+    } else {
+        json["data"].is_array() || json["models"].is_array()
+    };
     match code {
         200..=299 if !json["error"].is_null() => Err(auth()),
-        200..=299 if json["data"].is_array() || json["models"].is_array() => Ok(if key.is_some() {
+        200..=299
+            if openrouter
+                && json["data"]["limit_remaining"]
+                    .as_f64()
+                    .is_some_and(|left| left <= 0.0) =>
+        {
+            Err((
+                "credits exhausted".into(),
+                "add credits or raise the key's limit".into(),
+            ))
+        }
+        200..=299 if listed => Ok(if key.is_some() {
             "Provider reachable with API key."
         } else {
             "Local provider reachable without a key."
         }),
         401 | 403 => Err(auth()),
+        400 if invalid_key(&body) => Err(auth()),
         402 => Err((
             "credits exhausted".into(),
             "check billing and add credits".into(),

@@ -170,7 +170,7 @@ fn engine_check(
         fixes.push(format!("check {roles} fallbacks and retry"));
     }
     if fixes.is_empty() {
-        detail.push_str(" Ready. No reported credit or rate limits.");
+        detail.push_str(" No reported credit or rate limits.");
     }
     check(name, fixes.is_empty(), detail, Some(&fixes.join(", then ")))
 }

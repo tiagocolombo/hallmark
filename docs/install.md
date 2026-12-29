@@ -110,10 +110,12 @@ That one command does every step and reports each one; it is safe to repeat:
    plus every declared custom CLI and API provider.
 
    Doctor checks CLI versions and sign-in status (saved credentials for
-   Gemini and OpenCode). Custom commands must support `--version` without
-   running a model. For direct APIs, doctor requests the model list with
-   the configured environment or stored key. Loopback servers can run
-   without a key. No prompt is sent or tokens spent.
+   Gemini and OpenCode). A CLI that answers but whose sign-in can't be told
+   passes and says so. Custom commands must support `--version` without
+   running a model. For direct APIs, doctor requests the model list (for
+   OpenRouter, the key's status) with the configured environment or stored
+   key. A key is required where a run would require it: the provider names
+   `api_key_env` and isn't on loopback. No prompt is sent or tokens spent.
 
    A failed engine makes `healthy` false. Doctor reports suspensions, depleted
    credits and rate limits returned by these checks, along with active

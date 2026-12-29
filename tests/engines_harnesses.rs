@@ -117,7 +117,17 @@ command = "{}"
     for part in ["rate-limited", "2099-01-01", "exhausted"] {
         assert!(limited["detail"].as_str().unwrap().contains(part));
     }
-    assert_eq!(fs::read_to_string(path).unwrap(), state);
+    assert_eq!(fs::read_to_string(&path).unwrap(), state);
+    // An exhaustion whose limits have all reset no longer holds.
+    fs::write(
+        &path,
+        r#"{"limits":{"codex":"2000-01-01T00:00:00Z"},"last":{},"exhausted":["reviewer"]}"#,
+    )
+    .unwrap();
+    let out = run(ready, "Logged in");
+    let reset = doctor_engine(&out, "codex");
+    assert_eq!(reset["ok"], true, "{reset}");
+    fs::remove_file(&path).unwrap();
     let out = run(ready, "Not authenticated");
     assert!(
         doctor_engine(&out, "codex")["fix"]
@@ -144,6 +154,12 @@ command = "no-such-hall-engine"
 "#,
     )
     .unwrap();
+    // A cooldown recorded under `api` belongs to the provider's row.
+    fs::write(
+        env.repo.join(".git/hallmark/engine-limits.json"),
+        r#"{"limits":{"api":"2099-01-01T00:00:00Z"},"last":{}}"#,
+    )
+    .unwrap();
     let mut cmd = env.std_cmd(&env.repo);
     for name in ["ANTIGRAVITY", "CODEX", "GEMINI", "OPENCODE"] {
         cmd.env(format!("HALL_{name}"), env.root.join("absent"));
@@ -164,12 +180,15 @@ command = "no-such-hall-engine"
     ] {
         assert_eq!(doctor_engine(&report, name)["ok"], false);
     }
+    let google = doctor_engine(&report, "google");
     assert!(
-        doctor_engine(&report, "google")["fix"]
+        google["fix"]
             .as_str()
             .unwrap()
             .contains("hall engines key set google")
     );
+    let detail = google["detail"].as_str().unwrap();
+    assert!(detail.contains("rate-limited until 2099-01-01"), "{detail}");
 }
 
 #[test]
@@ -275,6 +294,174 @@ base_url = "http://{addr}/invalid"
             .contains("rate-limited until")
     );
     handle.join().unwrap();
+}
+
+/// Sign-in that can't be told isn't a failure: the credential may be in the
+/// environment or the OS keychain, or the CLI has no status command.
+#[cfg(unix)]
+#[test]
+fn doctor_engines_pass_when_sign_in_cannot_be_told() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::initialized();
+    let stub = env.root.join("stub");
+    fs::write(
+        &stub,
+        r#"#!/bin/sh
+case "$*" in
+  --version) echo v1 ;;
+  "login --status") echo "flags provided but not defined: -status" >&2; exit 2 ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        env.repo.join(".hallmark.toml"),
+        "[engines]\nfallback = [\"gemini:m\", \"opencode:m\", \"antigravity:m\"]\n",
+    )
+    .unwrap();
+    let home = env.root.join("empty-home");
+    let out = env
+        .std_cmd(&env.repo)
+        .env("HALL_CLAUDE", env.root.join("absent"))
+        .env("HALL_GEMINI", &stub)
+        .env("HALL_OPENCODE", &stub)
+        .env("HALL_ANTIGRAVITY", &stub)
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", &home)
+        .env("OPENAI_API_KEY", "env-secret")
+        .env_remove("GEMINI_API_KEY")
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&out.stdout).unwrap();
+    for name in ["gemini", "opencode", "antigravity"] {
+        let row = doctor_engine(&report, name);
+        assert_eq!(row["ok"], true, "{row}");
+        assert!(row["detail"].as_str().unwrap().contains("can't tell"));
+    }
+}
+
+/// Doctor asks for a key only when a run would, and reads each provider's own
+/// way of saying that a key is bad, spent, suspended or limited.
+#[cfg(unix)]
+#[test]
+fn doctor_engine_api_reads_provider_errors_and_key_needs() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    const BAD_KEY: &str = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#;
+    const BUSY: &str = r#"{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}]}}"#;
+    let env = Env::initialized();
+    let v4 = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = v4.server_addr().to_ip().unwrap().port();
+    let v6 = tiny_http::Server::http("[::1]:0").unwrap();
+    let port6 = v6.server_addr().to_ip().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    // 0.0.0.0 reaches this machine without counting as loopback.
+    let mut toml = format!(
+        r#"[engines.providers.lan]
+base_url = "http://0.0.0.0:{port}/lan"
+[engines.providers.six]
+base_url = "http://[::1]:{port6}/six"
+api_key_env = "TEST_DOCTOR_UNSET"
+[engines.providers.openrouter]
+base_url = "{base}/openrouter"
+api_key_env = "TEST_DOCTOR_KEY"
+[engines.providers.badgoogle]
+base_url = "{base}/badgoogle"
+kind = "gemini"
+[engines.providers.busygoogle]
+base_url = "{base}/busygoogle"
+kind = "gemini"
+"#
+    );
+    for name in ["unpaid", "quota", "banned"] {
+        toml.push_str(&format!(
+            "[engines.providers.{name}]\nbase_url = \"{base}/{name}\"\n"
+        ));
+    }
+    fs::write(env.repo.join(".hallmark.toml"), toml).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let spent = Arc::new(AtomicBool::new(false));
+    let serve = |server: tiny_http::Server| {
+        let (stop, spent) = (stop.clone(), spent.clone());
+        std::thread::spawn(move || {
+            while !stop.load(SeqCst) {
+                let wait = std::time::Duration::from_millis(50);
+                let Ok(Some(req)) = server.recv_timeout(wait) else {
+                    continue;
+                };
+                let (code, body) = match req.url() {
+                    "/lan/models" | "/six/models" | "/openrouter/models" => (200, r#"{"data":[]}"#),
+                    "/openrouter/key" if spent.load(SeqCst) => {
+                        (200, r#"{"data":{"limit":5,"limit_remaining":0}}"#)
+                    }
+                    "/openrouter/key" => (401, r#"{"error":{"message":"No auth"}}"#),
+                    "/badgoogle/v1beta/models" => (400, BAD_KEY),
+                    "/busygoogle/v1beta/models" => (429, BUSY),
+                    "/unpaid/models" => (402, "{}"),
+                    "/quota/models" => (429, r#"{"error":{"code":"insufficient_quota"}}"#),
+                    "/banned/models" => (
+                        403,
+                        r#"{"error":{"message":"Your account has been suspended."}}"#,
+                    ),
+                    _ => (404, "{}"),
+                };
+                let response = tiny_http::Response::from_string(body).with_status_code(code);
+                req.respond(response).unwrap();
+            }
+        })
+    };
+    let threads = [serve(v4), serve(v6)];
+    let run = || {
+        let mut cmd = env.std_cmd(&env.repo);
+        for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            cmd.env_remove(var).env_remove(var.to_ascii_lowercase());
+        }
+        let out = cmd
+            .env("HALL_CLAUDE", env.root.join("absent"))
+            .env("TEST_DOCTOR_KEY", "env-secret")
+            .env_remove("TEST_DOCTOR_UNSET")
+            .args(["doctor", "--json"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let report = run();
+    spent.store(true, SeqCst);
+    let empty = run();
+    stop.store(true, SeqCst);
+    for t in threads {
+        t.join().unwrap();
+    }
+
+    for name in ["lan", "six"] {
+        let row = doctor_engine(&report, name);
+        assert_eq!(row["ok"], true, "{row}");
+    }
+    for (name, detail, fix) in [
+        ("openrouter", "rejected", "hall engines key set openrouter"),
+        ("badgoogle", "rejected", "hall engines key set badgoogle"),
+        ("busygoogle", "rate-limited until", "wait until"),
+        ("unpaid", "credits exhausted", "add credits"),
+        ("quota", "credits exhausted", "add credits"),
+        ("banned", "account suspended", "restore the account"),
+    ] {
+        let row = doctor_engine(&report, name);
+        assert_eq!(row["ok"], false, "{row}");
+        assert!(row["detail"].as_str().unwrap().contains(detail), "{row}");
+        assert!(row["fix"].as_str().unwrap().contains(fix), "{row}");
+    }
+    let row = doctor_engine(&empty, "openrouter");
+    assert!(
+        row["detail"]
+            .as_str()
+            .unwrap()
+            .contains("credits exhausted"),
+        "{row}"
+    );
 }
 
 #[test]

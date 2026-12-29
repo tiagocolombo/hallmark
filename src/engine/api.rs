@@ -51,6 +51,18 @@ pub(crate) fn provider_name(model: &str, config: &crate::config::Config) -> Stri
         .unwrap_or_else(|| "openai".into())
 }
 
+/// Whether a run refuses to start without an API key: the provider names one
+/// and isn't served over this machine's loopback.
+pub(crate) fn needs_key(provider: &ApiProvider) -> bool {
+    let loopback = provider.base_url.parse::<ureq::http::Uri>().is_ok_and(|u| {
+        u.scheme_str() == Some("http")
+            && u.host().is_some_and(|h| {
+                h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "[::1]"
+            })
+    });
+    provider.api_key_env.is_some() && !loopback
+}
+
 pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
     let start = Instant::now();
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
@@ -114,10 +126,7 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
         .unwrap_or_else(|| "gpt-5".into());
 
     let api_key = keys::resolve(&provider_key, &provider).map(|(k, _)| k);
-    let needs_key = provider.api_key_env.is_some()
-        && !provider.base_url.starts_with("http://127.0.0.1")
-        && !provider.base_url.starts_with("http://localhost");
-    if needs_key && api_key.is_none() {
+    if needs_key(&provider) && api_key.is_none() {
         let env_hint = provider.api_key_env.as_deref().unwrap_or("API key");
         return failed_with_stream(
             req,
