@@ -37,7 +37,6 @@ const S = {
   libq: '',
   th: { status: '', kind: '' },
   usage: { by: 'room', since: '14d' },
-  cfg: { group: '', user: false },
   logKind: 'all',
   newMode: 'request',
 };
@@ -47,7 +46,7 @@ const S = {
 const WEB = new Set(['status', 'log', 'inbox', 'ready', 'pull-back', 'drop', 'retry', 'continue',
   'answer', 'usage', 'reindex', 'config', 'findings', 'merge', 'history', 'stats', 'queue',
   'export', 'budget', 'notify', 'library', 'extensions', 'hud', 'doctor', 'new', 'adopt',
-  'trace', 'daemon', 'update', 'gazette', 'threads', 'start', 'plan', 'accept']);
+  'trace', 'daemon', 'update', 'gazette', 'threads', 'start', 'plan', 'accept', 'engines']);
 // Readers: offered as links to the view that shows them, not as buttons.
 const READERS = new Set(['status', 'log', 'findings', 'trace', 'history', 'stats', 'queue',
   'usage', 'hud', 'inbox', 'watch', 'threads']);
@@ -880,7 +879,7 @@ async function queue() {
     changes_requested: 'you', ci_red: 'stop', conflicting: 'stop', behind: '', waits_for: '' };
   return head('Delivery office', 'Merge queue', `<div class="card" style="flex-direction:row;align-items:center;gap:10px;padding:8px 12px">
     Merger <span class="pill ${q.mode === 'auto' ? 'ok' : ''}">${esc(q.mode)}</span>
-    <span class="small muted">${q.require_ci ? 'requires CI' : 'CI not required'}</span><a href="#/settings/merge" class="small">Change</a></div>`)
+    <span class="small muted">${q.require_ci ? 'requires CI' : 'CI not required'}</span><a href="#/settings/automation" class="small">Change</a></div>`)
   + `<p class="muted" style="margin:0">What the merger will do, in order. Read from GitHub; this page never merges on its own.</p>
   <div class="table"><table><thead><tr><th scope="col">#</th><th scope="col">PR</th><th scope="col">Item</th><th scope="col">Base</th>
     <th scope="col">Status</th><th scope="col">Why</th></tr></thead><tbody>
@@ -1012,64 +1011,6 @@ async function usage() {
     ${seg('by', [['room', 'Room'], ['role', 'Role'], ['model', 'Model'], ['item', 'Item'], ['day', 'Day'], ['source', 'Source']])}
     ${seg('since', [['24h', '24h'], ['7d', '7d'], ['14d', '14d'], ['30d', '30d'], ['', 'All']])}</div>
     ${errorOf(u) ? failure(u, 'hall usage') : usageTable(u.reply, cap(S.usage.by))}</section>`;
-}
-
-async function settings(group) {
-  if (group) S.cfg.group = group;
-  const [cfg, daemon, doctor, ext] = await Promise.all([
-    hall(['config', 'list', ...(S.cfg.user ? ['--user'] : [])]), hall(['daemon', 'status']),
-    hall(['doctor']), hall(['extensions'])]);
-  const entries = (cfg.reply && cfg.reply.entries) || [];
-  const groups = [...new Set(entries.map((e) => e.key.split('.')[0]))];
-  const top = entries.filter((e) => !e.key.includes('.'));
-  const tabs = ['', ...groups.filter((g) => entries.some((e) => e.key.startsWith(g + '.')))];
-  const g = tabs.includes(S.cfg.group) ? S.cfg.group : '';
-  const shown = g ? entries.filter((e) => e.key.startsWith(g + '.')) : top;
-  const rows = shown.map((e, k) => {
-    const id = `cfg-${k}`;
-    const v = e.value == null ? '' : typeof e.value === 'object' ? JSON.stringify(e.value) : String(e.value);
-    const input = e.kind === 'bool'
-      ? `<select id="${id}"><option ${v === 'true' ? 'selected' : ''}>true</option><option ${v === 'false' ? 'selected' : ''}>false</option></select>`
-      : e.kind === 'choice' && (e.values || []).length
-        ? `<select id="${id}"><option value=""></option>${e.values.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
-        : `<input id="${id}" value="${esc(v)}" placeholder="${e.value == null ? 'unset' : ''}" class="mono"${(e.values || []).length ? ` list="${id}-l"` : ''}>
-          ${(e.values || []).length ? `<datalist id="${id}-l">${e.values.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>` : ''}`;
-    return `<div class="cfg"><label for="${id}"><div class="mono">${esc(e.key)}</div>${e.help ? `<div class="help">${esc(e.help)}</div>` : ''}</label>
-      ${input}<div class="row"><span class="src ${esc(e.source)}">${esc(e.source)}</span>
-      <button type="button" class="btn sm" data-cfg="${esc(e.key)}" data-input="${id}">Save</button>
-      ${e.source === 'repo' || e.source === 'user' ? `<button type="button" class="btn sm" data-run="${esc(command(['config', 'unset', e.key, ...(S.cfg.user ? ['--user'] : [])]))}">Reset</button>` : ''}</div></div>`;
-  }).join('');
-  const dm = daemon.reply || {};
-  const paused = dm.state && dm.state.paused;
-  const checks = (doctor.reply && doctor.reply.checks) || [];
-  const exts = (ext.reply && ext.reply.extensions) || [];
-  return head(S.cfg.user ? 'Your user config' : '.hallmark.toml', 'Settings', `<label class="check"><input type="checkbox" data-bind="cfg.user" ${S.cfg.user ? 'checked' : ''}>Your user config (tools, notifications)</label>`) + `
-  <div class="cols"><section class="wide card">
-    <nav class="tabs" aria-label="Setting groups">${tabs.map((t) => `<a href="#/settings/${esc(t)}" class="${t === g ? 'on' : ''}">${esc(t || 'General')}</a>`).join('')}</nav>
-    ${failure(cfg, 'hall config list')}${rows || '<div class="empty">No settings here.</div>'}
-    <div class="small muted">${esc(S.cfg.user ? (cfg.reply && cfg.reply.user_file) || '' : (cfg.reply && cfg.reply.repo_file) || '')}</div></section>
-  <aside class="narrow">
-    <section class="card"><h2>Daemon</h2>
-      <div class="row"><span class="dot ${dm.running ? (paused ? 'warn' : 'ok') : 'stop'}"></span><b>${dm.running ? (paused ? 'Paused' : 'Running') : 'Stopped'}</b>
-        <span class="small muted">${paused ? esc(paused.reason || '') + (paused.until ? ' until ' + esc(clock(paused.until)) : '') : dm.state && dm.state.pid ? 'pid ' + esc(dm.state.pid) : ''}</span></div>
-      <div class="small muted">${(dm.repos || []).length} repos · ${dm.at_login ? 'starts at login' : 'not started at login'}</div>
-      <div class="row">${dm.running ? '<button type="button" class="btn" data-run="hall daemon stop">Stop</button>' : '<button type="button" class="btn primary" data-run="hall daemon start">Start</button>'}
-        ${paused ? '<button type="button" class="btn" data-run="hall daemon resume">Lift the pause</button>' : ''}
-        ${dm.at_login ? '<button type="button" class="btn" data-run="hall daemon stop --at-login">Don\'t start at login</button>' : '<button type="button" class="btn" data-run="hall daemon start --at-login">Start at login</button>'}</div></section>
-    <section class="card"><div class="row"><h2 class="grow">Doctor</h2><button type="button" class="btn sm" data-refresh>Check again</button></div>
-      ${checks.map((c) => `<div class="small" style="display:grid;grid-template-columns:16px minmax(0,1fr);gap:4px 6px;overflow-wrap:anywhere">
-        <span style="color:var(${c.ok ? '--ok' : '--stop'})">${c.ok ? '✓' : '✗'}</span>
-        <div><b>${esc(c.name)}</b> <span class="muted">${esc(c.detail)}</span>
-        ${c.fix ? `<div class="row" style="margin-top:4px">${runnable(c.fix) ? `<button type="button" class="btn sm" data-run="${esc(c.fix)}">Fix it</button>` : ''}<code>${esc(c.fix)}</code></div>` : ''}</div></div>`).join('')}
-      ${doctor.reply && doctor.reply.healthy === false ? `<div class="row">${actions(doctor.reply.next, { sm: true })}</div>` : ''}</section>
-    <section class="card"><h2>Extensions</h2>${exts.map((x) => `<div class="small"><b>${esc(x.name)}</b> · ${esc(x.credit)}</div>
-      <div class="row">${(x.roles || []).map((r) => `<label class="check small"><input type="checkbox" ${r.on ? 'checked' : ''}
-        data-toggle="${esc(command(['extensions', r.on ? 'disable' : 'enable', x.id, '--role', r.role]))}">${esc(r.role)}</label>`).join('')}</div>`).join('') || '<div class="empty">None.</div>'}</section>
-    <section class="card"><h2>Notifications</h2><p class="small muted" style="margin:0">Desktop, phone (ntfy, Telegram) and Slack: set them under the notify settings in your user config.</p>
-      <div class="row"><button type="button" class="btn" data-run="hall notify test">Send a test</button></div></section>
-    <section class="card"><h2>Index</h2><p class="small muted" style="margin:0">The SQLite index is a cache of the journal.</p>
-      <div class="row"><button type="button" class="btn" data-run="hall reindex">Rebuild it</button></div></section>
-  </aside></div>`;
 }
 
 function newItem() {
@@ -1456,8 +1397,10 @@ async function draw(auto) {
   S.lastTick = Date.now();
   if (seq !== S.seq) return;
   // The same page again changes in place; another one starts new.
+  const refocus = beforePatch();
   if (S.hash === location.hash) patch($('#main'), html, !auto);
   else $('#main').innerHTML = html;
+  refocus();
   S.hash = location.hash;
   S.lastDraw = Date.now();
   S.drawn = [view, rest[0]];
@@ -1476,7 +1419,7 @@ const SUB = {
   gazette: ['Gazette.', 'A newspaper page for each finished item, written up by the librarian for people.'],
   library: ['Library.', 'Learnings from past reviews, kept on this machine; committed to the repo only with library.commit.'],
   usage: ['Usage & budget.', 'Cost is an estimate at list price from token counts, not a bill.'],
-  settings: ['Settings.', 'Each change runs hall config; comments and layout in the file are kept.'],
+  settings: ['Settings.', 'Each change is saved by hall config, which checks it and keeps the rest of the file as it is.'],
   new: ['New item.', 'The Front Desk makes the item, its branch and its worktree.'],
   welcome: ['Welcome.', 'Your first project, from an idea to a plan.'],
 };
@@ -1730,15 +1673,6 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (t.closest('[data-more]')) { S.feedShown += 30; feed(); return; }
-  const cfgBtn = t.closest('[data-cfg]');
-  if (cfgBtn) {
-    const val = document.getElementById(cfgBtn.dataset.input).value;
-    const user = S.cfg.user ? ['--user'] : [];
-    const args = val === '' ? ['config', 'unset', ...user, cfgBtn.dataset.cfg]
-      : ['config', 'set', ...user, cfgBtn.dataset.cfg, '--', val];
-    await run(command(args), { button: cfgBtn });
-    return;
-  }
   const again = t.closest('[data-welcome-retry]');
   if (again) { sendWelcome(async () => await api('/api/welcome', { retry: true }), again); return; }
   const replanBtn = t.closest('[data-welcome-replan]');

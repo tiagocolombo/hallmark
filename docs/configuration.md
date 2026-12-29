@@ -11,7 +11,16 @@ item can't change its own gate
 You never need to edit the TOML by hand
 ([ADR 0033](decisions/0033-configurable-setup.md)).
 
-- The setup wizard asks about every setting, section by section, each with
+- In the web app (`hall web`), **Settings** opens on a six-step setup wizard
+  (AI engines, who does what, limits, automation, your project, notifications)
+  with *All settings* and *System* beside it
+  ([ADR 0104](decisions/0104-the-setup-wizard.md)). The engines step checks
+  installed CLIs and sign-in status without running a model, and shows
+  copyable install/sign-in commands when anything is missing. Every setting
+  saves automatically on change, blur or Enter (Escape restores the saved
+  value, clearing a field returns it to the default, and invalid values stay
+  visible with a plain message without touching the file).
+- The terminal setup wizard asks about every setting, section by section, each with
   its default: Enter keeps it, `-` goes back to the default, `?` explains it.
   It runs on a terminal when Hallmark is first set up: `hall init` in a repo
   without `.hallmark.toml` asks about the repo's settings, and the first

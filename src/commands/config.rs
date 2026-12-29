@@ -28,6 +28,9 @@ pub struct ConfigOut {
     pub repo_file: Option<String>,
     /// Your user config.
     pub user_file: String,
+    /// list, in a repository: the file a `notify.*` change is written to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify_file: Option<String>,
     /// set and unset: whether the file changed.
     pub changed: bool,
     pub entries: Vec<Entry>,
@@ -39,6 +42,9 @@ pub struct Entry {
     pub scope: Scope,
     /// The value Hallmark uses; null when unset with no default.
     pub value: Value,
+    /// What applies when nothing sets it; absent when there is no default.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub default: Value,
     /// Where the value comes from: default, repo, user, env (a `HALL_*`
     /// variable), path (a tool found on PATH) or project (the registry).
     pub source: String,
@@ -213,10 +219,31 @@ impl Files {
             action: action.into(),
             repo_file: self.repo_file.as_deref().map(paths::display),
             user_file: paths::display(&self.user_file),
+            notify_file: None,
             changed,
             entries,
         }
     }
+}
+
+/// A repo config as `hall config` shows it: every key's effective value.
+fn repo_values(c: &config::Config) -> Value {
+    let mut v = serde_json::to_value(c).unwrap_or_default();
+    v["notify"] = serde_json::to_value(c.notify()).unwrap_or_default();
+    // An unset per-run cap is the role's default, not "no cap".
+    for r in crate::budget::ROLES {
+        v["budget"][crate::budget::table_key(r)]["max_usd"] = match c.budget.max_usd(r) {
+            Some(u) => Value::from(u),
+            None => Value::from("none"),
+        };
+    }
+    v
+}
+
+fn user_values(u: UserConfig) -> Value {
+    let mut v = serde_json::to_value(&u).unwrap_or_default();
+    v["notify"] = serde_json::to_value(u.notify.unwrap_or_default()).unwrap_or_default();
+    v
 }
 
 /// The effective value of every key of a scope, and where each comes from.
@@ -230,23 +257,28 @@ fn entries(f: &Files, scope: Scope, keys: &[Key]) -> Vec<Entry> {
                 .as_ref()
                 .map(|r| r.config.clone())
                 .unwrap_or_default();
-            let mut v = serde_json::to_value(&c).unwrap_or_default();
-            v["notify"] = serde_json::to_value(c.notify()).unwrap_or_default();
-            // An unset per-run cap is the role's default, not "no cap".
-            for r in crate::budget::ROLES {
-                v["budget"][crate::budget::table_key(r)]["max_usd"] = match c.budget.max_usd(r) {
-                    Some(u) => Value::from(u),
-                    None => Value::from("none"),
-                };
-            }
-            v
+            repo_values(&c)
         }
         Scope::User => {
             let u: UserConfig = toml::from_str(&user_text).unwrap_or_default();
-            let mut v = serde_json::to_value(&u).unwrap_or_default();
-            v["notify"] = serde_json::to_value(u.notify.unwrap_or_default()).unwrap_or_default();
+            user_values(u)
+        }
+    };
+    let defaults = match scope {
+        Scope::Repo => {
+            // Without its own [notify], a config shows the user's channels.
+            let mut v = repo_values(&config::Config {
+                notify: Some(Default::default()),
+                ..Default::default()
+            });
+            let b = config::Budget::default();
+            for r in crate::budget::ROLES {
+                v["budget"][crate::budget::table_key(r)]["timeout"] =
+                    format!("{}m", b.timeout_secs(r) / 60).into();
+            }
             v
         }
+        Scope::User => user_values(UserConfig::default()),
     };
     // The repo's [notify] replaces the user's as a whole (`Config::notify`).
     let repo_has_notify = scope == Scope::Repo && settings::lookup(&text, "notify").is_some();
@@ -287,6 +319,7 @@ fn entries(f: &Files, scope: Scope, keys: &[Key]) -> Vec<Entry> {
                 key: k.key.clone(),
                 scope,
                 value,
+                default: settings::pick(&defaults, &k.key),
                 source,
                 kind: k.kind,
                 help: k.help.clone(),
@@ -357,7 +390,15 @@ fn list(cwd: &Path, prefix: Option<&str>, user: bool) -> Result<Response> {
     if f.repo.is_none() && !user {
         next.insert(0, "hall init".into());
     }
-    Ok(Response::new(f.out("list", false, out), next))
+    let mut listed = f.out("list", false, out);
+    if repo_scope {
+        let (scope, _) = route(cwd, "notify.desktop", false)?;
+        listed.notify_file = match scope {
+            Scope::Repo => listed.repo_file.clone(),
+            Scope::User => Some(listed.user_file.clone()),
+        };
+    }
+    Ok(Response::new(listed, next))
 }
 
 /// Settings of the project rather than of its code: they live in the project
@@ -396,7 +437,7 @@ fn project_key(name: &str) -> Option<Key> {
 fn project_entry(repo: &Repo, k: Key) -> Entry {
     let reg = Registry::load();
     let r = reg.by_path(&repo.main_root);
-    let (value, chosen) = if k.key == TARGET {
+    let (value, default, chosen) = if k.key == TARGET {
         // What the project does, not what was stored: an inferred `local`
         // still ships with the ship command.
         let target = match r {
@@ -404,16 +445,23 @@ fn project_entry(repo: &Repo, k: Key) -> Entry {
             Some(_) if reg.ships_locally(&repo.main_root) => Target::Local,
             Some(_) => Target::Github,
         };
-        (json!(target), r.is_some_and(|r| r.target_chosen))
+        // Its default is what the project's remotes say, so none is named.
+        (
+            json!(target),
+            Value::Null,
+            r.is_some_and(|r| r.target_chosen),
+        )
     } else {
         // A level kept from when the default was `assisted` counts too.
         let chosen = r.is_some_and(|r| r.autopilot != Autopilot::default());
-        (json!(crate::autopilot::level(repo)), chosen)
+        let default = r.map_or(Value::Null, |_| json!(Autopilot::default()));
+        (json!(crate::autopilot::level(repo)), default, chosen)
     };
     Entry {
         key: k.key,
         scope: Scope::Repo,
         value,
+        default,
         source: if chosen { "project" } else { "default" }.into(),
         kind: k.kind,
         help: k.help,

@@ -11,6 +11,7 @@
 
 pub mod antigravity;
 pub mod api;
+pub mod check;
 pub mod cli_adapters;
 pub mod codex;
 pub mod keys;

@@ -19,6 +19,8 @@ const page = vm.createContext({
   setInterval(fn, ms) { if (ms === 500) poll = fn; },
 });
 const js = fs.readFileSync('src/web/assets/app.js', 'utf8');
+// index.html loads settings.js first: app.js names its view at the top level.
+vm.runInContext(fs.readFileSync('src/web/assets/settings.js', 'utf8'), page);
 vm.runInContext(js.slice(0, js.lastIndexOf('(async () => {')), page);
 const S = vm.runInContext('S', page);
 const projects = ['/a', '/b'].map(path => ({

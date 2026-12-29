@@ -216,6 +216,15 @@ pub struct EnginesArgs {
 pub enum EnginesAction {
     /// List available engines, providers, and role routing (default).
     List,
+    /// Check that each engine is installed and signed in, say what is
+    /// missing, and list its models. No model run.
+    Check {
+        /// Only this engine, such as `codex`.
+        engine: Option<String>,
+    },
+    /// Show the engine, model and limits of each role, without looking for
+    /// any engine.
+    Roles,
     /// Store, list, or remove API keys for direct API providers.
     Key {
         #[command(subcommand)]
@@ -1483,7 +1492,6 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
     let allowed = match &cli.cmd {
         Some(
             Cmd::Doctor(_)
-            | Cmd::Engines(_)
             | Cmd::Explain(_)
             | Cmd::Status(_)
             | Cmd::Log(_)
@@ -1514,6 +1522,19 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
             | Cmd::Start(_)
             | Cmd::Hud(_),
         ) => true,
+        // By name, so a new action is reachable from the page only once
+        // someone allows it here.
+        Some(Cmd::Engines(a)) => matches!(
+            a.action,
+            None | Some(
+                EnginesAction::List
+                    | EnginesAction::Check { .. }
+                    | EnginesAction::Roles
+                    | EnginesAction::Key {
+                        action: KeyAction::List
+                    }
+            )
+        ),
         Some(Cmd::Plan(a)) => matches!(
             a.action,
             Some(PlanAction::Prioritize { .. })
