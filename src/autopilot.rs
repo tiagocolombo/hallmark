@@ -38,7 +38,7 @@ pub fn level(repo: &Repo) -> Autopilot {
     Registry::load()
         .by_path(&repo.main_root)
         .map(|r| r.autopilot)
-        .unwrap_or_default()
+        .unwrap_or_else(Autopilot::unrecorded)
 }
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {

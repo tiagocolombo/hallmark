@@ -375,8 +375,8 @@ fn project_keys() -> [Key; 2] {
     [
         key(
             AUTOPILOT,
-            "Who starts backlog items: on autopilot the daemon does, within plan.wip; on \
-             assisted and manual you do (ADR 0084)",
+            "Who starts backlog items: on autopilot, the default, the daemon does, within \
+             plan.wip; on assisted and manual you do (ADR 0084)",
             &["manual", "assisted", "autopilot"],
         ),
         key(
@@ -406,7 +406,8 @@ fn project_entry(repo: &Repo, k: Key) -> Entry {
         };
         (json!(target), r.is_some_and(|r| r.target_chosen))
     } else {
-        let chosen = r.is_some_and(|r| r.autopilot != r.origin.autopilot());
+        // A level kept from when the default was `assisted` counts too.
+        let chosen = r.is_some_and(|r| r.autopilot != Autopilot::default());
         (json!(crate::autopilot::level(repo)), chosen)
     };
     Entry {
@@ -462,7 +463,7 @@ fn project_setting(
             })
         } else {
             let level: Option<Autopilot> = value.and_then(|v| serde_json::from_value(v).ok());
-            Box::new(move |r| r.autopilot = level.unwrap_or(r.origin.autopilot()))
+            Box::new(move |r| r.autopilot = level.unwrap_or_default())
         };
         changed = Registry::update(root, change)?.ok_or_else(|| {
             HallError::usage("this repository isn't a registered project").next([format!(

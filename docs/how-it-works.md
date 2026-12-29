@@ -36,6 +36,9 @@ and `hall web` read (ADR 0080).
   (`autopilot`: `manual`, `assisted` or `autopilot`), where its memory is
   kept (`memory`), and whether it was `created` or `added`. Projects
   registered before 0.4 read as added, `github`, `assisted` and `local`.
+- Every project starts on `autopilot`, unless you give another level
+  ([ADR 0102](decisions/0102-every-project-starts-on-autopilot.md)). Projects
+  registered before that was the default keep the level they had.
 - A project `hall project new` makes has the Builder on: it builds started
   items that no session works on
   ([The Builder](configuration.md#the-builder)). `hall init` and
@@ -381,11 +384,12 @@ it waits for, but it has no branch yet, so nothing goes stale while it waits.
 - At most three items are in progress at once (`[plan] wip`), so work gets
   finished before more is opened. `--force` passes the limit once.
 - On autopilot, the daemon starts the next item by itself, in the same order
-  and within the same limit. Projects `hall project new` makes are on
-  autopilot; repositories you add are on `assisted`, where nothing starts by
-  itself. `hall config set autopilot autopilot` (or `assisted`, `manual`)
-  changes it, with no restart. An item whose branch is already there is held
-  for you, with how to clear it, and the next one starts. After any other
+  and within the same limit. Every new project is on autopilot, made or added.
+  One added before that was the default stays on `assisted`, where nothing
+  starts by itself. `hall config set autopilot assisted` (or `manual`,
+  `autopilot`) changes it, with no restart. Where the Builder is off, a
+  started item waits for a session. An item whose branch is already there is
+  held for you, with how to clear it, and the next one starts. After any other
   failure the daemon tries the next item, three at most. If one starts, the
   failed ones are held with the reason. If none does, as with a broken
   worktree command, nothing is held: the daemon logs it and tries again a

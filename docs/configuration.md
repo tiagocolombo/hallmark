@@ -49,8 +49,12 @@ machine. `hall config` writes them to the project registry:
 
 - `autopilot`: who starts backlog items (`manual`, `assisted` or `autopilot`,
   [ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)). On
-  `autopilot` the daemon starts them, within `[plan] wip`; on the other two,
-  you do.
+  `autopilot`, the default, the daemon starts them, within `[plan] wip`; on
+  the other two, you do. A project registered before `autopilot` was the
+  default for every project keeps its level, such as `assisted`, shown with
+  the source `project`; `hall config unset autopilot` moves it to the default
+  ([ADR 0102](decisions/0102-every-project-starts-on-autopilot.md)). A
+  repository that isn't registered is on `assisted`.
 - `target`: where finished work goes
   ([ADR 0083](decisions/0083-shipping-targets.md)). `github` ships with the
   `ship` command; `local` merges it into the base on this machine, and is

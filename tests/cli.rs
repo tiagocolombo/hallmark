@@ -70,7 +70,7 @@ fn init_is_idempotent_and_never_overwrites() {
     assert_eq!(e["name"], "app");
     assert_eq!(e["origin"], "added");
     assert_eq!(e["target"], "github");
-    assert_eq!(e["autopilot"], "assisted");
+    assert_eq!(e["autopilot"], "autopilot");
     assert_eq!(e["memory"], "local");
     assert!(e["created_at"].is_string(), "{e}");
 }
