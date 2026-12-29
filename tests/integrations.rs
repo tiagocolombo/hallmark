@@ -138,6 +138,39 @@ fn antigravity_uses_the_target_workspace_even_with_cwd() {
 
 #[cfg(unix)]
 #[test]
+fn links_inside_the_checkout_are_followed() {
+    use std::os::unix::fs::symlink;
+    // With the file already there, and with the link made first.
+    for existing in [true, false] {
+        let env = Env::new();
+        let shared = env.repo.join("AGENTS.md");
+        let link = env.repo.join("CLAUDE.md");
+        let _ = fs::remove_file(&shared);
+        let _ = fs::remove_file(&link);
+        if existing {
+            fs::write(&shared, "Mine.\n").unwrap();
+        }
+        symlink("AGENTS.md", &link).unwrap();
+        fs::create_dir(env.repo.join("agents")).unwrap();
+        symlink("agents", env.repo.join(".agents")).unwrap();
+
+        let out = env.hall(&env.repo, &["init"]);
+        assert_eq!(out.code, 0, "{}", out.stdout);
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        let text = fs::read_to_string(&shared).unwrap();
+        assert_eq!(text.matches("## Hallmark").count(), 1, "{text}");
+        assert_eq!(text.starts_with("Mine."), existing);
+        let created = out.json["created"].as_array().unwrap();
+        assert!(created.contains(&json!("AGENTS.md")), "{created:?}");
+        assert!(!created.contains(&json!("CLAUDE.md")), "{created:?}");
+        assert_eq!(env.hall(&env.repo, &["init"]).code, 0);
+        let out = env.hall(&env.repo, &["setup", "antigravity"]);
+        assert_eq!(out.code, 0, "{}", out.stdout);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn setup_respects_external_links_and_marketplace_files() {
     use std::os::unix::fs::symlink;
     let env = Env::initialized();
@@ -377,6 +410,10 @@ fn disabled_mcp_is_preserved_and_reported() {
             .unwrap();
         assert_eq!(i["ok"], false);
         assert_eq!(i["parts"][2]["state"], "disabled");
+        // Setup leaves the server disabled, so it isn't offered as the fix.
+        assert!(i.get("fix").is_none_or(Value::is_null), "{i}");
+        let setup = json!(format!("hall setup {engine}"));
+        assert!(!d.json["next"].as_array().unwrap().contains(&setup));
         assert!(
             i["parts"][2]["detail"]
                 .as_str()

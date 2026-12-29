@@ -173,9 +173,18 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     }
 
     if !a.no_claude_md {
-        for target in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
-            let path = root.join(target);
-            crate::integrations::check_path(&root, &path)?;
+        // Two of these names can be one file, through a link.
+        let mut seen = std::collections::HashSet::new();
+        let real_root = dunce::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
+            let path = crate::integrations::check_path(&root, &root.join(name))?;
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            // The file that changes is the one to commit, not the link.
+            let target = path
+                .strip_prefix(&real_root)
+                .map_or_else(|_| name.to_string(), paths::display);
             let before = match fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -184,10 +193,10 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
             let after =
                 upsert_section(&before).map_err(|e| HallError::usage(format!("{target} {e}")))?;
             if after == before {
-                unchanged.push(target.into());
+                unchanged.push(target);
             } else {
                 crate::integrations::write_atomic(&path, &after)?;
-                created.push(target.into());
+                created.push(target);
             }
         }
     }

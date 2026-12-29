@@ -407,11 +407,13 @@ pub fn status(tool: Tool, exe: &Path, installed: bool) -> Integration {
         });
     }
     let ok = parts.iter().all(|p| p.state == "ok");
+    // Setup keeps a disabled server disabled, so it is no fix for one.
+    let fixable = parts.iter().any(|p| p.state != "ok" && p.state != "disabled");
     Integration {
         engine: tool.name().into(),
         ok,
         parts,
-        fix: (!ok).then(|| format!("hall setup {}", tool.name())),
+        fix: fixable.then(|| format!("hall setup {}", tool.name())),
     }
 }
 
@@ -474,8 +476,7 @@ fn old_antigravity(cwd: &Path) -> Result<Option<Wanted>> {
         return Ok(None);
     };
     let path = repo.main_root.join(".agents").join("hooks.json");
-    check_path(&repo.main_root, &path)?;
-    let w = Wanted::new("hooks", path, |t| {
+    let w = Wanted::new("hooks", path.clone(), |t| {
         let Ok(mut v) = serde_json::from_str::<Value>(t) else {
             return Ok(t.to_string());
         };
@@ -495,33 +496,55 @@ fn old_antigravity(cwd: &Path) -> Result<Option<Wanted>> {
             Ok(pretty(&v))
         }
     });
-    Ok((w.before.is_some() && !w.is_current()).then_some(w))
+    if w.before.is_none() || w.is_current() {
+        return Ok(None);
+    }
+    // Only a file about to be rewritten has to be inside the checkout.
+    check_path(&repo.main_root, &path)?;
+    Ok(Some(w))
 }
 
-/// Refuse links in checkout or marketplace paths before reading, writing or
-/// pruning them. Check parents too, including links to missing directories.
-pub fn check_path(root: &Path, path: &Path) -> Result<()> {
-    let mut current = root.to_path_buf();
+/// Where `path` under `root` really is: itself, or what its links lead to.
+/// Checked before reading, writing or pruning in a checkout or the
+/// marketplace; a link that leads out of `root` is refused.
+pub fn check_path(root: &Path, path: &Path) -> Result<PathBuf> {
     let rel = path
         .strip_prefix(root)
         .map_err(|_| HallError::usage("outside setup root"))?;
-    for part in std::iter::once(std::ffi::OsStr::new("")).chain(rel.iter()) {
-        if !part.is_empty() {
-            current.push(part);
-        }
-        match current.symlink_metadata() {
+    let real_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut current = root.to_path_buf();
+    let mut real = real_root.clone();
+    for part in rel.iter() {
+        current.extend([part]);
+        real.extend([part]);
+        match real.symlink_metadata() {
             Ok(m) if m.is_symlink() => {
-                return Err(HallError::usage(format!(
-                    "refusing symbolic link {}",
-                    paths::display(&current)
-                )));
+                // A link to a file not made yet is followed by hand.
+                let target = dunce::canonicalize(&real).ok().or_else(|| {
+                    let to = real.parent()?.join(fs::read_link(&real).ok()?);
+                    Some(
+                        dunce::canonicalize(to.parent()?)
+                            .ok()?
+                            .join(to.file_name()?),
+                    )
+                });
+                match target {
+                    Some(t) if t.starts_with(&real_root) && !t.is_symlink() => real = t,
+                    _ => {
+                        return Err(HallError::usage(format!(
+                            "refusing symbolic link {}: it leads out of {}",
+                            paths::display(&current),
+                            paths::display(root)
+                        )));
+                    }
+                }
             }
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(())
+    Ok(real)
 }
 
 /// Writes through a temporary file and a rename, so no reader sees half a

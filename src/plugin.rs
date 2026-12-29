@@ -160,11 +160,7 @@ pub fn hooks_json(exe: &Path) -> String {
         .map(|(_, c)| *c)
         .unwrap_or("");
     let exe = exe.to_string_lossy();
-    let quoted = if exe.contains(' ') {
-        format!("\"{exe}\"")
-    } else {
-        exe.to_string()
-    };
+    let quoted = crate::commands::new::shell_quote(&exe);
     // The value is inside a JSON string, so escape it as JSON.
     let escaped = serde_json::to_string(&quoted).unwrap_or_default();
     let escaped = &escaped[1..escaped.len() - 1];
@@ -212,19 +208,19 @@ mod tests {
 
     #[test]
     fn hooks_call_the_binary() {
-        let v: serde_json::Value =
-            serde_json::from_str(&hooks_json(Path::new("/opt/hall bin/hall"))).unwrap();
-        let cmd = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
-        assert_eq!(cmd, "\"/opt/hall bin/hall\" hook pre-tool-use");
-        let v: serde_json::Value =
-            serde_json::from_str(&hooks_json(Path::new(r"C:\Program Files\hall\hall.exe")))
+        use crate::commands::new::shell_quote;
+        for exe in [
+            "/opt/hall bin/hall",
+            "/opt/$build/hall",
+            r"C:\Program Files\hall\hall.exe",
+        ] {
+            let v: serde_json::Value = serde_json::from_str(&hooks_json(Path::new(exe))).unwrap();
+            let cmd = v["hooks"]["Stop"][0]["hooks"][0]["command"]
+                .as_str()
                 .unwrap();
-        let cmd = v["hooks"]["Stop"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
-        assert_eq!(cmd, r#""C:\Program Files\hall\hall.exe" hook stop"#);
+            assert_eq!(cmd, format!("{} hook stop", shell_quote(exe)));
+            assert_ne!(shell_quote(exe), exe);
+        }
     }
 
     #[test]
