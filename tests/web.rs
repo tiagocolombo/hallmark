@@ -1283,6 +1283,13 @@ global.hall = async (args) => {{
   await leave();
   assert.deepEqual(took(), []);
 
+  if (!globalThis.crypto) global.crypto = require('node:crypto').webcrypto;
+  await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ topic: '' }} }}) }} }});
+  const topicCall = took();
+  assert.equal(topicCall.length, 1);
+  assert.deepEqual(topicCall[0].slice(0, 4), ['config', 'set', 'notify.phone', '--']);
+  assert(/^ntfy:\/\/ntfy\.sh\/hallmark-[0-9a-f]{{16}}$/.test(topicCall[0][4]), `unexpected topic: ${{topicCall[0][4]}}`);
+
   // 7. Engines are checked on opening their step and on "Check again" only.
   resetSetup('r');
   const checksRun = () => calls.filter((a) => a[0] === 'engines' && a[1] === 'check');

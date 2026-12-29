@@ -638,8 +638,8 @@ document.addEventListener('click', async (ev) => {
       return [left.length ? setArgs('engines.fallback', JSON.stringify(left)) : unsetArgs('engines.fallback')];
     });
   } else if ('topic' in d) {
-    const bytes = crypto.getRandomValues(new Uint8Array(10));
-    const topic = [...bytes].map((x) => (x % 36).toString(36)).join('');
+    const bytes = crypto.getRandomValues(new Uint8Array(8));
+    const topic = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
     await saveAll('notify.phone', [setArgs('notify.phone', `ntfy://ntfy.sh/hallmark-${topic}`)]);
   }
 });
