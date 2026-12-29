@@ -144,6 +144,31 @@ pub fn dirty_files(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The uncommitted files, each by its exact name; with `new`, untracked ones
+/// too.
+pub fn changed(dir: &Path, new: bool) -> Result<Vec<String>> {
+    let untracked = format!("--untracked-files={}", if new { "all" } else { "no" });
+    let args = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "-z",
+        &untracked,
+    ];
+    let out = run(dir, &args)?;
+    let mut entries = out.split('\0');
+    let mut files = Vec::new();
+    while let Some(e) = entries.next() {
+        let Some(file) = e.get(3..) else { continue };
+        files.push(file.to_string());
+        // A rename or copy is followed by where it came from.
+        if e.starts_with(['R', 'C']) {
+            entries.next();
+        }
+    }
+    Ok(files)
+}
+
 pub fn branch_exists(dir: &Path, branch: &str) -> bool {
     ok(
         dir,

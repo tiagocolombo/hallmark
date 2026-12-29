@@ -85,7 +85,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     let events = repo.hall.read_item(id)?;
     // Changes no Builder run left are someone's work, never ours to commit:
     // any written after its last run here ended.
-    let dirty = changed(&wt)?;
+    let dirty = crate::git::changed(&wt, true)?;
     let last = last_run(repo, id, item.state_since);
     let theirs: Vec<&str> = dirty
         .iter()
@@ -186,24 +186,6 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         }
         Metered::Blocked(stop) => Ok(stop.progress()),
     }
-}
-
-/// The worktree's uncommitted files, new ones too (`git::dirty_files` leaves
-/// those out), each by name so that each has its own time.
-fn changed(wt: &Path) -> Result<Vec<String>> {
-    let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
-    let out = crate::git::run(wt, &args)?;
-    let mut entries = out.split('\0');
-    let mut files = Vec::new();
-    while let Some(e) = entries.next() {
-        let Some(file) = e.get(3..) else { continue };
-        files.push(file.to_string());
-        // A rename or copy is followed by where it came from.
-        if e.starts_with(['R', 'C']) {
-            entries.next();
-        }
-    }
-    Ok(files)
 }
 
 /// When `file` was last written; for a deleted one, its directory.

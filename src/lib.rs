@@ -39,6 +39,7 @@ pub mod intake;
 pub mod item;
 pub mod journal;
 pub mod lease;
+pub mod leftovers;
 pub mod library;
 pub mod mcp;
 pub mod merger;

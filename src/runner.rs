@@ -1475,11 +1475,23 @@ pub fn run_metered(
         }
         Ok(())
     };
+    let fixing = match item {
+        Some(id) if req.role == crate::config::Role::Fixer.as_str() => {
+            Some(repo.hall.load_item(id)?)
+        }
+        _ => None,
+    }
+    .filter(|it| Path::new(&it.worktree) == req.cwd);
     let outcome = routing::run(repo, item, req, |candidate| {
         let mut run = candidate.clone();
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
-        let mut result = runner.run(&run);
+        // Recorded before the report is checked: a refused one leaves its
+        // edits to the next run (ADR 0105).
+        let mut result = match &fixing {
+            Some(it) => crate::leftovers::around(repo, it, || runner.run(&run))?,
+            None => runner.run(&run),
+        };
         keep_stderr(&run, &result);
         say_left_running(repo, item, &run, &result);
         record_usage(&result)?;

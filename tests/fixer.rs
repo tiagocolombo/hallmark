@@ -337,40 +337,6 @@ fn the_script_submits_from_the_fix_report() {
 }
 
 #[test]
-fn a_fixer_that_leaves_changes_fails_then_holds() {
-    let env = Env::initialized();
-    let (id, wt, _) = fixing_item(&env, "Retry webhooks");
-    let script = env.script(json!([
-        {"role": "fixer", "files": {"retry.rs": "half a fix"},
-         "structured": {"summary": "s", "fixed": ["F1"], "disputed": []}},
-        {"role": "fixer", "structured": {"summary": "s", "fixed": [], "disputed": []}}
-    ]));
-    let step = fixer_pass(&env, &script);
-    assert!(
-        step["what"].as_str().unwrap().contains("uncommitted"),
-        "{step}"
-    );
-    let failed = events(&env, &id, "run_failed");
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0]["attempt"], 1);
-    assert_eq!(failed[0]["role"], "fixer");
-    // The changes are kept for a person.
-    assert_eq!(
-        std::fs::read_to_string(wt.join("retry.rs")).unwrap(),
-        "half a fix"
-    );
-    // The second tick doesn't spend a run on a dirty worktree: it holds.
-    let step = fixer_pass(&env, &script);
-    assert!(step["what"].as_str().unwrap().contains("held"), "{step}");
-    assert_eq!(env.fake_calls().len(), 1);
-    let held = events(&env, &id, "held");
-    assert_eq!(held[0]["kind"], "run_failed");
-    assert_eq!(state(&env, &id), "fixing");
-    // Held items are skipped.
-    assert_eq!(fixer_pass(&env, &script)["progress"], "idle");
-}
-
-#[test]
 fn a_fixer_that_does_nothing_fails() {
     let env = Env::initialized();
     let (id, _, _) = fixing_item(&env, "Retry webhooks");
@@ -1217,10 +1183,12 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
             assert_eq!(before, head);
             let reason = failed[0].to_string();
             assert!(reason.contains("operation not permitted: nix"), "{reason}");
-            // The next tick holds it, and says why the edits are there.
-            fixer_pass(&env, &env.script(json!([])));
-            let held = events(&env, &id, "held")[0].to_string();
-            assert!(held.contains("operation not permitted: nix"), "{held}");
+            // The next run is told why, and finishes the edits.
+            let next = json!([{"role": "fixer", "structured": report}]);
+            fixer_pass(&env, &env.script(next));
+            let call = env.fake_calls()[0].to_string();
+            assert!(call.contains("operation not permitted: nix"), "{call}");
+            assert_eq!(state(&env, &id), "checks");
         }
     }
 }

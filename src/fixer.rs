@@ -11,6 +11,9 @@
 //!   same code as `hall fixed`, when HEAD moved or it only disputes;
 //! - uncommitted changes, or nothing to submit, count as a failed run: the
 //!   next tick retries once, the second failure holds the item for you.
+//!
+//! What a run left uncommitted goes to the next one to finish; anyone else's
+//! changes are a failed attempt (ADR 0105).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -67,6 +70,10 @@ pub struct FixBrief {
     /// What the person said since the last run, given once (ADR 0044).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// Earlier work on the item that is uncommitted in the worktree, to
+    /// finish and commit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_uncommitted: Vec<String>,
 }
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
@@ -97,17 +104,17 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         )?;
         return Ok(Progress::worked(format!("{id} held: worktree missing")));
     }
-    // Left-over changes from an earlier run (or a person) are not ours to
-    // commit: count it as another failed attempt without spending a run.
-    let dirty = git::dirty_files(&wt)?;
+    // A person's changes are not ours to commit: count them as another failed
+    // attempt without spending a run.
     let events = repo.hall.read_item(id)?;
-    if !dirty.is_empty() {
+    let left = crate::leftovers::sort(repo, item, &events)?;
+    if !left.theirs.is_empty() {
         return failed(
             repo,
             id,
             format!(
                 "{LEFT_OVER} ({}){}",
-                dirty.join(", "),
+                left.theirs.join(", "),
                 after_failure(&events)
             ),
         );
@@ -116,9 +123,9 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     repo.hall
         .live(&format!("{id} fixer started (round {})", item.round));
     if is_claude(&repo.config.fixer) {
-        run_claude(ctx, item, &events, &ledger, &wt)
+        run_claude(ctx, item, &events, &ledger, &wt, &left.ours)
     } else {
-        run_external(repo, item, &events, &ledger, &wt)
+        run_external(repo, item, &events, &ledger, &wt, left.ours)
     }
 }
 
@@ -134,6 +141,7 @@ fn run_claude(
     events: &[Event],
     ledger: &Ledger,
     wt: &Path,
+    left: &[String],
 ) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
@@ -141,7 +149,7 @@ fn run_claude(
         repo,
         Role::Fixer,
         Some("fixer"),
-        prompt(repo, item, events, ledger),
+        prompt(repo, item, events, ledger, left),
         wt,
     )?;
     req.json_schema = Some(crate::plugin::file("schemas/fix.json").to_string());
@@ -200,6 +208,7 @@ fn run_external(
     events: &[Event],
     ledger: &Ledger,
     wt: &Path,
+    left: Vec<String>,
 ) -> Result<Progress> {
     let id = item.id;
     if let Err(stop) = crate::budget::check(repo, Some(id), Role::Fixer.as_str()) {
@@ -221,6 +230,7 @@ fn run_external(
         failing_checks: failing_checks(events),
         report_file: crate::paths::display(&out_file),
         said: crate::words::pending(events, "fixer").map(|w| w.section),
+        left_uncommitted: left,
     };
     std::fs::write(&file, serde_json::to_string_pretty(&brief)?)?;
     let cmd = crate::commands::new::fill_shell(
@@ -236,7 +246,7 @@ fn run_external(
     let mut env: Vec<(String, String)> = vec![("HALL_ACTOR".into(), ACTOR.into())];
     env.extend(path_with_hall());
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let run = run_command(&cmd, wt, timeout, &env);
+    let run = crate::leftovers::around(repo, item, || run_command(&cmd, wt, timeout, &env))?;
     let runs = repo.hall.item_runs(id);
     std::fs::create_dir_all(&runs)?;
     let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S");
@@ -311,7 +321,7 @@ pub fn settle(repo: &Repo, id: ItemId, wt: &Path, report: Option<FixReport>) -> 
             id,
             with_summary(
                 format!(
-                    "the fixer left uncommitted changes ({}); they are kept for you",
+                    "the fixer left uncommitted changes ({}); they are kept for the next run",
                     dirty.join(", ")
                 ),
                 &summary,
@@ -623,7 +633,13 @@ pub fn gate_tail(
 
 /// The fixer's prompt: everything it needs, since the agent replaces the
 /// default system prompt (docs/spikes.md, spike 3).
-pub fn prompt(repo: &Repo, item: &Item, events: &[Event], ledger: &Ledger) -> String {
+pub fn prompt(
+    repo: &Repo,
+    item: &Item,
+    events: &[Event],
+    ledger: &Ledger,
+    left: &[String],
+) -> String {
     let id = item.id;
     let mut s = format!(
         "Fix Hallmark item {id} \"{}\", review round {} (your fix starts round {}).\n\n\
@@ -654,6 +670,7 @@ pub fn prompt(repo: &Repo, item: &Item, events: &[Event], ledger: &Ledger) -> St
              Don't repeat that failure: address the root cause, commit your changes, and resubmit.\n"
         ));
     }
+    s.push_str(&crate::leftovers::section(left));
     let runs = last_failed_runs(events);
     let all_cmds: Vec<&str> = runs.iter().map(|r| r.command.as_str()).collect();
     let failing: Vec<&CheckRun> = runs.iter().filter(|r| r.exit_code != 0).collect();

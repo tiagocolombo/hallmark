@@ -1238,11 +1238,7 @@ fn a_hold_over_a_failed_ci_fixs_edits_says_why_the_run_failed() {
     let env = Env::initialized();
     let gh = fake_gh(&env);
     remote_with_main(&env);
-    let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
-    pass(&env, &gh, "shipper", json!([]));
-    ci_failed(&env, &id);
-    pr(&gh, "OPEN", "MERGEABLE", &sha);
-    pass(&env, &gh, "delivery-watch", json!([]));
+    let (id, wt, _) = reopened_for_ci(&env, &gh);
     // The run edits, then fails before committing.
     let fails = json!([{
         "role": "fixer",
@@ -1252,6 +1248,8 @@ fn a_hold_over_a_failed_ci_fixs_edits_says_why_the_run_failed() {
     pass(&env, &gh, "delivery", fails);
     let failed = events(&env, &id, "run_failed");
     let why = failed.last().unwrap()["reason"].as_str().unwrap();
+    // Someone edits the same file, so it is no longer the run's to finish.
+    std::fs::write(wt.join("retry.rs"), "by hand\n").unwrap();
     pass(&env, &gh, "delivery", json!([]));
     let held = events(&env, &id, "held");
     let reason = held.last().unwrap()["reason"].as_str().unwrap();
@@ -1262,6 +1260,104 @@ fn a_hold_over_a_failed_ci_fixs_edits_says_why_the_run_failed() {
     assert!(
         reason.ends_with(&format!("; the last run failed: {why}")),
         "{reason}"
+    );
+}
+
+/// H-0162: a fix run's leftover edits held the item, and `hall retry` ran into
+/// the same check.
+#[test]
+fn a_ci_fix_goes_on_from_what_the_last_run_left() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    remote_with_main(&env);
+    let (id, wt, _) = reopened_for_ci(&env, &gh);
+    let leaves = json!([{"role": "fixer", "files": {"retry.rs": "portable\n"}, "result": "done"}]);
+    let step = pass(&env, &gh, "delivery", leaves);
+    assert!(
+        step["what"].as_str().unwrap().contains("uncommitted"),
+        "{step}"
+    );
+    let commits =
+        json!([{"role": "fixer", "run": ["git commit -qam 'Fix Windows'"], "result": "done"}]);
+    let step = pass(&env, &gh, "delivery", commits);
+    assert!(
+        step["what"].as_str().unwrap().contains("sent to review"),
+        "{step}"
+    );
+    let prompt = last_prompt(&env);
+    assert!(
+        prompt.contains("uncommitted in the worktree: retry.rs"),
+        "{prompt}"
+    );
+    assert_eq!(git(&wt, &["show", "HEAD:retry.rs"]).trim(), "portable");
+    assert!(events(&env, &id, "held").is_empty());
+}
+
+/// H-0162: the fix was on the branch but not yet on the PR, and "changed
+/// nothing" held it.
+#[test]
+fn a_ci_fix_already_on_the_branch_goes_to_review() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    remote_with_main(&env);
+    let (id, wt, _) = reopened_for_ci(&env, &gh);
+    let sha = commit_file(&wt, "retry.rs", "portable\n");
+    let nothing = json!([{"role": "fixer", "result": "The branch has the fix already."}]);
+    pass(&env, &gh, "delivery", nothing);
+    assert_eq!(state(&env, &id), "checks");
+    assert_eq!(events(&env, &id, "ready").last().unwrap()["sha"], sha);
+}
+
+/// An item back in development because its rebase conflicts.
+fn waits_for_a_rebase(env: &Env, gh: &Path) -> (String, PathBuf) {
+    remote_with_main(env);
+    let (id, wt, _) = hallmarked_item(env, "Retry webhooks");
+    conflicting_main(env);
+    pass(env, gh, "shipper", json!([]));
+    assert_eq!(state(env, &id), "development");
+    (id, wt)
+}
+
+#[test]
+fn uncommitted_changes_are_finished_before_the_rebase() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (id, wt) = waits_for_a_rebase(&env, &gh);
+    std::fs::write(wt.join("README.md"), "by hand\n").unwrap();
+    // A person's edits wait for the person, who hands them over.
+    let step = pass(&env, &gh, "delivery", json!([]));
+    assert!(step["what"].as_str().unwrap().contains("held"), "{step}");
+    let r = env.hall(&env.repo, &["retry", &id, "--reason", "go on"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let commits =
+        json!([{"role": "fixer", "run": ["git commit -qam 'Finish it'"], "result": "done"}]);
+    let step = pass(&env, &gh, "delivery", commits);
+    assert!(
+        step["what"].as_str().unwrap().contains("rebased next"),
+        "{step}"
+    );
+    assert_eq!(git(&wt, &["show", "HEAD:README.md"]).trim(), "by hand");
+    assert_eq!(state(&env, &id), "development");
+    let step = pass(&env, &gh, "delivery", resolving_run());
+    assert!(
+        step["what"].as_str().unwrap().contains("sent to review"),
+        "{step}"
+    );
+}
+
+#[test]
+fn a_rebase_hallmark_died_in_is_started_again() {
+    let env = Env::initialized();
+    let gh = fake_gh(&env);
+    let (id, wt) = waits_for_a_rebase(&env, &gh);
+    git(&wt, &["fetch", "-q", "origin"]);
+    assert!(git_ok(&wt, &["rebase", "origin/main"]).is_none());
+    let round = hall(&env).load_item(id.parse().unwrap()).unwrap().round;
+    died(&env, &id, round);
+    let step = pass(&env, &gh, "delivery", resolving_run());
+    assert!(
+        step["what"].as_str().unwrap().contains("sent to review"),
+        "{step}"
     );
 }
 

@@ -241,6 +241,13 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             ),
         );
     }
+    let events = repo.hall.read_item(id)?;
+    let mut left = crate::leftovers::sort(repo, item, &events)?;
+    if left.died && git::rebase_in_progress(&wt) {
+        // Hallmark died during its own run: that rebase is started again.
+        abort(&wt);
+        left = crate::leftovers::sort(repo, item, &events)?;
+    }
     if git::rebase_in_progress(&wt) {
         return held(
             repo,
@@ -252,8 +259,7 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             ),
         );
     }
-    let dirty = git::dirty_files(&wt)?;
-    if !dirty.is_empty() {
+    if !left.theirs.is_empty() {
         // Held as what the item was doing, so the inbox explains the right
         // problem.
         let kind = if item.rebase.is_some() {
@@ -269,9 +275,10 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             kind,
             format!(
                 "the worktree has uncommitted changes ({}); they aren't the Delivery office's \
-                 to commit{}",
-                dirty.join(", "),
-                crate::fixer::after_failure(&repo.hall.read_item(id)?)
+                 to commit. Commit or undo them, or `hall retry {id}` hands them to the next \
+                 run{}",
+                left.theirs.join(", "),
+                crate::fixer::after_failure(&events)
             ),
         );
     }
@@ -279,11 +286,15 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     // base.
     let Some(req) = item.rebase.clone() else {
         if let Some(fb) = item.feedback.clone() {
-            return address(ctx, item, &wt, &fb.comments);
+            return address(ctx, item, &wt, &fb.comments, &left.ours);
         }
         let ci = item.ci_fix.clone().expect("checked above");
-        return fix_ci(ctx, item, &wt, &ci);
+        return fix_ci(ctx, item, &wt, &ci, &left.ours);
     };
+    // A rebase needs a clean worktree, so earlier edits are finished first.
+    if !git::dirty_files(&wt)?.is_empty() {
+        return finish(ctx, item, &wt, &events, &left.ours);
+    }
     let Some(target) = base_ref(&wt, &req.onto) else {
         return held(
             repo,
@@ -389,8 +400,8 @@ fn settle(repo: &Repo, id: ItemId, wt: &Path, target: &Target) -> Result<Progres
     match why {
         None => send_to_review(repo, id, wt, &format!("rebased onto {}", target.name)),
         Some(why) => {
-            // Back to where it was, so a retry (or you) starts clean. The
-            // uncommitted case is kept for you.
+            // Back to where it was, so a retry (or you) starts clean.
+            // Uncommitted changes are kept for the next run.
             if git::rebase_in_progress(wt) {
                 abort(wt);
             }
@@ -497,7 +508,13 @@ fn hold(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<Progr
 /// decides: new commits and a clean worktree go to review; no commits mean
 /// the comments need you (questions, or the run disagrees), with the run's
 /// last message as the reason.
-fn address(ctx: &WorkerCtx, item: &Item, wt: &Path, comments: &[PrComment]) -> Result<Progress> {
+fn address(
+    ctx: &WorkerCtx,
+    item: &Item,
+    wt: &Path,
+    comments: &[PrComment],
+    left: &[String],
+) -> Result<Progress> {
     let repo = ctx.repo;
     repo.hall.live(&format!(
         "{} delivery: {} PR comment{}; a dev run addresses them",
@@ -506,7 +523,8 @@ fn address(ctx: &WorkerCtx, item: &Item, wt: &Path, comments: &[PrComment]) -> R
         if comments.len() == 1 { "" } else { "s" }
     ));
     let events = repo.hall.read_item(item.id)?;
-    let prompt = feedback_prompt(repo, item, &events, comments);
+    let mut prompt = feedback_prompt(repo, item, &events, comments);
+    prompt.push_str(&crate::leftovers::section(left));
     dev_run(
         ctx,
         item,
@@ -531,7 +549,13 @@ fn address(ctx: &WorkerCtx, item: &Item, wt: &Path, comments: &[PrComment]) -> R
 /// a run; running waits for you, and the CI watch sends the item back to
 /// its PR if it passes; red is fixed with the checks that fail now, so the
 /// logs are the latest attempt's.
-fn fix_ci(ctx: &WorkerCtx, item: &Item, wt: &Path, req: &CiFixRequest) -> Result<Progress> {
+fn fix_ci(
+    ctx: &WorkerCtx,
+    item: &Item,
+    wt: &Path,
+    req: &CiFixRequest,
+    left: &[String],
+) -> Result<Progress> {
     let repo = ctx.repo;
     let now = crate::gh::pr_checks(&repo.main_root, &req.pr_url).map(|c| crate::ci::conclude(&c));
     let failing = match now {
@@ -575,7 +599,8 @@ fn fix_ci(ctx: &WorkerCtx, item: &Item, wt: &Path, req: &CiFixRequest) -> Result
             (f.name.clone(), log)
         })
         .collect();
-    let prompt = ci_prompt(repo, item, &events, &req.pr_url, &logs);
+    let mut prompt = ci_prompt(repo, item, &events, &req.pr_url, &logs);
+    prompt.push_str(&crate::leftovers::section(left));
     dev_run(
         ctx,
         item,
@@ -587,6 +612,49 @@ fn fix_ci(ctx: &WorkerCtx, item: &Item, wt: &Path, req: &CiFixRequest) -> Result
             nothing: "the dev run changed nothing for the PR's failing CI",
             hold: HoldKind::CiFailed,
             note: "fixes the PR's failing CI",
+        },
+    )
+}
+
+/// The headless dev run that finishes what an earlier run left uncommitted,
+/// so that the item can be rebased on the next tick.
+fn finish(
+    ctx: &WorkerCtx,
+    item: &Item,
+    wt: &Path,
+    events: &[Event],
+    left: &[String],
+) -> Result<Progress> {
+    let repo = ctx.repo;
+    repo.hall.live(&format!(
+        "{} delivery: a dev run finishes uncommitted changes before the rebase",
+        item.id
+    ));
+    let mut s = format!(
+        "You are Hallmark's development agent for {id} \"{title}\", in its worktree {wt}.\n\n",
+        id = item.id,
+        title = item.title,
+        wt = item.worktree,
+    );
+    if let Some(r) = crate::fixer::request(events) {
+        s.push_str(&format!("What the item does:\n\n{}\n", r.trim()));
+    }
+    s.push_str(&crate::leftovers::section(left));
+    s.push_str(
+        "\nChange nothing else. Don't push, don't rebase, and don't run `hall ready`. A script \
+         checks that the worktree is clean, then rebases the branch.",
+    );
+    dev_run(
+        ctx,
+        item,
+        wt,
+        s,
+        events,
+        Task {
+            what: "clean-up",
+            nothing: "the dev run changed nothing",
+            hold: HoldKind::Conflict,
+            note: "finished uncommitted changes",
         },
     )
 }
@@ -794,12 +862,22 @@ fn dev_run(
             task.what,
             task.hold,
             format!(
-                "the {} run left uncommitted changes; they are kept for you",
+                "the {} run left uncommitted changes; they are kept for the next run",
                 task.what
             ),
         );
     }
-    if git::head(wt)? == before {
+    if item.rebase.is_some() {
+        return Ok(Progress::worked(format!(
+            "{id} {}; it is rebased next",
+            task.note
+        )));
+    }
+    let head = git::head(wt)?;
+    // A CI fix can be on the branch already, not yet on the PR: a run that
+    // finds nothing to add sends that one to review.
+    let ahead = item.ci_fix.is_some() && item.pr_head.as_ref().is_some_and(|at| *at != head);
+    if head == before && !ahead {
         let why = if said.trim().is_empty() {
             task.nothing.to_string()
         } else {
