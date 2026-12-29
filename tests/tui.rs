@@ -121,6 +121,12 @@ fn usage(room: &str, role: &str, model: &str, tokens: u64, cost: f64) -> Body {
 /// - H-0006 dropped
 /// - H-0007 escalated
 fn building() -> Env {
+    // The title bar counts today's events, by UTC date: seeded just before
+    // midnight and drawn just after, the snapshots would lose them.
+    let left = 86_400 - Timestamp::now().as_second().rem_euclid(86_400) as u64;
+    if left <= 120 {
+        hallmark::daemon::nap(std::time::Duration::from_secs(left));
+    }
     let env = Env::initialized();
     let cfg = env.repo.join(".hallmark.toml");
     let text = std::fs::read_to_string(&cfg)
