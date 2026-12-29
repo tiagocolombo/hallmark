@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.80](https://github.com/tiagocolombo/hallmark/compare/v0.3.79...v0.3.80) - 2026-12-29
+
+### Fixed
+
+- Fix macOS CI timeouts and run tests under 5 minutes ([#315](https://github.com/tiagocolombo/hallmark/pull/315))
+
 ## [0.3.79](https://github.com/tiagocolombo/hallmark/compare/v0.3.78...v0.3.79) - 2026-12-29
 
 ### Added
