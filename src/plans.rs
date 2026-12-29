@@ -985,7 +985,10 @@ pub fn is_planning(hall: &Hall, id: PlanId) -> bool {
     let Ok(lock) = std::fs::File::open(dir(hall, id).join("planning")) else {
         return false;
     };
-    matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+    matches!(
+        lock.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
 }
 
 /// Claims the planning of the project's brief, as [`claim`] does a plan's.
