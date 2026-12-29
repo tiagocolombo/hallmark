@@ -229,14 +229,26 @@ fn sandbox_rules(req: &RunRequest, s: &crate::config::Sandbox) -> Vec<String> {
     rules
 }
 
+/// `part` of a typed line without the `VAR=value` words that lead it.
+fn unassigned(part: &str) -> &str {
+    let mut rest = part.trim();
+    while let Some((word, tail)) = rest.split_once(char::is_whitespace)
+        && word.contains('=')
+    {
+        rest = tail.trim_start();
+    }
+    rest
+}
+
 /// The permitted command that `line`, what the model typed, runs: the longest
-/// that starts it or one of its parts (`cd x && cargo test 2>&1 | tail`).
+/// that starts it or one of its parts (`cd x && cargo test 2>&1 | tail`),
+/// whatever variables are set in front.
 fn gate_in<'a>(req: &'a RunRequest, line: &str) -> Option<&'a str> {
-    let runs = |part: &str, cmd: &str| {
-        part.trim()
-            .strip_prefix(cmd)
+    let starts = |part: &str, cmd: &str| {
+        part.strip_prefix(cmd)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
     };
+    let runs = |part: &str, cmd: &str| starts(part.trim(), cmd) || starts(unassigned(part), cmd);
     permitted_commands(req)
         .filter(|cmd| {
             runs(line, cmd)
@@ -271,10 +283,11 @@ fn gate_programs<'a>(req: &'a RunRequest, line: &str, refusal: Option<&str>) -> 
 
 /// The line of a gate's output that says the sandbox kept it from running: a
 /// shell that couldn't start the program (`zsh:1: operation not permitted:
-/// nix`), or nix's or cargo's own error. It is the last thing printed: a gate
-/// that went on to say more did run. A failing test that merely prints the
-/// words isn't one.
-fn sandbox_refusal(output: &str) -> Option<&str> {
+/// nix`), or nix's or cargo's own error, wherever it stands: the typed line may
+/// print more after it (`; echo $?`). A shell line that names none of
+/// `programs` counts only as the last thing printed: a gate that went on to say
+/// more did run. A failing test that merely prints the words isn't one.
+fn sandbox_refusal<'a>(output: &'a str, programs: &[&str]) -> Option<&'a str> {
     const SHELLS: [&str; 6] = [
         "zsh:",
         "bash:",
@@ -283,12 +296,23 @@ fn sandbox_refusal(output: &str) -> Option<&str> {
         "/bin/bash:",
         "/bin/sh:",
     ];
-    let last = output.lines().map(str::trim).rfind(|l| !l.is_empty())?;
-    let l = last.to_ascii_lowercase();
-    let refused = l.starts_with("operation not permitted (os error 1)")
-        || (l.contains("operation not permitted")
-            && (l.starts_with("error:") || SHELLS.iter().any(|p| l.starts_with(p))));
-    refused.then_some(last)
+    // Past the shell's own name, which leads the line.
+    let names_one = |line: &str| {
+        line.split(':').skip(1).any(|word| {
+            let name = Path::new(word.trim()).file_name();
+            programs.iter().any(|p| Path::new(p).file_name() == name)
+        })
+    };
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    let last = lines.clone().next_back()?;
+    lines.rfind(|line| {
+        let l = line.to_ascii_lowercase();
+        l.starts_with("operation not permitted (os error 1)")
+            || (l.contains("operation not permitted")
+                && (l.starts_with("error:")
+                    || (SHELLS.iter().any(|p| l.starts_with(p))
+                        && (*line == last || names_one(line)))))
+    })
 }
 
 /// Notes in `blocked` whether a finished tool call was a gate the sandbox or
@@ -305,16 +329,20 @@ fn note_gate<'a>(req: &'a RunRequest, blocked: &mut BTreeMap<&'a str, String>, i
     // `agy` puts its own refusal of a call first in the error. It counts only
     // for a command as configured: others are denied on purpose.
     let denied = || {
-        gate?;
+        let configured = gate?;
+        line.split(['&', ';', '|', '\n'])
+            .any(|part| part.trim().starts_with(configured))
+            .then_some(())?;
         text("error")?
             .lines()
             .next()
             .filter(|l| l.to_ascii_lowercase().contains("permission denied"))
     };
+    let started: Vec<&str> = permitted_commands(req).filter_map(program_of).collect();
     let sandboxed = [text("output"), text("error")]
         .into_iter()
         .flatten()
-        .find_map(sandbox_refusal);
+        .find_map(|output| sandbox_refusal(output, &started));
     let programs = gate_programs(req, line, sandboxed);
     match sandboxed.or_else(denied) {
         Some(why) => {
@@ -1560,6 +1588,23 @@ mod tests {
                 "error: failed to open `/r`\n\nCaused by:\n  Operation not permitted (os error 1)",
             ),
             (TEST, "error", "permission denied: command"),
+            // The line went on to print more after the refusal.
+            (
+                &format!("{TEST}; echo \"exit: $?\""),
+                "output",
+                "zsh:1: operation not permitted: nix\nexit: 126",
+            ),
+            (
+                &format!("{TEST} || echo FAILED"),
+                "output",
+                "bash: line 1: /nix/bin/nix: Operation not permitted\nFAILED",
+            ),
+            (
+                &format!("{TEST}; git status --short"),
+                "output",
+                "error: opening lock file '/x.lock': Operation not permitted\n M src/web.rs",
+            ),
+            (&format!("RUST_BACKTRACE=1 {TEST} web"), "output", REFUSED),
         ] {
             let o = after_calls(&req, &[(cmd, field, text)]);
             assert!(
@@ -1575,7 +1620,6 @@ mod tests {
         }
         // The same gate typed some other way.
         for cmd in [
-            "RUST_BACKTRACE=1 nix develop --command cargo test web",
             "cd /wt && nix develop -c cargo test",
             "nix develop --command cargo check",
         ] {
@@ -1614,6 +1658,11 @@ mod tests {
             let o = after_calls(&req, &calls);
             assert!(o.failure.is_none(), "{calls:?}: {:?}", o.failure);
         }
+        // It passed on a retry with a variable set in front.
+        let retried = format!("XDG_CACHE_HOME=/tmp/nix {TEST}");
+        let lock = "error: opening lock file '/x.lock': Operation not permitted";
+        let o = after_calls(&req, &[(TEST, "output", lock), (&retried, "output", "ok")]);
+        assert!(o.failure.is_none(), "{:?}", o.failure);
         // Another gate that ran doesn't excuse a blocked one.
         let fmt = "nix develop --command cargo fmt --check";
         let o = after_calls(&req, &[(TEST, "output", REFUSED), (fmt, "output", "")]);
