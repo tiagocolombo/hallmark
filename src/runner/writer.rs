@@ -96,28 +96,35 @@ impl Writer {
         run: &RunRequest,
         report: &serde_json::Value,
     ) -> Result<()> {
-        // A fixer stuck on one finding still submits the others: the checks
-        // and the next review judge them, and that one stays open (ADR 0107).
-        let settles = |key: &str| report[key].as_array().is_some_and(|ids| !ids.is_empty());
-        let partial = run.role == "fixer" && (settles("fixed") || settles("disputed"));
-        if report["complete"] != true && !partial {
-            let mut why = String::from("the writer did not finish the change");
-            let summary = report["summary"].as_str().unwrap_or_default().trim();
-            if !summary.is_empty() {
-                why.push_str(": ");
-                why.push_str(&crate::output::clip(summary, 240));
-            }
-            return Err(HallError::usage(why));
-        }
-        let files: Vec<String> = serde_json::from_value(report["files"].clone())?;
         let summary = report["summary"].as_str().unwrap_or_default().trim();
         let tested = report["tested"].as_str().unwrap_or_default().trim();
         let builder = run.role == "builder";
-        if summary.is_empty() || (builder && tested.is_empty()) {
-            return Err(HallError::usage("incomplete submission report"));
-        }
         let wt = &run.cwd;
         repo.hall.with_repo_lock(|| {
+            // Only claims that survive settlement justify committing a
+            // partial fix. Other findings stay open for review (ADR 0107).
+            if report["complete"] != true {
+                let partial = if run.role == "fixer" {
+                    let events = repo.hall.read_item(self.id)?;
+                    let claims = serde_json::from_value(report.clone())?;
+                    let (fixed, disputed) = crate::fixer::open_claims(claims, &events);
+                    !fixed.is_empty() || !disputed.is_empty()
+                } else {
+                    false
+                };
+                if !partial {
+                    let mut why = String::from("the writer did not finish the change");
+                    if !summary.is_empty() {
+                        why.push_str(": ");
+                        why.push_str(&crate::output::clip(summary, 240));
+                    }
+                    return Err(HallError::usage(why));
+                }
+            }
+            let files: Vec<String> = serde_json::from_value(report["files"].clone())?;
+            if summary.is_empty() || (builder && tested.is_empty()) {
+                return Err(HallError::usage("incomplete submission report"));
+            }
             let item = repo.hall.load_item(self.id)?;
             let state = if builder {
                 State::Development

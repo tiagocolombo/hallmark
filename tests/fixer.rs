@@ -1029,6 +1029,30 @@ fn codex_fixer_submits_only_the_reported_files_for_its_item() {
     }
 }
 
+#[test]
+fn a_partial_fixer_with_no_valid_claim_leaves_edits_unstaged() {
+    for (fixed, disputed) in [
+        (json!(["F99"]), json!([])),
+        (json!([]), json!([{"id":"F2","reason":" \t "}])),
+    ] {
+        let env = Env::initialized();
+        set_config(&env, "roles.fix.engine", r#""codex""#);
+        let (id, wt, before) = fixing_item(&env, "Invalid partial fix");
+        let script = env.script(json!([{
+            "role":"fixer","files":{"retry.rs":"fn retry() { lock(); deliver(); }\n"},
+            "structured":{"complete":false,"files":["retry.rs"],
+                "summary":"Still blocked","fixed":fixed,"disputed":disputed}
+        }]));
+        let step = fixer_pass(&env, &script);
+        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), before, "{step}");
+        assert!(git(&wt, &["diff", "--cached", "--name-only"]).is_empty());
+        assert!(events(&env, &id, "fix_submitted").is_empty());
+        assert_eq!(state(&env, &id), "fixing", "{step}");
+        let failed = events(&env, &id, "run_failed");
+        assert!(failed[0]["reason"].as_str().unwrap().contains("Still blocked"));
+    }
+}
+
 /// H-0176: one finding needed a CI run that only happens after the merge. The
 /// fixes for the others were finished, and must not wait for it.
 #[test]
@@ -1036,6 +1060,11 @@ fn a_fixer_stuck_on_one_finding_still_submits_the_others() {
     let edit = json!({"retry.rs":"fn retry() { lock(); deliver(); }\n"});
     for (files, fixed, disputed) in [
         (edit.clone(), json!(["F1"]), json!([])),
+        (
+            edit.clone(),
+            json!(["F1"]),
+            json!([{"id":"F2","reason":"only a run after the merge can time it"}]),
+        ),
         (
             json!({}),
             json!([]),
@@ -1053,7 +1082,8 @@ fn a_fixer_stuck_on_one_finding_still_submits_the_others() {
                 "summary":"F2 needs a hosted run","fixed":fixed,"disputed":disputed}
         }]));
         let step = fixer_pass(&env, &script);
-        let moved = before != git(&wt, &["rev-parse", "HEAD"]);
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        let moved = before != head;
         assert_eq!(moved, fixed != json!([]), "{step}");
         if fixed == json!([]) && disputed == json!([]) {
             assert_eq!(state(&env, &id), "fixing", "{step}");
@@ -1062,6 +1092,16 @@ fn a_fixer_stuck_on_one_finding_still_submits_the_others() {
         } else {
             assert_ne!(state(&env, &id), "fixing", "{step}");
             let sent = events(&env, &id, "fix_submitted");
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["sha"], head);
+            assert_eq!(sent[0]["fixes"], fixed);
+            if disputed != json!([]) {
+                assert_eq!(sent[0]["disputes"], disputed);
+            }
+            let findings = env.hall(&env.repo, &["findings", &id, "--all"]);
+            let third = &findings.json["findings"][2];
+            assert_eq!(third["id"], "F3");
+            assert_eq!(third["status"], "open");
             assert_eq!(
                 sent[0]["fixes"].as_array().map_or(0, Vec::len),
                 fixed.as_array().unwrap().len()
