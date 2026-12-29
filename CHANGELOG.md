@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.74](https://github.com/tiagocolombo/hallmark/compare/v0.3.73...v0.3.74) - 2026-12-29
+
+### Added
+
+- Create and plan a first project from Welcome ([#299](https://github.com/tiagocolombo/hallmark/pull/299))
+
 ## [0.3.73](https://github.com/tiagocolombo/hallmark/compare/v0.3.72...v0.3.73) - 2026-12-29
 
 ### Added
