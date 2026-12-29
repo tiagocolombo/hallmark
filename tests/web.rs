@@ -1336,6 +1336,15 @@ global.hall = async (args) => {{
   await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ doctor: '' }} }}) }} }});
   assert.deepEqual(calls.at(-1), ['doctor']);
   assert.equal(checksRun().length, 0);
+  // A fix that worked checks again; one that failed leaves the checks.
+  calls.length = 0;
+  global.run = async (cmd) => {{ calls.push(['run', cmd]); return {{ reply: {{}} }}; }};
+  const fix = () => fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fix: 'hall setup codex' }} }}) }} }});
+  await fix();
+  assert.deepEqual(took(), [['run', 'hall setup codex'], ['doctor']]);
+  global.run = async () => ({{ error: {{ message: 'no' }} }});
+  await fix();
+  assert.deepEqual(took(), []);
   await settings('engines');
   await tick();
   await settings('engines');

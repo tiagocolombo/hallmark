@@ -597,7 +597,7 @@ async function systemStep() {
       ${checks.map((c) => `<div class="small" style="display:grid;grid-template-columns:16px minmax(0,1fr);gap:4px 6px;overflow-wrap:anywhere">
         <span style="color:var(${c.ok ? '--ok' : '--stop'})">${c.ok ? '✓' : '✗'}</span>
         <div><b>${esc(c.name)}</b> <span class="muted">${esc(c.detail)}</span>
-        ${c.fix ? `<div class="row" style="margin-top:4px">${runnable(c.fix) ? `<button type="button" class="btn sm" data-run="${esc(c.fix)}">Fix it</button>` : ''}<code>${esc(c.fix)}</code></div>` : ''}</div></div>`).join('')}
+        ${c.fix ? `<div class="row" style="margin-top:4px">${runnable(c.fix) ? `<button type="button" class="btn sm" data-fix="${esc(c.fix)}">Fix it</button>` : ''}<code>${esc(c.fix)}</code></div>` : ''}</div></div>`).join('')}
       ${doctor.reply && doctor.reply.healthy === false ? `<div class="row">${actions(doctor.reply.next, { sm: true })}</div>` : ''}</section>
     <section class="card"><h2>Extensions</h2>${exts.map((x) => `<div class="small"><b>${esc(x.name)}</b> · ${esc(x.credit)}</div>
       <div class="row">${(x.roles || []).map((r) => `<label class="check small"><input type="checkbox" ${r.on ? 'checked' : ''}
@@ -649,6 +649,16 @@ document.addEventListener('click', async (ev) => {
   const d = b.dataset;
   if ('doctor' in d) {
     const repo = SU.repo;
+    const result = await hall(['doctor']);
+    if (SU.repo === repo) {
+      SU.doctor = result;
+      await draw(true);
+    }
+  } else if ('fix' in d) {
+    const repo = SU.repo;
+    const fixed = await run(d.fix, { button: b, noRefresh: true });
+    if (!fixed || errorOf(fixed)) return;
+    // The checks on screen are from before the fix.
     const result = await hall(['doctor']);
     if (SU.repo === repo) {
       SU.doctor = result;
