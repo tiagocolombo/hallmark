@@ -855,7 +855,9 @@ fn setup_harnesses_and_mcp_server_work() {
 
     let agy = env.hall(&env.repo, &["setup", "antigravity"]);
     assert_eq!(agy.code, 0, "{}", agy.stdout);
-    let agy_hooks = env.repo.join(".agents/hooks.json");
+    let agy_hooks = env
+        .root
+        .join("engines/.gemini/config/plugins/hallmark/hooks.json");
     assert!(agy_hooks.is_file());
     assert!(
         fs::read_to_string(&agy_hooks)
@@ -1580,25 +1582,22 @@ fn init_with_git_hooks_and_dual_instruction_files_and_antigravity_merge() {
             .contains("hallmark:start")
     );
 
-    // setup antigravity preserves existing hooks in .agents/hooks.json and is idempotent.
+    // setup antigravity takes the hooks an older hall left in
+    // .agents/hooks.json out of it (ADR 0105), and keeps yours.
     let agy_hooks = env.repo.join(".agents/hooks.json");
     fs::create_dir_all(agy_hooks.parent().unwrap()).unwrap();
     fs::write(
         &agy_hooks,
-        r#"{"hooks":{"PreToolUse":[{"command":"custom-guard"}]}}"#,
+        r#"{"hooks":{"PreToolUse":[{"command":"custom-guard"},{"command":"/old/hall hook pre-tool-use"}],"Stop":[{"command":"/old/hall hook stop"}]}}"#,
     )
     .unwrap();
     assert_eq!(env.hall(&env.repo, &["setup", "antigravity"]).code, 0);
     assert_eq!(env.hall(&env.repo, &["setup", "antigravity"]).code, 0);
     let parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&agy_hooks).unwrap()).unwrap();
-    let pre = parsed["hooks"]["PreToolUse"].as_array().unwrap();
-    assert_eq!(pre.len(), 2, "{parsed}");
-    assert_eq!(pre[0]["command"], "custom-guard");
-    assert!(
-        pre[1]["command"]
-            .as_str()
-            .is_some_and(|s| s.contains("hook pre-tool-use"))
+    assert_eq!(
+        parsed,
+        serde_json::json!({ "hooks": { "PreToolUse": [{ "command": "custom-guard" }] } })
     );
 }
 

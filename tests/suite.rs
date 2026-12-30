@@ -33,6 +33,7 @@ mod gazette;
 mod hooks;
 mod index_guard;
 mod intake;
+mod integrations;
 mod introspect;
 mod leftovers;
 mod library;

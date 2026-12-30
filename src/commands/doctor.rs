@@ -7,9 +7,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::DoctorArgs;
+use crate::config::Tool;
 use crate::error::Result;
+use crate::integrations::{self, Integration};
 use crate::output::{Render, Response};
-use crate::repo::{Repo, user_dir};
+use crate::repo::Repo;
 use crate::{gh, git, paths};
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -17,6 +19,9 @@ pub struct DoctorOut {
     /// True when every check passed.
     pub healthy: bool,
     pub checks: Vec<Check>,
+    /// Hallmark's hooks, plugin and MCP server in Claude Code and in each
+    /// other engine on this machine.
+    pub integrations: Vec<Integration>,
     /// OpenFactory-style 4-station, 9-row factory readiness audit (`--factory`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factory: Option<FactoryAudit>,
@@ -397,40 +402,34 @@ pub(crate) fn doctor_with_repo_probes(
         checks.push(engine_check(config, &probe, status));
     }
 
-    let plugin_dir = user_dir()
-        .join("claude-plugin")
-        .join("plugins")
-        .join("hallmark");
-    let hooks = plugin_dir.join("hooks").join("hooks.json");
+    let exe = paths::normalize(&std::env::current_exe()?);
     let installed = crate::engine::check::doctor::plugin_installed();
-    checks.push(check(
-        "plugin",
-        installed,
-        if installed {
-            "hallmark (user)".to_string()
-        } else {
-            "not installed".to_string()
-        },
-        Some("hall setup claude"),
-    ));
-    let exe = std::env::current_exe().map(|p| paths::normalize(&p)).ok();
-    let hooks_ok = match (std::fs::read_to_string(&hooks), &exe) {
-        (Ok(h), Some(e)) => h == crate::plugin::hooks_json(e),
-        _ => false,
-    };
-    checks.push(check(
-        "hooks",
-        hooks_ok,
-        if hooks_ok {
-            "SessionStart UserPromptSubmit PreToolUse PostToolUse Stop Notification → this hall"
-                .to_string()
-        } else if hooks.is_file() {
-            "installed, but they call a different hall binary".to_string()
-        } else {
-            "not installed".to_string()
-        },
-        Some("hall setup claude"),
-    ));
+    let mine = integrations::status(Tool::Claude, &exe, installed);
+    for p in &mine.parts {
+        let detail = match (p.name.as_str(), p.state.as_str()) {
+            ("plugin", "ok") => "hallmark (user)",
+            ("hooks", "ok") => {
+                "SessionStart UserPromptSubmit PreToolUse PostToolUse Stop Notification → this hall"
+            }
+            ("mcp", "ok") => "hall mcp → this hall",
+            _ => p.detail.as_str(),
+        };
+        checks.push(check(&p.name, p.state == "ok", detail, mine.fix.as_deref()));
+    }
+    let mut all = vec![mine];
+    for tool in integrations::OTHERS {
+        if !integrations::present(tool) {
+            continue;
+        }
+        let i = integrations::status(tool, &exe, true);
+        let detail: Vec<String> = i
+            .parts
+            .iter()
+            .map(|p| format!("{} {}", p.name, p.detail))
+            .collect();
+        checks.push(check(&i.engine, i.ok, detail.join(", "), i.fix.as_deref()));
+        all.push(i);
+    }
 
     match repo {
         Err(_) => checks.push(check(
@@ -488,7 +487,6 @@ pub(crate) fn doctor_with_repo_probes(
         }
     }
     // You type `hall`; hooks and the daemon use the absolute path.
-    let exe = crate::paths::normalize(&std::env::current_exe()?);
     let on_path = crate::gh::which("hall").map(|p| crate::paths::normalize(&p));
     checks.push(check(
         "path",
@@ -527,7 +525,12 @@ pub(crate) fn doctor_with_repo_probes(
     };
 
     let healthy = checks.iter().all(|c| c.ok) && factory.as_ref().is_none_or(|f| f.ready);
-    let mut next: Vec<String> = checks.iter().filter_map(|c| c.fix.clone()).collect();
+    let mut next: Vec<String> = Vec::new();
+    for fix in checks.iter().filter_map(|c| c.fix.as_ref()) {
+        if !next.contains(fix) {
+            next.push(fix.clone());
+        }
+    }
     if let Some(f) = &factory {
         for r in &f.rows {
             if let Some(fix) = &r.fix
@@ -544,6 +547,7 @@ pub(crate) fn doctor_with_repo_probes(
         DoctorOut {
             healthy,
             checks,
+            integrations: all,
             factory,
         },
         next,

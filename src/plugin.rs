@@ -184,7 +184,7 @@ pub fn extract(dir: &Path, exe: &Path) -> Result<Vec<PathBuf>> {
         } else {
             contents.to_string()
         };
-        fs::write(&p, body)?;
+        crate::integrations::write_atomic(&p, &body)?;
         written.push(p);
     }
     let version = env!("CARGO_PKG_VERSION");
@@ -201,7 +201,7 @@ pub fn extract(dir: &Path, exe: &Path) -> Result<Vec<PathBuf>> {
     });
     let mp = dir.join(".claude-plugin").join("marketplace.json");
     fs::create_dir_all(mp.parent().expect("has parent"))?;
-    fs::write(&mp, serde_json::to_string_pretty(&market)?)?;
+    crate::integrations::write_atomic(&mp, &serde_json::to_string_pretty(&market)?)?;
     written.push(mp);
     Ok(written)
 }

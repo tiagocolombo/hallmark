@@ -1,0 +1,413 @@
+//! Hallmark in the other coding tools (ADR 0105): their hooks' protocols,
+//! `hall setup <engine>`, and what `hall doctor` and the web app say.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+
+use crate::common::{Env, p};
+
+/// `hall hook <event>` with `input` on stdin; None when it prints nothing.
+fn hook(env: &Env, args: &[&str], input: Value, vars: &[(&str, &str)]) -> Option<Value> {
+    let mut child = env
+        .std_cmd(&env.root)
+        .arg("hook")
+        .args(args)
+        .envs(vars.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A hook that is off doesn't read its input.
+    let _ = write!(child.stdin.take().unwrap(), "{input}");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{args:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    (!text.trim().is_empty()).then(|| serde_json::from_str(&text).unwrap())
+}
+
+/// Every engine's edit and shell calls, as its own hooks send them.
+fn calls(dir: &Path) -> Vec<(&'static str, Value, Value)> {
+    let (d, file) = (p(dir), p(&dir.join("src/main.rs")));
+    let agy = |name: &str, args: Value| {
+        json!({ "conversationId": "s", "workspacePaths": [d], "stepIdx": 1,
+        "toolCall": { "name": name, "args": args } })
+    };
+    let snake = |name: &str, args: Value| json!({ "session_id": "s", "cwd": d, "tool_name": name, "tool_input": args });
+    let push = "git push origin HEAD";
+    vec![
+        (
+            "antigravity",
+            agy("write_to_file", json!({ "TargetFile": file })),
+            agy("run_command", json!({ "CommandLine": push, "Cwd": d })),
+        ),
+        (
+            "gemini",
+            snake("replace", json!({ "file_path": file })),
+            snake("run_shell_command", json!({ "command": push })),
+        ),
+        (
+            "codex",
+            snake(
+                "apply_patch",
+                json!({ "command": "*** Begin Patch\n*** Add File: src/main.rs\n+x\n*** End Patch" }),
+            ),
+            snake("Bash", json!({ "command": push })),
+        ),
+        (
+            "opencode",
+            snake("write", json!({ "filePath": file })),
+            snake("bash", json!({ "command": push, "workdir": d })),
+        ),
+    ]
+}
+
+#[test]
+fn every_engines_edits_and_pushes_go_through_the_gate() {
+    let env = Env::initialized();
+    for (engine, edit, push) in calls(&env.repo) {
+        for (input, code) in [(edit, "NO_ITEM"), (push, "GATE_DENIED")] {
+            let args = ["pre-tool-use", "--engine", engine];
+            let v = hook(&env, &args, input.clone(), &[]).unwrap();
+            let (d, reason) = if engine == "codex" {
+                let o = &v["hookSpecificOutput"];
+                (&o["permissionDecision"], &o["permissionDecisionReason"])
+            } else {
+                (&v["decision"], &v["reason"])
+            };
+            assert_eq!(d, "deny", "{engine}: {v}");
+            assert!(reason.as_str().unwrap().contains(code), "{engine}: {v}");
+            assert_eq!(hook(&env, &args, input, &[("HALL_NO_HOOKS", "1")]), None);
+        }
+    }
+    // Nothing outside a Hallmark repository.
+    for (engine, edit, push) in calls(&env.root) {
+        for input in [edit, push] {
+            assert_eq!(
+                hook(&env, &["pre-tool-use", "--engine", engine], input, &[]),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn antigravity_sessions_start_bind_and_record() {
+    let env = Env::initialized();
+    let (id, wt) = env.new_item("Agy");
+    let agy = |more: Value| {
+        let mut v = json!({ "conversationId": "agy", "workspacePaths": [p(&wt)], "lastUserInput": "build it" });
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    };
+    let first = hook(&env, &["PreInvocation"], agy(json!({})), &[]).unwrap();
+    let text = first["injectSteps"][0]["ephemeralMessage"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains(&id), "{first}");
+    // Each later call to the model says nothing again.
+    assert_eq!(
+        hook(
+            &env,
+            &["PreInvocation"],
+            agy(json!({ "invocationNum": 1 })),
+            &[]
+        ),
+        None
+    );
+
+    // PostToolUse doesn't name the command; the commit is recorded still.
+    let run = json!({ "toolCall": { "name": "run_command",
+        "args": { "CommandLine": "git commit -m x", "Cwd": p(&wt) } } });
+    assert_eq!(hook(&env, &["PreToolUse"], agy(run), &[]), None);
+    fs::write(wt.join("a.txt"), "a").unwrap();
+    crate::common::git(&wt, &["add", "a.txt"]);
+    crate::common::git(&wt, &["commit", "-q", "-m", "from agy"]);
+    assert_eq!(
+        hook(&env, &["PostToolUse"], agy(json!({ "stepIdx": 2 })), &[]),
+        None
+    );
+    assert_eq!(hook(&env, &["Stop"], agy(json!({})), &[]), None);
+
+    let log = env.hall(&env.repo, &["log", &id]).stdout;
+    assert_eq!(log.matches("build it").count(), 1, "{log}");
+    assert!(log.contains("from agy"), "{log}");
+}
+
+#[test]
+fn gemini_and_codex_bind_from_the_reply_and_record_the_turn() {
+    let env = Env::initialized();
+    for (engine, tool, before, after, stop, said) in [
+        (
+            "gemini",
+            "run_shell_command",
+            "BeforeAgent",
+            "AfterTool",
+            "AfterAgent",
+            "prompt_response",
+        ),
+        (
+            "codex",
+            "Bash",
+            "UserPromptSubmit",
+            "PostToolUse",
+            "Stop",
+            "last_assistant_message",
+        ),
+    ] {
+        let (id, _) = env.new_item(engine);
+        let base = json!({ "session_id": engine, "cwd": p(&env.repo) });
+        let with = |more: Value| {
+            let mut v = base.clone();
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            v
+        };
+        let run = |event: &str, v: Value| hook(&env, &[event, "--engine", engine], v, &[]);
+        let start = run("SessionStart", with(json!({ "source": "startup" }))).unwrap();
+        assert_eq!(start["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        run(before, with(json!({ "prompt": format!("ask {engine}") })));
+        let reply = format!("{{\"id\":\"{id}\"}}");
+        let reply = if engine == "gemini" {
+            json!({ "llmContent": format!("Output: {reply}") })
+        } else {
+            json!(reply)
+        };
+        run(
+            after,
+            with(
+                json!({ "tool_name": tool, "tool_input": { "command": "hall new x" }, "tool_response": reply }),
+            ),
+        );
+        run(stop, with(json!({ said: format!("done by {engine}") })));
+        let log = env.hall(&env.repo, &["log", &id]).stdout;
+        assert!(log.contains(&format!("ask {engine}")), "{log}");
+        assert!(log.contains(&format!("done by {engine}")), "{log}");
+    }
+}
+
+/// Every file under `dir`, with its text.
+fn tree(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            out.extend(tree(&e.path()));
+        } else {
+            out.push((p(&e.path()), fs::read_to_string(e.path()).unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn read(path: PathBuf) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn setup_puts_everything_in_each_engine_and_repeats_safely() {
+    let env = Env::initialized();
+    let home = env.root.join("engines");
+    // What people already have.
+    let (codex, oc) = (home.join(".codex"), home.join(".config/opencode"));
+    fs::create_dir_all(&codex).unwrap();
+    fs::create_dir_all(&oc).unwrap();
+    fs::write(codex.join("config.toml"), "# mine\nmodel = \"m\"\n").unwrap();
+    fs::write(codex.join("AGENTS.md"), "# My rules\n").unwrap();
+    fs::write(
+        codex.join("hooks.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/old/hall hook stop"}]},{"hooks":[{"type":"command","command":"mine"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        oc.join("opencode.json"),
+        "{\n  \"theme\": \"x\",\n  \"mcp\": {\"mine\": {\"type\": \"remote\"}},\n  \"instructions\": [\"mine.md\"]\n}\n",
+    )
+    .unwrap();
+
+    let before = tree(&home);
+    for engine in ["antigravity", "codex", "gemini", "opencode"] {
+        let r = env.hall(&env.repo, &["setup", engine, "--dry-run"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        assert!(r.stdout.contains("planned"), "{}", r.stdout);
+    }
+    assert_eq!(tree(&home), before, "a dry run writes nothing");
+
+    // Several at once leave what one leaves.
+    for engine in ["antigravity", "codex", "gemini", "opencode"] {
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                env.std_cmd(&env.repo)
+                    .args(["setup", engine])
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for mut c in runs {
+            assert!(c.wait().unwrap().success(), "{engine}");
+        }
+    }
+    let once = tree(&home);
+    for engine in ["antigravity", "codex", "gemini", "opencode"] {
+        assert_eq!(env.hall(&env.repo, &["setup", engine]).code, 0);
+    }
+    assert_eq!(tree(&home), once, "a second run changes nothing");
+    assert!(!once.iter().any(|(f, _)| f.contains(".hall-")));
+
+    let agy = home.join(".gemini/config/plugins/hallmark");
+    let gem = home.join(".gemini/extensions/hallmark");
+    for f in [
+        agy.join("plugin.json"),
+        agy.join("rules/AGENTS.md"),
+        gem.join("GEMINI.md"),
+        gem.join("hooks/hooks.json"),
+        oc.join("plugins/hallmark.js"),
+        oc.join("hallmark/AGENTS.md"),
+    ] {
+        assert!(f.is_file(), "{}", f.display());
+    }
+    for d in [&agy, &gem, &codex, &oc] {
+        assert!(d.join("skills/hallmark/SKILL.md").is_file());
+    }
+    let hooks = &read(agy.join("hooks.json"))["hallmark"];
+    assert_eq!(hooks["PreInvocation"][0]["type"], "command", "{hooks}");
+    let pre = &hooks["PreToolUse"][0];
+    assert!(pre["matcher"].as_str().unwrap().contains("run_command"));
+    assert!(
+        pre["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("hook pre-tool-use --engine antigravity")
+    );
+    for f in [
+        agy.join("mcp_config.json"),
+        gem.join("gemini-extension.json"),
+    ] {
+        assert_eq!(read(f)["mcpServers"]["hallmark"]["args"], json!(["mcp"]));
+    }
+
+    let toml = fs::read_to_string(codex.join("config.toml")).unwrap();
+    assert!(toml.starts_with("# mine\nmodel = \"m\"\n"), "{toml}");
+    assert_eq!(toml.matches("[mcp_servers.hallmark]").count(), 1, "{toml}");
+    let rules = fs::read_to_string(codex.join("AGENTS.md")).unwrap();
+    assert!(rules.starts_with("# My rules\n"));
+    assert_eq!(rules.matches("hallmark:start").count(), 1);
+    let stop = &read(codex.join("hooks.json"))["hooks"]["Stop"];
+    assert_eq!(stop.as_array().unwrap().len(), 2, "{stop}");
+    assert_eq!(stop[1]["hooks"][0]["command"], "mine");
+    let conf = read(oc.join("opencode.json"));
+    assert_eq!(conf["mcp"]["mine"]["type"], "remote");
+    assert_eq!(conf["mcp"]["hallmark"]["type"], "local");
+    assert_eq!(conf["instructions"].as_array().unwrap().len(), 2, "{conf}");
+
+    // A file hall can't merge into stops the setup before anything changes.
+    fs::write(oc.join("opencode.json"), "{ // comment\n}").unwrap();
+    fs::remove_file(oc.join("plugins/hallmark.js")).unwrap();
+    let bad = env.hall(&env.repo, &["setup", "opencode"]);
+    assert_ne!(bad.code, 0);
+    assert!(bad.stdout.contains("not valid JSON"), "{}", bad.stdout);
+    assert!(!oc.join("plugins/hallmark.js").exists());
+}
+
+#[test]
+fn setup_and_doctor_cover_the_engines_that_are_here() {
+    let env = Env::new();
+    let codex = env.root.join("engines/.codex");
+    fs::create_dir_all(&codex).unwrap();
+    let find = |r: &crate::common::Reply| {
+        let all = r.json["integrations"].as_array().unwrap().clone();
+        all.into_iter().find(|i| i["engine"] == "codex").unwrap()
+    };
+    let i = find(&env.hall(&env.repo, &["doctor", "--json"]));
+    assert_eq!(i["parts"][0]["state"], "missing", "{i}");
+    assert_eq!(i["fix"], "hall setup codex");
+
+    let mut cmd = env.cmd(&env.repo);
+    for v in ["HALL_ANTIGRAVITY", "HALL_GEMINI", "HALL_OPENCODE"] {
+        cmd.env(v, env.root.join("not-here"));
+    }
+    let out = cmd
+        .args(["setup", "--defaults", "--no-daemon", "--no-notify"])
+        .output()
+        .unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let status = |c: &str| {
+        let steps = r["steps"].as_array().unwrap();
+        steps.iter().find(|s| s["command"] == c).unwrap()["status"].clone()
+    };
+    assert_eq!(status("hall setup codex"), "done", "{r}");
+    assert_eq!(status("hall setup gemini"), "skipped", "{r}");
+    assert_eq!(status("hall init"), "done", "{r}");
+    for f in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
+        let t = fs::read_to_string(env.repo.join(f)).unwrap();
+        assert_eq!(t.matches("hallmark:start").count(), 1, "{f}");
+    }
+    assert_eq!(find(&env.hall(&env.repo, &["doctor"]))["ok"], true);
+
+    // Hooks that call another hall.
+    let file = codex.join("hooks.json");
+    let mut v = read(file.clone());
+    for groups in v["hooks"].as_object_mut().unwrap().values_mut() {
+        groups[0]["hooks"][0]["command"] = json!("/other/hall hook stop --engine codex");
+    }
+    fs::write(&file, v.to_string()).unwrap();
+    let i = find(&env.hall(&env.repo, &["doctor"]));
+    assert_eq!(
+        i["parts"][0]["detail"], "calls a different hall binary",
+        "{i}"
+    );
+    let text = env.hall(&env.repo, &["engines", "check", "codex"]);
+    assert_eq!(text.json["checks"][0]["integration"], i);
+}
+
+/// The plugin itself, under node, against the real hall.
+#[test]
+fn the_opencode_plugin_blocks_and_tells() {
+    let env = Env::initialized();
+    assert_eq!(env.hall(&env.repo, &["setup", "opencode"]).code, 0);
+    let js = fs::read_to_string(
+        env.root
+            .join("engines/.config/opencode/plugins/hallmark.js"),
+    );
+    fs::write(env.root.join("plugin.mjs"), js.unwrap()).unwrap();
+    let test = env.root.join("test.mjs");
+    let dir = json!(p(&env.repo));
+    fs::write(
+        &test,
+        format!(
+            r#"import assert from "node:assert/strict";
+import {{ Hallmark }} from "./plugin.mjs";
+const h = await Hallmark({{ directory: {dir} }});
+await h["chat.message"]({{ sessionID: "s" }}, {{ parts: [{{ type: "text", text: "hi" }}] }});
+const system = [];
+await h["experimental.chat.system.transform"]({{ sessionID: "s" }}, {{ system }});
+assert.match(system.join(), /Hallmark tracks changes/);
+await assert.rejects(h["tool.execute.before"]({{ tool: "write", sessionID: "s" }}, {{ args: {{ filePath: {dir} + "/src/a.rs" }} }}), /NO_ITEM/);
+await h["tool.execute.before"]({{ tool: "bash", sessionID: "s" }}, {{ args: {{ command: "ls" }} }});
+"#
+        ),
+    )
+    .unwrap();
+    let mut cmd = std::process::Command::new("node");
+    cmd.arg(&test).env("HALL_HOME", &env.home);
+    for v in ["HALL_NO_HOOKS", "HALL_HEADLESS", "HALL_ACTOR"] {
+        cmd.env_remove(v);
+    }
+    match cmd.output() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            assert!(std::env::var_os("CI").is_none(), "node is needed here");
+        }
+        out => {
+            let out = out.unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{err}");
+        }
+    }
+}

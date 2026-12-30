@@ -396,6 +396,14 @@ pub struct SessionState {
     /// (`kind:item:qid`), so each is announced once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<String>,
+    /// The prompt recorded this turn, for a tool that repeats it with every
+    /// event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<String>,
+    /// The shell command under way and its directory, for a tool whose
+    /// PostToolUse doesn't name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<(String, PathBuf)>,
 }
 
 /// A ready item waiting for the assayer.

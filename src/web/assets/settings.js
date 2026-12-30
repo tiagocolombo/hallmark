@@ -89,7 +89,7 @@ const SU = { repo: null, queue: Promise.resolve(), fresh: new Set() };
 function resetSetup(repo) {
   Object.assign(SU, {
     repo, checks: null, at: 0, checking: new Set(), checkErr: null, entries: [], routes: [],
-    err: {}, saved: null, pick: {}, mode: {}, q: '',
+    err: {}, setupErr: {}, setting: new Set(), saved: null, pick: {}, mode: {}, q: '',
   });
 }
 
@@ -349,6 +349,40 @@ async function checkEngines(name) {
   if (route()[0] === 'settings') await draw(true);
 }
 
+// Puts Hallmark in an engine (`hall setup <engine>`), then asks again what
+// it has. Only its button calls this.
+async function setupEngine(name) {
+  const repo = SU.repo;
+  if (SU.setting.has(name)) return;
+  SU.setting.add(name);
+  delete SU.setupErr[name];
+  await draw(true);
+  const e = errorOf(await hall(['setup', name]));
+  if (repo !== SU.repo) return;
+  if (e) SU.setupErr[name] = e.message;
+  else await checkEngines(name);
+  SU.setting.delete(name);
+  if (route()[0] === 'settings') await draw(true);
+}
+
+const PARTS = { hooks: 'Hooks', plugin: 'Plugin and skills', mcp: 'MCP tools' };
+const PART_STATE = { ok: ['ok', 'Ready'], missing: ['', 'Not set up'], outdated: ['you', 'Out of date'], broken: ['you', 'Can’t read'] };
+
+function integrationRows(c) {
+  const i = c.integration;
+  if (!i) return '';
+  const busy = SU.setting.has(c.name);
+  const err = SU.setupErr[c.name];
+  return `<div data-key="integration-${esc(c.name)}"><b>Hallmark in ${esc(c.title)}</b>
+    <div class="small muted">So your own sessions there follow this project’s rules and are recorded.</div>
+    ${i.parts.map((p) => {
+      const [tone, words] = PART_STATE[p.state] || ['', p.state];
+      return `<div class="row small"><span class="grow">${esc(PARTS[p.name] || p.name)}${['ok', 'missing'].includes(p.state) ? '' : `: ${esc(p.detail)}`}</span><span class="pill ${tone}">${esc(words)}</span></div>`;
+    }).join('')}
+    ${err ? `<div class="set-err" role="alert">Not set up: ${esc(err)}</div>` : ''}
+    <div class="row"><button type="button" class="btn sm ${i.ok ? '' : 'primary'}" data-setup-engine="${esc(c.name)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Setting up…' : i.ok ? 'Set up again' : 'Set up Hallmark'}</button></div></div>`;
+}
+
 function engineCard(c) {
   const [tone, words] = STATE[c.state] || STATE.unknown;
   const busy = SU.checking.has(c.name) || SU.checking.has('*');
@@ -361,6 +395,7 @@ function engineCard(c) {
     ${(c.steps || []).length ? `<ol class="todo">${c.steps.map((s) => `<li><div>${esc(s.does)}</div>${s.kind === 'configure'
       ? `<div><button type="button" class="btn sm primary" data-use-engine="${esc(c.name)}" data-path="${esc(c.path)}">Use it</button></div>` : copyable(s.command)}</li>`).join('')}
       ${c.steps.some((s) => s.kind !== 'configure') ? '<li>Come back here and check again.</li>' : ''}</ol>` : ''}
+    ${integrationRows(c)}
     <div class="row"><button type="button" class="btn sm" data-check="${esc(c.name)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check again'}</button></div></section>`;
 }
 
@@ -614,6 +649,8 @@ document.addEventListener('click', async (ev) => {
     const going = checkEngines(d.check);
     await draw(true);
     await going;
+  } else if ('setupEngine' in d) {
+    await setupEngine(d.setupEngine);
   } else if ('useEngine' in d) {
     if (await saveAll(`engine-${d.useEngine}`, [['set', '--user', `tools.${d.useEngine}`, '--', d.path]])) await checkEngines(d.useEngine);
   } else if ('reset' in d) {

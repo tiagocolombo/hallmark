@@ -173,18 +173,7 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     }
 
     if !a.no_claude_md {
-        let mut targets: Vec<&str> = Vec::new();
-        let has_claude = root.join("CLAUDE.md").is_file();
-        let has_agents = root.join("AGENTS.md").is_file();
-        if has_claude && has_agents {
-            targets.push("CLAUDE.md");
-            targets.push("AGENTS.md");
-        } else if !has_claude && has_agents {
-            targets.push("AGENTS.md");
-        } else {
-            targets.push("CLAUDE.md");
-        }
-        for target in targets {
+        for target in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
             let path = root.join(target);
             let before = fs::read_to_string(&path).unwrap_or_default();
             let after = upsert_section(&before);
@@ -282,7 +271,12 @@ fn write_initial(
 
 /// Adds or refreshes the Hallmark section between its markers.
 pub fn upsert_section(text: &str) -> String {
-    let block = format!("{MARK_START}\n{CLAUDE_SECTION}\n{MARK_END}");
+    upsert(text, CLAUDE_SECTION)
+}
+
+/// [`upsert_section`] with another `body`.
+pub fn upsert(text: &str, body: &str) -> String {
+    let block = format!("{MARK_START}\n{body}\n{MARK_END}");
     if let (Some(s), Some(e)) = (text.find(MARK_START), text.find(MARK_END))
         && s < e
     {

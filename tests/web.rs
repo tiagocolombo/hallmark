@@ -1321,6 +1321,21 @@ global.hall = async (args) => {{
   SU.entries = [{{ key: 'roles.review.effort', value: 'high', source: 'repo' }}];
   assert(roleCard(reviewer).includes('Automatic'));
 
+  // 8b. A card says what the engine has of Hallmark; its button sets it up
+  // and asks again, and a failure is shown on the card.
+  const card = (state, detail) => ({{ name: 'codex', title: 'OpenAI Codex', state: 'ready', detail: '', steps: [], integration: {{ ok: state === 'ok', parts: ['hooks', 'plugin', 'mcp'].map((name) => ({{ name, state, detail }})) }} }});
+  SU.checks = [card('outdated', 'calls a different hall binary')];
+  for (const w of ['Hooks', 'Plugin and skills', 'MCP tools', 'calls a different hall binary', 'data-setup-engine="codex"']) assert(engineCard(SU.checks[0]).includes(w), w);
+  let ran = [];
+  global.hall = async (args) => {{ ran.push(args.join(' ')); return {{ reply: {{ checks: [card('ok', '')] }} }}; }};
+  await setupEngine('codex');
+  assert.deepEqual(ran.filter((x) => /^(setup|engines check)/.test(x)), ['setup codex', 'engines check codex']);
+  assert(SU.checks[0].integration.ok);
+  global.hall = async () => ({{ error: {{ message: 'config.toml is not valid TOML' }} }});
+  await setupEngine('codex');
+  assert(engineCard(SU.checks[0]).includes('config.toml is not valid TOML'));
+  assert(!SU.setting.has('codex'));
+
   // 9. The notifications step names the file hall writes to.
   global.hall = async (args) => ({{ reply: args[0] === 'config' ? {{ entries: [], repo_file: '/r/.hallmark.toml', notify_file: '/u/config.toml' }} : {{}} }});
   assert((await settings('notify')).includes('/u/config.toml'));
