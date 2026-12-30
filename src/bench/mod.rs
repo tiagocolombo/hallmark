@@ -190,6 +190,9 @@ fn fake_script(scenario: &str) -> Result<FakeScript> {
     let mut script: FakeScript = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
     // The bench runs a copy, and a fixture is relative to the original.
     for step in &mut script.steps {
+        if !step.files.is_empty() || !step.run.is_empty() {
+            return Err(bad("hall bench forbids nonempty files or run fields".into()));
+        }
         if let Some(f) = &mut step.fixture {
             *f = crate::paths::display(&path.with_file_name(&*f));
         }
@@ -207,7 +210,16 @@ struct Bench {
 
 impl Bench {
     fn create(scenario: Scenario, script: FakeScript) -> Result<Bench> {
+        // Both the projects config and the child's HALL_RUNNER need Unicode.
+        // An unreadable HALL_RUNNER would select the real engine.
+        let check_root = |root: &std::path::Path| {
+            root.to_str()
+                .map(|_| ())
+                .ok_or_else(|| HallError::usage("hall bench needs a Unicode temporary directory"))
+        };
+        check_root(&std::env::temp_dir())?;
         let folder = Project::empty("bench")?;
+        check_root(&folder.0)?;
         let b = Bench { scenario, folder };
         std::fs::create_dir(b.at("home"))?;
         std::fs::create_dir_all(b.project())?;

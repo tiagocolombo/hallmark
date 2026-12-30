@@ -109,6 +109,22 @@ fn an_idea_becomes_an_applied_plan_and_the_report_is_scored() {
     let wall = r.json["wall_ms"].as_u64().unwrap();
     assert!(wall > 0 && wall < 60_000, "{wall}");
     assert!(!r.json["next"].as_array().unwrap().is_empty());
+    assert_eq!(
+        r.json,
+        json!({
+            "scenario": "idea-to-story", "passed": true,
+            "checks": [
+                {"name": "every story waits for the foundation", "passed": true},
+                {"name": "the backlog has the foundation and at least two stories", "passed": true},
+                {"name": "every item has acceptance criteria", "passed": true},
+                {"name": "a story lets the family add a recipe", "passed": true},
+                {"name": "a story shares a recipe by link", "passed": true},
+                {"name": "the link needs no account", "passed": true}
+            ],
+            "cost_usd": 0.05, "wall_ms": wall, "stepped_in": 0,
+            "next": ["hall bench --scenario idea-to-story", "hall help --json"]
+        })
+    );
 }
 
 /// Everything else relies on this: whatever the person's environment names,
@@ -168,6 +184,25 @@ fn a_failed_check_is_named_and_the_command_fails() {
     );
     let why = r.json["checks"][1]["why"].as_str().unwrap();
     assert!(why.contains('2') && why.contains('3'), "{why}");
+    assert_eq!(
+        r.json,
+        json!({
+            "scenario": "idea-to-story", "passed": false,
+            "checks": [
+                {"name": "every story waits for the foundation", "passed": true},
+                {"name": "the backlog has the foundation and at least two stories",
+                 "passed": false, "why": "it has 2, not 3 or more"},
+                {"name": "every item has acceptance criteria", "passed": true},
+                {"name": "a story lets the family add a recipe", "passed": true},
+                {"name": "a story shares a recipe by link", "passed": false,
+                 "why": "no item says any of: by link | a link | share link | shared link | the link"},
+                {"name": "the link needs no account", "passed": false,
+                 "why": "no item says any of: no account | without an account | without signing in | without logging in | not signed in | signed out"}
+            ],
+            "cost_usd": 0.05, "wall_ms": r.json["wall_ms"].as_u64().unwrap(), "stepped_in": 0,
+            "next": ["hall bench --scenario idea-to-story", "hall help --json"]
+        })
+    );
 }
 
 #[test]
@@ -204,6 +239,109 @@ fn a_question_counts_as_stepping_in() {
     assert_eq!(r.json["stopped"]["step"], "apply");
     let why = r.json["stopped"]["why"].as_str().unwrap();
     assert!(why.contains("How long does a link last?"), "{why}");
+}
+
+#[test]
+fn an_unanswered_question_fails_even_when_every_check_passes() {
+    let env = Env::initialized();
+    let mut s = script();
+    let stories = s["steps"][0]["structured"]["stories"]
+        .as_array_mut()
+        .unwrap();
+    let mut held = stories[1].clone();
+    held["request"] = json!("Let me print a recipe");
+    held["title"] = json!("Print a recipe");
+    held["criteria"] = json!([]);
+    held["question"] = json!("Which paper size?");
+    stories.push(held);
+    let r = run(&env, &s);
+    assert_eq!(r.json["checks"].as_array().unwrap().len(), 6);
+    for check in r.json["checks"].as_array().unwrap() {
+        assert_eq!(check["passed"], true, "{}", r.stdout);
+    }
+    assert_eq!(r.json["stopped"]["step"], "apply");
+    assert_eq!(r.json["passed"], false);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+}
+
+#[test]
+fn each_question_counts_as_a_separate_intervention() {
+    let env = Env::initialized();
+    let mut s = script();
+    let questions = ["Who can add recipes?", "How long does a link last?"];
+    for (i, question) in questions.iter().enumerate() {
+        let story = &mut s["steps"][0]["structured"]["stories"][i];
+        story["question"] = json!(question);
+        story["criteria"] = json!([]);
+    }
+    s["steps"][1]["structured"]["decisions"] = json!([]);
+    let r = run(&env, &s);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["stepped_in"], 2, "{}", r.stdout);
+    assert_eq!(r.json["stopped"]["step"], "apply");
+    let why = r.json["stopped"]["why"].as_str().unwrap();
+    for question in questions {
+        assert!(why.contains(question), "{why}");
+    }
+}
+
+#[test]
+fn refuses_file_writes_outside_the_benchmark() {
+    let env = Env::initialized();
+    let sentinel = env.repo.join("mine.txt");
+    std::fs::write(&sentinel, "mine").unwrap();
+    let mut s = script();
+    s["steps"][0]["files"] = json!({(sentinel.to_str().unwrap()): "changed"});
+    let r = run(&env, &s);
+    assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "mine");
+    assert_eq!(r.code, 2, "{}", r.stdout);
+    assert_eq!(r.json["error"]["code"], "USAGE");
+}
+
+#[test]
+fn refuses_shell_commands_in_the_fake_script() {
+    let env = Env::initialized();
+    let sentinel = env.repo.join("mine.txt");
+    std::fs::write(&sentinel, "mine").unwrap();
+    let mut s = script();
+    s["steps"][1]["run"] = json!([format!("echo changed > \"{}\"", sentinel.display())]);
+    let r = run(&env, &s);
+    assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "mine");
+    assert_eq!(r.code, 2, "{}", r.stdout);
+    assert_eq!(r.json["error"]["code"], "USAGE");
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_non_unicode_temp_root_before_starting_claude() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+
+    let env = Env::initialized();
+    let tmp = env.root.join(std::ffi::OsStr::from_bytes(b"tmp-\xff"));
+    // macOS filesystems can reject the name at mkdir time.
+    #[cfg(not(target_os = "macos"))]
+    let tmp = {
+        std::fs::create_dir(&tmp).unwrap();
+        // Only the normalized path exposes the invalid byte.
+        let link = env.root.join("linked-tmp");
+        std::os::unix::fs::symlink(&tmp, &link).unwrap();
+        link
+    };
+    let bin = env.root.join("claude");
+    std::fs::write(&bin, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(env.root.clone()).chain(std::env::split_paths(&path));
+    let runner = format!("fake:{}", fixture().display());
+    let mut cmd = command(&env, Some(&runner));
+    cmd.env("TMPDIR", tmp)
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env_remove("HALL_CLAUDE");
+    let before = tree(&env.root);
+    let r = reply(&mut cmd);
+    assert_eq!(changed(&before, &env.root), Vec::<PathBuf>::new());
+    assert_eq!(r.code, 2, "{}", r.stdout);
+    assert_eq!(r.json["error"]["code"], "USAGE");
 }
 
 #[test]
