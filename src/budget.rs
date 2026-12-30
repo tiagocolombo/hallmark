@@ -83,6 +83,8 @@ pub fn role_of(role: &str) -> Option<Role> {
         "reviewer" | "review" | "security" | "verifier" | "verify" => Some(Role::Reviewer),
         // The reviewer eval replays the reviewer: the same budget.
         "eval" => Some(Role::Reviewer),
+        // The benchmark's runs, whatever their role in its project (ADR 0087).
+        crate::bench::ROLE => Some(Role::Reviewer),
         "fixer" | "fix" => Some(Role::Fixer),
         // The Product Manager, the Lead and the Architect share the Front
         // Desk's budget.

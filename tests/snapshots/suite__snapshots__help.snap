@@ -1773,7 +1773,7 @@ expression: v
       "usage": "hall eval [OPTIONS] [IDS]..."
     },
     {
-      "about": "Benchmark the factory: run a scenario, from an idea to an applied plan, in a throwaway project, and report the checks it passes, its cost, its time and how often a person had to step in. For now only on the fake runner (HALL_RUNNER=fake:<script.json>)",
+      "about": "Benchmark the factory: run a scenario, from an idea to an accepted story, in a throwaway project, and report the checks it passes, its cost, its time and how often a person had to step in. On the fake runner (HALL_RUNNER=fake:<script.json>), or with `--engine claude` on Claude (spends usage)",
       "args": [
         {
           "help": "The scenario to run (default: the first, idea-to-story)",
@@ -1781,6 +1781,16 @@ expression: v
           "required": false,
           "syntax": "--scenario <scenario>",
           "takes_value": true
+        },
+        {
+          "help": "Run it on a real engine, which spends usage under this repository's review budget. Without it, only on the fake runner",
+          "name": "engine",
+          "required": false,
+          "syntax": "--engine <engine>",
+          "takes_value": true,
+          "values": [
+            "claude"
+          ]
         }
       ],
       "name": "bench",

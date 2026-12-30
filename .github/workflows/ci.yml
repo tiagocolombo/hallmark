@@ -158,6 +158,13 @@ jobs:
       # The tests that read docs/.
       - if: ${{ needs.changes.outputs.run == 'docs' }}
         run: 'cargo test --test suite docs::'
+      # The factory benchmark (ADR 0087), on the `hall` the tests built. The
+      # fake runner calls no model, and a failed check fails the step.
+      - name: hall bench
+        timeout-minutes: 1
+        env:
+          HALL_RUNNER: fake:tests/fixtures/bench/idea-to-story.json
+        run: target/debug/hall bench
 
   # Start with the Windows groups, separating the Unix-only tests from
   # the remainder. Part 4 automatically includes new suite modules.

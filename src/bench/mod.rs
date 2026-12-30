@@ -4,30 +4,48 @@
 //! The set (`scenarios.json`) is embedded: an idea, and the checks that say
 //! what it must have become. The bench does what a person would, with the
 //! same commands, and code reads the result from the project's journal; no
-//! model judges it. For now a scenario ends once its plan is applied, and
-//! runs only on the fake runner, which tests the flow and spends nothing.
+//! model judges it. Between them it runs the daemon's workers one pass at a
+//! time, each the one its item waits for, so nothing waits for a poll.
+//!
+//! It runs on the fake runner, which tests the flow and spends nothing, or,
+//! only when a person asks for it, on Claude, under their review budget
+//! ([`Bench::metered`]).
 //!
 //! Every command is a process of its own, because its environment is what
-//! keeps the person's projects out of reach ([`Bench::hall`]).
+//! keeps the person's projects out of reach ([`Bench::command`]).
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cli::BenchArgs;
+use crate::cli::{BenchArgs, BenchEngine};
+use crate::config::Role;
 use crate::error::{ErrorCode, HallError, Result};
-use crate::event::{Body, criteria_of};
+use crate::event::{Body, Event, Usage, criteria_of};
 use crate::index::{Index, UsageBy};
 use crate::item::{ItemId, State};
 use crate::journal::Hall;
 use crate::output::{Render, Response, clip};
 use crate::planner_eval::{Project, plain};
 use crate::plans::{self, Plan};
+use crate::repo::Repo;
 use crate::runner::FakeScript;
+
+/// The role that a run on a real engine books its usage under, which counts
+/// against the review budget (`budget::role_of`).
+pub const ROLE: &str = "bench";
+
+/// How many passes an item gets before the scenario stops: every review
+/// round with its retries takes about half.
+const PASSES: usize = 40;
 
 /// The embedded set.
 #[derive(Debug, Deserialize)]
@@ -45,6 +63,17 @@ struct Scenario {
     /// What the person types.
     idea: String,
     checks: Vec<Check>,
+    /// What each Builder run that doesn't fail leaves on the fake runner,
+    /// oldest first. It ships with hall, so that a script never brings files
+    /// or commands of its own.
+    builds: Vec<Build>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Build {
+    files: BTreeMap<String, String>,
+    run: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,12 +89,16 @@ struct Check {
 enum Rule {
     /// The foundation waits for nothing, and every other item for something.
     FoundationFirst,
-    /// At least this many items wait in the backlog.
+    /// The plan put at least this many items in the backlog.
     Backlog { at_least: usize },
     /// Every item has acceptance criteria.
     Criteria,
     /// An item's title or criteria say it, in any one of these wordings.
     Keeps(Vec<String>),
+    /// The foundation is on the project's base.
+    FoundationMerged,
+    /// An item other than the foundation is merged and accepted.
+    StoryAccepted,
 }
 
 fn set() -> Result<Set> {
@@ -88,13 +121,17 @@ pub struct BenchOut {
     pub cost_usd: f64,
     /// How long its steps took.
     pub wall_ms: u64,
-    /// How often a person had to step in: the questions put to them.
+    /// How often a person had to step in: the questions put to them, and
+    /// the items that stopped to wait for them (held, escalated, or not
+    /// sent to review). The acceptance that ends the scenario isn't one.
     pub stepped_in: u32,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Stopped {
-    /// `create`, `plan` or `apply`.
+    /// `create`, `plan` or `apply`; then `foundation` and after it `story`,
+    /// each with `start`, `build`, `review` or `merge` (`story review`);
+    /// then `accept`.
     pub step: String,
     pub why: String,
 }
@@ -135,7 +172,7 @@ impl Render for BenchOut {
     }
 }
 
-pub fn bench(a: BenchArgs) -> Result<Response> {
+pub fn bench(cwd: &Path, a: BenchArgs) -> Result<Response> {
     let mut scenarios = set()?.scenarios;
     let i = match &a.scenario {
         None => 0,
@@ -152,9 +189,43 @@ pub fn bench(a: BenchArgs) -> Result<Response> {
             })?,
     };
     let scenario = scenarios.swap_remove(i);
-    let script = fake_script(&scenario.name)?;
-    let b = Bench::create(scenario, script)?;
-    execute(&b, |args| b.hall(args))
+    match a.engine {
+        None => {
+            let script = fake_script(&scenario)?;
+            let b = Bench::create(scenario, Some(script))?;
+            execute(&b, |args| b.hall(args))
+        }
+        Some(BenchEngine::Claude) => {
+            let person = asked_by_a_person(cwd)?;
+            let b = Bench::create(scenario, None)?;
+            let booked = RefCell::default();
+            execute(&b, |args| b.metered(&person, &booked, args))
+        }
+    }
+}
+
+/// The repository whose review budget pays for a run on a real engine.
+/// Neither CI nor a run of the loop's own may start one.
+fn asked_by_a_person(cwd: &Path) -> Result<Repo> {
+    let set = |k: &str| std::env::var(k).unwrap_or_default();
+    if set("HALL_RUNNER").starts_with("fake:") {
+        return Err(HallError::usage(
+            "--engine and HALL_RUNNER=fake: exclude each other: choose one",
+        )
+        .next(["hall help --json"]));
+    }
+    let ci = !matches!(set("CI").trim(), "" | "0" | "false");
+    if ci || crate::repo::headless() {
+        return Err(HallError::new(
+            ErrorCode::GateDenied,
+            "hall bench --engine spends usage, so only a person starts it: never CI, and never a \
+             run of Hallmark's own",
+        )
+        .next(["hall help --json"]));
+    }
+    let repo = Repo::discover(cwd)?;
+    repo.require_init()?;
+    Ok(repo)
 }
 
 type CommandReply = std::result::Result<Value, String>;
@@ -166,7 +237,11 @@ fn execute(b: &Bench, hall: impl Fn(&[&str]) -> CommandReply) -> Result<Response
     let out = b.report(stopped, wall_ms)?;
 
     let passed = out.passed;
-    let again = format!("hall bench --scenario {}", out.scenario);
+    let again = match b.fake {
+        true => format!("hall bench --scenario {}", out.scenario),
+        // Running it again would spend as much again.
+        false => "hall usage --by role".into(),
+    };
     let mut resp = Response::new(out, vec![again, "hall help --json".into()]);
     if !passed {
         resp.exit = ErrorCode::ChecksFailed.exit_code();
@@ -174,11 +249,13 @@ fn execute(b: &Bench, hall: impl Fn(&[&str]) -> CommandReply) -> Result<Response
     Ok(resp)
 }
 
-/// The fake runner's script, or a refusal: nothing else may answer a run.
-fn fake_script(scenario: &str) -> Result<FakeScript> {
+/// The fake runner's script, or a refusal: without `--engine`, nothing else
+/// may answer a run. Its Builder runs leave what the scenario says.
+fn fake_script(scenario: &Scenario) -> Result<FakeScript> {
     let refuse = |why: String| {
         HallError::usage(why).next([format!(
-            "HALL_RUNNER=fake:<script.json> hall bench --scenario {scenario}"
+            "HALL_RUNNER=fake:<script.json> hall bench --scenario {}",
+            scenario.name
         )])
     };
     let runner = std::env::var("HALL_RUNNER").unwrap_or_default();
@@ -186,7 +263,9 @@ fn fake_script(scenario: &str) -> Result<FakeScript> {
         Some(p) if !p.is_empty() => std::path::absolute(p)?,
         _ => {
             return Err(refuse(
-                "hall bench runs only on the fake runner: name its script in HALL_RUNNER".into(),
+                "without --engine, hall bench runs only on the fake runner: name its script in \
+                 HALL_RUNNER"
+                    .into(),
             ));
         }
     };
@@ -194,12 +273,20 @@ fn fake_script(scenario: &str) -> Result<FakeScript> {
     let text = std::fs::read_to_string(&path).map_err(|e| bad(e.to_string()))?;
     let mut script: FakeScript = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
     // The bench runs a copy, and a fixture is relative to the original.
+    let mut builds = scenario.builds.iter().cloned();
     for step in &mut script.steps {
         if !step.files.is_empty() || !step.run.is_empty() {
             return Err(bad("hall bench forbids nonempty files or run fields".into()));
         }
         if let Some(f) = &mut step.fixture {
             *f = crate::paths::display(&path.with_file_name(&*f));
+        }
+        if step.role == crate::builder::ACTOR
+            && step.fail.is_none()
+            && let Some(b) = builds.next()
+        {
+            step.files = b.files;
+            step.run = b.run;
         }
     }
     Ok(script)
@@ -211,10 +298,13 @@ fn fake_script(scenario: &str) -> Result<FakeScript> {
 struct Bench {
     scenario: Scenario,
     folder: Project,
+    /// Whether the fake runner answers its runs, or Claude.
+    fake: bool,
 }
 
 impl Bench {
-    fn create(scenario: Scenario, script: FakeScript) -> Result<Bench> {
+    /// Without a `script`, its runs go to Claude.
+    fn create(scenario: Scenario, script: Option<FakeScript>) -> Result<Bench> {
         // Both the projects config and the child's HALL_RUNNER need Unicode.
         // An unreadable HALL_RUNNER would select the real engine.
         let check_root = |root: &std::path::Path| {
@@ -225,19 +315,27 @@ impl Bench {
         check_root(&std::env::temp_dir())?;
         let folder = Project::empty("bench")?;
         check_root(&folder.0)?;
-        let b = Bench { scenario, folder };
+        let b = Bench {
+            scenario,
+            folder,
+            fake: script.is_some(),
+        };
         std::fs::create_dir(b.at("home"))?;
         std::fs::create_dir_all(b.project())?;
         let mut config = toml_edit::DocumentMut::new();
         config["projects"]["root"] = toml_edit::value(crate::paths::display(&b.at("projects")));
         std::fs::write(b.at("home").join("config.toml"), config.to_string())?;
-        // Git starts no upkeep that would outlive the run.
-        let git = "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n";
+        // Git starts no upkeep that would outlive the run, and the Builder's
+        // commits need an author.
+        let git = "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n\
+                   [user]\n\tname = hall bench\n\temail = bench@hallmark.invalid\n";
         std::fs::write(b.at("gitconfig"), git)?;
         std::fs::write(b.at("ignore"), "")?;
-        let script = serde_json::to_string(&script)
-            .map_err(|e| HallError::internal(format!("the script doesn't serialize: {e}")))?;
-        std::fs::write(b.at("script.json"), script)?;
+        if let Some(script) = script {
+            let script = serde_json::to_string(&script)
+                .map_err(|e| HallError::internal(format!("the script doesn't serialize: {e}")))?;
+            std::fs::write(b.at("script.json"), script)?;
+        }
         Ok(b)
     }
 
@@ -249,13 +347,15 @@ impl Bench {
         self.at("projects").join(&self.scenario.project)
     }
 
-    /// Runs `hall <args>` as a person would, in the empty folder, and
-    /// returns its reply, or why it failed. It sees none of the person's
+    fn journal(&self) -> Hall {
+        Hall::new(&self.project().join(".git"))
+    }
+
+    /// `program` in the project's folder. It sees none of the person's
     /// `HALL_*` and `GIT_*` variables, which name their home, their
     /// repository or an agent's role, only the bench's own.
-    fn hall(&self, args: &[&str]) -> CommandReply {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut cmd = crate::process::command(exe);
+    fn command(&self, program: impl AsRef<OsStr>) -> std::process::Command {
+        let mut cmd = crate::process::command(program);
         for (k, _) in std::env::vars_os() {
             let name = k.to_string_lossy();
             if name.starts_with("HALL_") || name.starts_with("GIT_") {
@@ -265,14 +365,19 @@ impl Bench {
         for k in crate::web::SCRUB {
             cmd.env_remove(k);
         }
-        let mut runner = std::ffi::OsString::from("fake:");
-        runner.push(self.at("script.json"));
-        let out = cmd
-            .args(args)
-            .arg("--json")
-            .current_dir(self.project())
+        if self.fake {
+            let mut runner = std::ffi::OsString::from("fake:");
+            runner.push(self.at("script.json"));
+            cmd.env("HALL_RUNNER", runner);
+        } else if let Some(claude) = std::env::var_os("HALL_CLAUDE") {
+            cmd.env("HALL_CLAUDE", claude);
+        }
+        // The Builder leaves an item alone in its first minute, in case a
+        // session joins it. None does here.
+        let now = Timestamp::now() + SignedDuration::from_mins(2);
+        cmd.current_dir(self.project())
             .stdin(std::process::Stdio::null())
-            .env("HALL_RUNNER", runner)
+            .env("HALL_WORKER_NOW", now.to_string())
             .env("HALL_HOME", self.at("home"))
             .env("HALL_ENGINE_HOME", self.at("engines"))
             .env("HALL_NOTIFY_LOG", self.at("notify.log"))
@@ -282,11 +387,25 @@ impl Bench {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "core.excludesFile")
-            .env("GIT_CONFIG_VALUE_0", self.at("ignore"))
+            .env("GIT_CONFIG_VALUE_0", self.at("ignore"));
+        cmd
+    }
+
+    /// Runs `hall <args>` as a person would, and returns its reply, or why
+    /// it failed.
+    fn hall(&self, args: &[&str]) -> CommandReply {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let out = self
+            .command(exe)
+            .args(args)
+            .arg("--json")
             .output()
             .map_err(|e| format!("could not run hall: {e}"))?;
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         if out.status.success() && reply.is_object() {
+            if cfg!(windows) && self.fake && args.starts_with(&["project", "new"]) {
+                self.require_sandbox().map_err(|e| e.to_string())?;
+            }
             return Ok(reply);
         }
         Err(match reply["error"]["message"].as_str() {
@@ -300,8 +419,80 @@ impl Bench {
         })
     }
 
-    /// The idea becomes a project, a plan and its items. Returns the step
-    /// that didn't get done, if one didn't.
+    /// Native Windows has no command sandbox unless the project requires
+    /// one, and without it no foundation is built (ADR 0109). The fake
+    /// runner starts no agent to confine, so there the project requires one.
+    fn require_sandbox(&self) -> Result<()> {
+        let path = self.project().join(crate::config::FILE_NAME);
+        let mut config: toml_edit::DocumentMut = std::fs::read_to_string(&path)?
+            .parse()
+            .map_err(|e| HallError::internal(format!("the project's config: {e}")))?;
+        config["sandbox"]["mode"] = toml_edit::value("required");
+        std::fs::write(&path, config.to_string())?;
+        let out = self
+            .command("git")
+            .args(["commit", "--quiet", "--all", "-m", "chore: a sandbox"])
+            .output()?;
+        if !out.status.success() {
+            let why = clip(&String::from_utf8_lossy(&out.stderr), 300);
+            return Err(HallError::internal(format!("git commit: {why}")));
+        }
+        Ok(())
+    }
+
+    /// [`Bench::hall`] on a real engine, under the review budget of the
+    /// repository it was started in: a command that may start a run is
+    /// refused once a cap is reached, and what it spent is booked there
+    /// before the next one.
+    fn metered(
+        &self,
+        person: &Repo,
+        booked: &RefCell<BTreeMap<PathBuf, usize>>,
+        args: &[&str],
+    ) -> CommandReply {
+        let spends = matches!(
+            args,
+            ["project", ..] | [.., "builder" | "assayer" | "fixer"]
+        );
+        if spends {
+            crate::budget::check(person, None, ROLE).map_err(|stop| stop.reason)?;
+        }
+        let reply = self.hall(args);
+        self.book(person, &mut booked.borrow_mut())
+            .map_err(|e| format!("its usage could not be booked: {e}"))?;
+        reply
+    }
+
+    /// Records in `person`'s journal the usage that the project's journals
+    /// have beyond `booked`, the number already recorded from each.
+    fn book(&self, person: &Repo, booked: &mut BTreeMap<PathBuf, usize>) -> Result<()> {
+        let hall = self.journal();
+        if !hall.exists() {
+            return Ok(());
+        }
+        for (_, journal) in hall.journal_files()? {
+            let done = booked.entry(journal.clone()).or_default();
+            let usage = hall.read(&journal)?.into_iter().filter_map(|e| match e.body {
+                Body::Usage(u) => Some(u),
+                _ => None,
+            });
+            for u in usage.skip(*done) {
+                let u = Usage {
+                    role: ROLE.into(),
+                    room: Role::Reviewer.room().into(),
+                    ..u
+                };
+                let event = Event::new(ROLE, None, Body::Usage(u));
+                person.hall.append(&person.hall.repo_events(), &event)?;
+                *done += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// The idea becomes a project, a plan and its items, and the first two
+    /// of them, the foundation and a story, are built, reviewed and merged.
+    /// Returns the step that didn't get done, if one didn't.
     fn run(&self, hall: impl Fn(&[&str]) -> CommandReply) -> Option<Stopped> {
         let stop = |step: &str, why: String| {
             Some(Stopped {
@@ -329,18 +520,86 @@ impl Bench {
             .flatten()
             .filter_map(|s| s["question"]["text"].as_str())
             .collect();
-        if asked.is_empty() {
-            return None;
+        if !asked.is_empty() {
+            return stop(
+                "apply",
+                format!("a person has to answer: {}", asked.join(" ")),
+            );
         }
-        stop(
-            "apply",
-            format!("a person has to answer: {}", asked.join(" ")),
-        )
+        let story = match self
+            .deliver("foundation", &hall)
+            .and_then(|_| self.deliver("story", &hall))
+        {
+            Ok(id) => id.to_string(),
+            Err(stopped) => return Some(stopped),
+        };
+        let accepted = hall(&["accept", &story, "--note", "The benchmark's scenario ends"]);
+        accepted.err().and_then(|why| stop("accept", why))
+    }
+
+    /// The autopilot starts the next item, and the worker it waits for gets
+    /// a pass until it is merged. `which` names it in the step that stops.
+    fn deliver(
+        &self,
+        which: &str,
+        hall: &impl Fn(&[&str]) -> CommandReply,
+    ) -> std::result::Result<ItemId, Stopped> {
+        let stop = |step: &str, why: String| Stopped {
+            step: format!("{which} {step}"),
+            why,
+        };
+        let journal = self.journal();
+        let did = pass(hall, "autopilot").map_err(|why| stop("start", why))?;
+        let started = || -> Result<Option<ItemId>> {
+            for id in journal.item_ids()? {
+                let state = journal.load_item(id)?.state;
+                if state != State::Backlog && !state.is_terminal() {
+                    return Ok(Some(id));
+                }
+            }
+            Ok(None)
+        };
+        let id = started()
+            .map_err(|e| stop("start", e.to_string()))?
+            .ok_or_else(|| {
+                let none = || "no item of the backlog can start".into();
+                stop("start", did.unwrap_or_else(none))
+            })?;
+        let mut step = "build";
+        for _ in 0..PASSES {
+            let item = journal
+                .load_item(id)
+                .map_err(|e| stop(step, e.to_string()))?;
+            let worker;
+            (step, worker) = match item.state {
+                State::Closed if item.delivered.as_deref() == Some("merged") => return Ok(id),
+                State::Development => ("build", "builder"),
+                State::Checks | State::Review => ("review", "assayer"),
+                State::Fixing => ("review", "fixer"),
+                State::Hallmarked => ("merge", "shipper"),
+                State::AwaitingYou => {
+                    let why = format!("{id} waits for a person to send it to review");
+                    return Err(stop("build", why));
+                }
+                State::Escalated => {
+                    let why = item.escalation.unwrap_or_default();
+                    return Err(stop("review", format!("{id} waits for a person: {why}")));
+                }
+                s => return Err(stop("merge", format!("{id} is {s}, and not merged"))),
+            };
+            if let Some(hold) = item.hold {
+                return Err(stop(step, format!("{id} is held: {}", hold.reason)));
+            }
+            if pass(hall, worker).map_err(|why| stop(step, why))?.is_none() {
+                return Err(stop(step, format!("the {worker} leaves {id} alone")));
+            }
+        }
+        Err(stop(step, format!("{id} isn't done after {PASSES} passes")))
     }
 
     /// Scores the project from its journal, however far the scenario got.
     fn report(&self, stopped: Option<Stopped>, wall_ms: u64) -> Result<BenchOut> {
-        let hall = Hall::new(&self.project().join(".git"));
+        let hall = self.journal();
         let mut cost_usd = 0.0;
         let mut stepped_in = 0;
         let mut made = Made::default();
@@ -350,10 +609,11 @@ impl Bench {
             }
             for (_, journal) in hall.journal_files()? {
                 let events = hall.read(&journal)?;
-                let asked = |e: &&crate::event::Event| matches!(e.body, Body::Question { .. });
+                let asked = |e: &&Event| matches!(e.body, Body::Question { .. });
                 stepped_in += events.iter().filter(asked).count() as u32;
             }
             made = Made::read(&hall)?;
+            stepped_in += made.items.iter().filter(|i| i.waits).count() as u32;
         }
         let checks: Vec<CheckOut> = self
             .scenario
@@ -380,6 +640,25 @@ impl Bench {
     }
 }
 
+/// One pass of `worker`: what it did, None when it had nothing to do, or why
+/// it can't go on.
+fn pass(
+    hall: &impl Fn(&[&str]) -> CommandReply,
+    worker: &str,
+) -> std::result::Result<Option<String>, String> {
+    let reply = hall(&["daemon", "run", "--once", "--only", worker])?;
+    let step = &reply["steps"][0];
+    let text = |k: &str| step[k].as_str().unwrap_or_default().to_string();
+    if step["error"].is_string() {
+        return Err(text("error"));
+    }
+    match step["progress"].as_str() {
+        Some("worked") => Ok(Some(text("what"))),
+        Some("pause") => Err(text("reason")),
+        _ => Ok(None),
+    }
+}
+
 /// What the scenario made: its items, and which one is the foundation.
 #[derive(Default)]
 struct Made {
@@ -391,9 +670,12 @@ struct Made {
 struct MadeItem {
     id: ItemId,
     title: String,
-    state: State,
     after: Vec<ItemId>,
     criteria: Vec<String>,
+    merged: bool,
+    accepted: bool,
+    /// It stopped until a person does something.
+    waits: bool,
 }
 
 impl Made {
@@ -404,9 +686,12 @@ impl Made {
             items.push(MadeItem {
                 id,
                 title: item.title,
-                state: item.state,
                 after: item.after,
                 criteria: criteria_of(&hall.read_item(id)?),
+                merged: item.delivered.as_deref() == Some("merged"),
+                accepted: item.accepted.is_some(),
+                waits: item.hold.is_some()
+                    || matches!(item.state, State::AwaitingYou | State::Escalated),
             });
         }
         let foundation = plans::all(hall).iter().find_map(foundation);
@@ -438,11 +723,8 @@ impl Made {
                     .map(|ids| format!("out of order: {ids}"))
             }
             Rule::Backlog { at_least } => {
-                let n = self
-                    .items
-                    .iter()
-                    .filter(|i| i.state == State::Backlog)
-                    .count();
+                // Each one went there first, whatever became of it since.
+                let n = self.items.len();
                 (n < *at_least).then(|| format!("it has {n}, not {at_least} or more"))
             }
             Rule::Criteria => named(&|i| i.criteria.is_empty()).map(|ids| format!("none in {ids}")),
@@ -453,6 +735,15 @@ impl Made {
                 };
                 (!self.items.iter().any(says))
                     .then(|| format!("no item says any of: {}", wordings.join(" | ")))
+            }
+            Rule::FoundationMerged => {
+                let merged = |i: &MadeItem| Some(i.id) == self.foundation && i.merged;
+                (!self.items.iter().any(merged)).then(|| "it isn't on the base".into())
+            }
+            Rule::StoryAccepted => {
+                let accepted =
+                    |i: &MadeItem| Some(i.id) != self.foundation && i.merged && i.accepted;
+                (!self.items.iter().any(accepted)).then(|| "no story is".into())
             }
         }
     }
@@ -475,7 +766,7 @@ mod tests {
         use serde_json::json;
 
         let scenario = set().unwrap().scenarios.remove(0);
-        let b = Bench::create(scenario, FakeScript::default()).unwrap();
+        let b = Bench::create(scenario, Some(FakeScript::default())).unwrap();
         let checks: Vec<_> = b
             .scenario
             .checks
@@ -504,6 +795,117 @@ mod tests {
         }
     }
 
+    /// Every step after the plan, on two items whose journals the commands
+    /// move on, stopped in turn by a command that fails or by one that does
+    /// nothing.
+    #[test]
+    fn a_stop_is_named_at_every_step_after_the_plan() {
+        use serde_json::json;
+
+        let steps = [
+            ("foundation start", "autopilot", 0),
+            ("foundation build", "builder", 0),
+            ("foundation review", "assayer", 0),
+            ("foundation merge", "shipper", 0),
+            ("story start", "autopilot", 1),
+            ("story build", "builder", 1),
+            ("story review", "assayer", 3),
+            ("story merge", "shipper", 1),
+            ("accept", "accept", 0),
+        ];
+        let sha = "a".repeat(40);
+        // Stops at the `at`th call of `broken`: with an error, or idle.
+        let scenario = |broken: &str, at: usize, idle: bool| {
+            let b = Bench::create(
+                set().unwrap().scenarios.remove(0),
+                Some(FakeScript::default()),
+            )
+            .unwrap();
+            let journal = b.journal();
+            let add = |id: u32, body: Value| {
+                let mut e = json!({"v": 1, "t": Timestamp::now(), "actor": "t",
+                                   "item": ItemId(id).to_string()});
+                e.as_object_mut()
+                    .unwrap()
+                    .extend(body.as_object().unwrap().clone());
+                let e: Event = serde_json::from_value(e).unwrap();
+                journal.append_item(ItemId(id), &e).unwrap();
+            };
+            let calls = RefCell::new(BTreeMap::<String, usize>::new());
+            let item = std::cell::Cell::new(0);
+            b.run(|args| {
+                let name = match args {
+                    ["accept", ..] => "accept",
+                    _ => args[args.len() - 1],
+                };
+                let mut calls = calls.borrow_mut();
+                let n = calls.entry(name.into()).or_default();
+                *n += 1;
+                if name == broken && *n == at + 1 {
+                    return match idle {
+                        true => Ok(json!({"steps": [{"progress": "idle"}]})),
+                        false => Err("it broke".into()),
+                    };
+                }
+                let id = item.get();
+                match name {
+                    "autopilot" => {
+                        item.set(id + 1);
+                        add(
+                            id + 1,
+                            json!({"event": "started", "branch": "b", "worktree": "/w",
+                                   "base": "main", "reason": "next"}),
+                        );
+                    }
+                    "builder" => add(id, json!({"event": "ready", "sha": sha, "round": 1})),
+                    "assayer" if *n % 2 == 1 => add(
+                        id,
+                        json!({"event": "checks", "sha": sha, "round": 1, "passed": true}),
+                    ),
+                    "assayer" => {
+                        add(
+                            id,
+                            json!({"event": "verdict", "sha": sha, "round": 1,
+                                   "verdict": "approve", "summary": ""}),
+                        );
+                        add(id, json!({"event": "hallmarked", "sha": sha, "round": 1}));
+                    }
+                    "shipper" => {
+                        add(
+                            id,
+                            json!({"event": "merged_locally", "sha": sha, "base": "main"}),
+                        );
+                        add(id, json!({"event": "shipped", "sha": sha}));
+                    }
+                    "accept" => assert_eq!(args[1], "H-0002"),
+                    "P1" => {
+                        for id in [1, 2] {
+                            add(
+                                id,
+                                json!({"event": "created", "title": "T", "branch": "",
+                                       "worktree": "", "base": "main", "backlog": {}}),
+                            );
+                        }
+                        return Ok(json!({"plan": {"stories": []}}));
+                    }
+                    _ => return Ok(json!({"plan": {"id": "P1"}})),
+                }
+                Ok(json!({"steps": [{"progress": "worked", "what": name}]}))
+            })
+        };
+        let stopped = scenario("nothing", 0, false).map(|s| (s.step, s.why));
+        assert_eq!(stopped, None);
+        for (step, broken, at) in steps {
+            let stopped = scenario(broken, at, false).expect(step);
+            assert_eq!((stopped.step.as_str(), &*stopped.why), (step, "it broke"));
+            if broken != "accept" {
+                let stopped = scenario(broken, at, true).expect(step);
+                assert_eq!(stopped.step, step);
+                assert!(!stopped.why.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn the_set_is_consistent() {
         let set = set().unwrap();
@@ -527,7 +929,9 @@ mod tests {
         let item = |n: u32, after: &[u32], criteria: &[&str]| MadeItem {
             id: ItemId(n),
             title: format!("Story {n}"),
-            state: State::Backlog,
+            merged: false,
+            accepted: false,
+            waits: false,
             after: after.iter().map(|n| ItemId(*n)).collect(),
             criteria: criteria.iter().map(|c| c.to_string()).collect(),
         };
@@ -542,7 +946,17 @@ mod tests {
             let why = made.fails(&rule).unwrap();
             assert!(why.ends_with(" H-0003 \"Story 3\""), "{why}");
         }
+        // Accepting the foundation is not accepting a story.
+        made.items[0].merged = true;
+        made.items[0].accepted = true;
+        assert_eq!(made.fails(&Rule::FoundationMerged), None);
+        assert!(made.fails(&Rule::StoryAccepted).is_some());
+        made.items[1].accepted = true;
+        assert!(made.fails(&Rule::StoryAccepted).is_some(), "not merged");
+        made.items[1].merged = true;
+        assert_eq!(made.fails(&Rule::StoryAccepted), None);
         made.foundation = None;
+        assert!(made.fails(&Rule::FoundationMerged).is_some());
         assert!(made.fails(&Rule::FoundationFirst).is_some());
         // Nothing made passes nothing.
         let none = Made::default();

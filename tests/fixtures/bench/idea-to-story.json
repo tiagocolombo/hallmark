@@ -45,6 +45,33 @@
           }
         ]
       }
+    },
+    {
+      "role": "architect",
+      "cost_usd": 0.01,
+      "structured": {
+        "stack": "Plain HTML",
+        "note": "## Why\n\nA family's recipes fit on a page, with nothing to install.",
+        "registries": []
+      }
+    },
+    { "role": "builder", "cost_usd": 0.2 },
+    {
+      "role": "reviewer",
+      "cost_usd": 0.1,
+      "structured": {
+        "summary": "The page is there and its test runs.",
+        "findings": [], "prior": [], "learnings": []
+      }
+    },
+    { "role": "builder", "cost_usd": 0.15 },
+    {
+      "role": "reviewer",
+      "cost_usd": 0.1,
+      "structured": {
+        "summary": "A recipe can be added and found again.",
+        "findings": [], "prior": [], "learnings": []
+      }
     }
   ]
 }
