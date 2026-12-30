@@ -170,21 +170,20 @@ fn stderr_is_kept_next_to_its_stream() {
 #[test]
 fn a_run_stopped_before_its_result_line_is_charged_from_its_stream() {
     use hallmark::event::Body;
+    use hallmark::runner::Failure;
     use std::os::unix::fs::PermissionsExt;
     let env = Env::initialized();
     let (id, wt) = env.new_item("Usage page");
     let bin = env.root.join("claude");
-    std::fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\nhead -n 12 '{}'\nexec sleep 50\n",
-            crate::common::p(Path::new(&format!(
-                "{}/tests/fixtures/claude/stream.jsonl",
-                env!("CARGO_MANIFEST_DIR")
-            )))
-        ),
-    )
-    .unwrap();
+    // Prepare the partial stream before the timeout starts. The shell builtin
+    // can emit it immediately without waiting for another process to start.
+    let partial: String = include_str!("fixtures/claude/stream.jsonl")
+        .split_inclusive('\n')
+        .take(12)
+        .collect();
+    let quoted = hallmark::commands::new::shell_quote(&partial);
+    let script = format!("#!/bin/sh\nprintf '%s' {quoted}\nexec sleep 50\n");
+    std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let runner = hallmark::runner::ClaudeRunner {
         bin: bin.to_string_lossy().into_owned(),
@@ -192,9 +191,15 @@ fn a_run_stopped_before_its_result_line_is_charged_from_its_stream() {
     let repo = Repo::discover(&env.repo).unwrap();
     let item: ItemId = id.parse().unwrap();
     let mut req = reviewer(&wt);
-    req.timeout_secs = 1;
+    // The deadline includes shell startup and piping the 100 KiB fixture
+    // while the rest of the suite may be running in parallel.
+    req.timeout_secs = 3;
     let out = run_metered(&repo, &runner, Some(item), &req).unwrap();
-    assert!(matches!(out, Metered::Failed { .. }), "{out:?}");
+    let Metered::Failed { outcome, .. } = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(outcome.failure, Some(Failure::Timeout));
+    assert_eq!(outcome.raw, partial);
     let usage: Vec<_> = repo
         .hall
         .read_item(item)
