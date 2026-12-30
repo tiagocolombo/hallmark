@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.94](https://github.com/tiagocolombo/hallmark/compare/v0.3.93...v0.3.94) - 2026-12-30
+
+### Added
+
+- Bench through to an accepted story, in CI ([#343](https://github.com/tiagocolombo/hallmark/pull/343))
+
 ## [0.3.93](https://github.com/tiagocolombo/hallmark/compare/v0.3.92...v0.3.93) - 2026-12-30
 
 ### Fixed
