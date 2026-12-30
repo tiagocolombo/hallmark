@@ -332,7 +332,8 @@ const ABOUT = {
 async function checkEngines(name) {
   const repo = SU.repo;
   const key = name || '*';
-  if (SU.checking.has(key)) return;
+  // A named result can only update existing cards after a full check.
+  if ((name && !SU.checks) || SU.checking.has(key)) return;
   SU.checking.add(key);
   const checking = SU.checking;
   const r = await hall(['engines', 'check', ...(name ? [name] : [])]);
@@ -344,7 +345,7 @@ async function checkEngines(name) {
   } else {
     SU.checkErr = null;
     const got = (r.reply && r.reply.checks) || [];
-    SU.checks = name ? (SU.checks || []).map((c) => got.find((g) => g.name === c.name) || c) : got;
+    SU.checks = name ? SU.checks.map((c) => got.find((g) => g.name === c.name) || c) : got;
     SU.at = Date.now();
   }
   if (route()[0] === 'settings') await draw(true);
@@ -585,6 +586,9 @@ async function systemStep() {
   const dm = daemon.reply || {};
   const paused = dm.state && dm.state.paused;
   const checks = (doctor.reply && doctor.reply.checks) || [];
+  // Keep setup on the Fix it path so it refreshes both System and Engines.
+  const repairs = new Set(checks.map(c => c.fix).filter(cmd => cmd?.startsWith('hall setup ') && runnable(cmd)));
+  const next = (doctor.reply?.next || []).filter(a => !repairs.has(typeof a === 'string' ? a : a.command));
   const exts = (ext.reply && ext.reply.extensions) || [];
   return `<section class="card"><h2>Daemon</h2><p class="small muted" style="margin:0">The background program that reviews, fixes and ships.</p>
       <div class="row"><span class="dot ${dm.running ? (paused ? 'warn' : 'ok') : 'stop'}"></span><b>${dm.running ? (paused ? 'Paused' : 'Running') : 'Stopped'}</b>
@@ -599,7 +603,7 @@ async function systemStep() {
         <span style="color:var(${c.ok ? '--ok' : '--stop'})">${c.ok ? '✓' : '✗'}</span>
         <div><b>${esc(c.name)}</b> <span class="muted">${esc(c.detail)}</span>
         ${c.fix ? `<div class="row" style="margin-top:4px">${runnable(c.fix) ? `<button type="button" class="btn sm" data-fix="${esc(c.fix)}">Fix it</button>` : ''}<code>${esc(c.fix)}</code></div>` : ''}</div></div>`).join('')}
-      ${doctor.reply && doctor.reply.healthy === false ? `<div class="row">${actions(doctor.reply.next, { sm: true })}</div>` : ''}</section>
+      ${doctor.reply && doctor.reply.healthy === false ? `<div class="row">${actions(next, { sm: true })}</div>` : ''}</section>
     <section class="card"><h2>Extensions</h2>${exts.map((x) => `<div class="small"><b>${esc(x.name)}</b> · ${esc(x.credit)}</div>
       <div class="row">${(x.roles || []).map((r) => `<label class="check small"><input type="checkbox" ${r.on ? 'checked' : ''}
         data-toggle="${esc(command(['extensions', r.on ? 'disable' : 'enable', x.id, '--role', r.role]))}">${esc(r.role)}</label>`).join('')}</div>`).join('') || '<div class="empty">None.</div>'}</section>

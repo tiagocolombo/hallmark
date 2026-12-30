@@ -1127,7 +1127,9 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
 
     let js = include_str!("../src/web/assets/settings.js");
     let app = include_str!("../src/web/assets/app.js");
-    let web = &app[app.find("const WEB =").unwrap()..app.find("const READERS =").unwrap()];
+    let web = &app[app.find("const WEB =").unwrap()..app.find("function readToken(").unwrap()];
+    let actions =
+        &app[app.find("function actions(").unwrap()..app.find("const copyable =").unwrap()];
     let predicates =
         &app[app.find("function split(cmd)").unwrap()..app.find("function toast(").unwrap()];
     // No per-setting Save buttons remain.
@@ -1166,7 +1168,6 @@ const calls = [];
 let nextError = null;
 global.S = {{ repo: 'r', running: 0, hash: null }};
 global.esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
-global.cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 global.usd = (n) => '$' + Number(n || 0).toFixed(2);
 global.ago = () => 'just now';
 global.clock = () => '12:00';
@@ -1174,7 +1175,7 @@ global.copyable = (c) => `<code>${{c}}</code>`;
 global.head = (a, b) => `${{a}}:${{b}}`;
 global.failure = () => '';
 global.toast = () => {{}};
-global.actions = () => '';
+{actions}
 {web}
 {predicates}
 global.command = (a) => a.join(' ');
@@ -1356,21 +1357,49 @@ global.hall = async (args) => {{
   await tick();
   assert.deepEqual(checksRun(), [['engines', 'check']]);
   assert.equal(checkOf('codex').integration.ok, false);
+  // Keep a stale Codex check and another engine's setup in flight across repair.
+  let releaseCheck, releaseSetup;
+  const checkingHall = global.hall;
+  global.hall = async (args) => {{
+    const result = await checkingHall(args);
+    if (args.join(' ') === 'engines check codex') await new Promise(resolve => releaseCheck = resolve);
+    if (args.join(' ') === 'setup gemini') await new Promise(resolve => releaseSetup = resolve);
+    return result;
+  }};
+  SU.checks.push({{ ...integrationCard('missing', ''), name: 'gemini' }});
+  SU.checkErr = 'previous check failed';
+  SU.setupErr.codex = 'previous setup failed';
+  const pendingSetup = setupEngine('gemini');
+  const stale = checkEngines('codex');
+  await tick();
   await settings('system');
   calls.length = 0;
   global.run = async (cmd) => {{ calls.push(['run', cmd]); return {{ reply: {{}} }}; }};
   const allowed = ['claude', 'antigravity', 'codex', 'gemini', 'opencode'].map(e => 'hall setup ' + e);
   const refused = ['hall setup', 'hall setup other', 'hall setup codex --dry-run'];
-  SU.doctor = {{reply: {{checks: [...allowed, ...refused].map(fix => ({{fix}}))}}}};
-  const buttons = [...(await systemStep()).matchAll(/data-fix="([^"]+)">Fix it/g)].map(m => m[1]);
+  SU.doctor = {{reply: {{healthy: false, checks: [...allowed, ...refused].map(fix => ({{fix}})),
+    next: ['hall setup codex', 'hall reindex']}}}};
+  const system = await systemStep();
+  const buttons = [...system.matchAll(/data-fix="([^"]+)">Fix it/g)].map(m => m[1]);
   assert.deepEqual(buttons, allowed);
+  assert.match(system, /data-run="hall reindex" title="hall reindex"/);
+  assert.doesNotMatch(system, /data-run="hall setup codex"/);
   calls.length = 0;
   const fix = () => fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fix: buttons[2] }} }}) }} }});
   await fix();
   assert.deepEqual(took(), [['run', 'hall setup codex'], ['doctor']]);
   repaired = true;
   assert.equal(SU.checks, null);
+  assert.equal(SU.checkErr, null);
+  assert.equal(SU.setupErr.codex, undefined);
   assert.deepEqual(SU.doctor, {{ reply: {{}} }});
+  releaseCheck();
+  await stale;
+  assert.equal(SU.checks, null, 'stale check restored missing hooks');
+  releaseSetup();
+  await pendingSetup;
+  assert.equal(SU.checks, null, 'named refresh populated an invalidated cache');
+  global.hall = checkingHall;
   global.run = async () => ({{ error: {{ message: 'no' }} }});
   await fix();
   assert.deepEqual(took(), []);
