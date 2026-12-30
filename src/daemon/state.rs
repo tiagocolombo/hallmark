@@ -88,6 +88,23 @@ pub fn path() -> PathBuf {
     dir().join("state.json")
 }
 
+/// Old loops discard unknown state fields. Keep the waiting child's pid
+/// separately, changing it only under state.lock.
+pub(crate) fn replacement() -> PathBuf {
+    dir().join("replacement")
+}
+
+pub(crate) fn awaiting_replacement() -> bool {
+    std::fs::read_to_string(replacement()).is_ok_and(|p| p == std::process::id().to_string())
+}
+
+pub(crate) fn cancel_replacement() -> Result<()> {
+    match std::fs::remove_file(replacement()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Held by the running loop for its whole life.
 pub fn lock_path() -> PathBuf {
     dir().join("daemon.lock")

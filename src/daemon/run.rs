@@ -48,8 +48,15 @@ pub struct Options {
 /// minutes by default.
 const LOGIN_CHECK_POLLS: u32 = 60;
 
-/// Looks at the login service, repairs a broken one and logs what was wrong,
-/// once per news. Does nothing when start at login is off (ADR 0110).
+fn login_if_due(last: &mut Option<Instant>, now: Instant, poll: Duration, inspect: impl FnOnce()) {
+    if last.is_none_or(|t| now.duration_since(t) >= poll.saturating_mul(LOGIN_CHECK_POLLS)) {
+        inspect();
+        *last = Some(now);
+    }
+}
+
+/// Looks at the login service, repairs a broken one and logs what was wrong.
+/// Deduplicate persistent diagnostics, but log every repair (ADR 0110).
 fn check_login(said: &mut Option<String>) {
     use super::service::{self, Login};
     if !service::turned_on() {
@@ -57,9 +64,12 @@ fn check_login(said: &mut Option<String>) {
     }
     let news = match service::check() {
         Ok(Login::Absent | Login::LeftAlone(_) | Login::Healthy(_)) => None,
-        Ok(Login::Repaired { faults, program }) => Some(format!(
-            "repaired the login service: it named {faults}; it runs {program} now"
-        )),
+        Ok(Login::Repaired { faults, program }) => {
+            log(&format!(
+                "repaired the login service: it named {faults}; it runs {program} now"
+            ));
+            None
+        }
         Ok(Login::Faulty { faults, why }) => Some(format!(
             "the login service names {faults}; not repaired: {why}"
         )),
@@ -197,15 +207,23 @@ impl Ctl {
 /// Runs passes until `hall daemon stop`. Returns the final state.
 pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     let raised = raise_open_files();
+    // Synchronize with the updater publishing the waiting child's pid.
+    // A legacy loop may still be draining long after the updater exits.
+    if opts.restart && state::update(|_| state::awaiting_replacement())? {
+        while state::instance_running() && state::awaiting_replacement() {
+            super::nap(Duration::from_millis(200));
+        }
+    }
     let lock = acquire()?;
     let pid = std::process::id();
     let started = Timestamp::now();
-    let called_off = state::update(|s| {
+    let called_off = state::update(|s| -> Result<_> {
         // Whoever starts the loop takes the request, so it starts only one.
-        let asked = s.restart.take().is_some();
-        if opts.restart && !(asked && s.wanted) {
-            return Some(s.clone());
+        if opts.restart && !(state::awaiting_replacement() || (s.restart.is_some() && s.wanted)) {
+            return Ok(Some(s.clone()));
         }
+        state::cancel_replacement()?;
+        s.restart = None;
         s.pid = pid;
         s.started_at = Some(started);
         s.heartbeat = Some(started);
@@ -213,8 +231,8 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
         s.stopped_at = None;
         s.current = None;
         s.passes = 0;
-        None
-    })?;
+        Ok(None)
+    })??;
     if let Some(st) = called_off {
         log("the restart was withdrawn: not starting");
         return Ok(st);
@@ -256,9 +274,10 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     let mut login_said = None;
     loop {
         ctl.check();
-        if !ctl.stop && login_checked.is_none_or(|t| t.elapsed() >= opts.poll * LOGIN_CHECK_POLLS) {
-            check_login(&mut login_said);
-            login_checked = Some(Instant::now());
+        if !ctl.stop {
+            login_if_due(&mut login_checked, Instant::now(), opts.poll, || {
+                check_login(&mut login_said);
+            });
         }
         // The registry and each repo's [parallel] are read again every poll
         // interval, so a repo added with `hall init` joins without a restart.
@@ -569,6 +588,24 @@ fn progress_lines(o: &Outcome) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_check_cadence() {
+        let start = Instant::now();
+        let mut last = None;
+        let mut reads = 0;
+        for second in 0..=600 {
+            login_if_due(
+                &mut last,
+                start + Duration::from_secs(second),
+                DEFAULT_POLL,
+                || {
+                    reads += 1;
+                },
+            );
+            assert_eq!(reads, 1 + second / 300);
+        }
+    }
 
     /// A login service's 256 open files are raised, up to the hard limit.
     #[allow(clippy::unnecessary_cast)]

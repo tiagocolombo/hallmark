@@ -29,7 +29,7 @@ use serde::Serialize;
 use crate::error::{ErrorCode, HallError, Result};
 
 use super::service_file::{Format, Named};
-use super::{state, targets};
+use super::state;
 
 pub const LABEL: &str = "dev.hallmark.daemon";
 
@@ -72,12 +72,36 @@ fn fake_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The account's service outlives the shell's XDG_DATA_HOME override.
+fn owner_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let data = dirs::home_dir()?.join(".local/share");
+    #[cfg(not(target_os = "linux"))]
+    let data = dirs::data_dir()?;
+    Some(data.join("hallmark"))
+}
+
+fn same_home(home: &Path, own: &Path) -> bool {
+    if !home.is_absolute() || !own.is_absolute() {
+        return false;
+    }
+    // An exact default may not have been created yet. For aliases let
+    // the filesystem resolve symlinks before any following parent.
+    home == own
+        || matches!(
+            (dunce::canonicalize(home), dunce::canonicalize(own)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
 /// Why this hall must leave the person's login service alone, not even
 /// reading it; `None` when it may touch it.
 fn refusal() -> Option<String> {
-    let own = crate::repo::default_user_dir();
+    let Some(own) = owner_dir() else {
+        return Some("could not verify your data directory".into());
+    };
     let home = crate::repo::user_dir();
-    if !targets::same(&home, &own) {
+    if !same_home(&home, &own) {
         return Some(format!(
             "this hall uses another home ({}), not yours ({})",
             crate::paths::display(&home),
@@ -90,9 +114,10 @@ fn refusal() -> Option<String> {
         }
         // Another HOME moves the default home too, but launchd and systemd
         // would still be the person's.
-        if let (Some(account), Some(env)) = (account_home(), dirs::home_dir())
-            && !targets::same(&account, &env)
-        {
+        let (Some(account), Some(env)) = (account_home(), dirs::home_dir()) else {
+            return Some("could not verify your home directory".into());
+        };
+        if !same_home(&account, &env) {
             return Some(format!(
                 "this hall runs with another home directory ({}), not yours ({})",
                 crate::paths::display(&env),
@@ -140,7 +165,7 @@ fn account_home() -> Option<PathBuf> {
 /// Windows asks the system for the home directory, never the environment.
 #[cfg(not(unix))]
 fn account_home() -> Option<PathBuf> {
-    None
+    dirs::home_dir()
 }
 
 /// The checkout `exe` was built in, and whether that is a linked worktree;
@@ -175,7 +200,10 @@ fn args() -> Vec<String> {
 }
 
 fn env() -> Vec<(String, String)> {
-    let home = crate::repo::user_dir().to_string_lossy().into_owned();
+    let home = owner_dir()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     PASS_ENV
         .iter()
         .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
@@ -283,11 +311,15 @@ pub fn installed() -> Result<bool> {
     }
 }
 
-/// A note in the daemon directory that `--at-login` was used: start at
-/// login is turned on. Dry runs use it as their whole record, so start/stop
-/// stay idempotent in tests too.
+/// Simulations have their own consent, never the account's repair opt-in.
 fn installed_marker() -> PathBuf {
-    state::dir().join("at-login")
+    if dry_run() {
+        return state::dir().join("at-login.dry");
+    }
+    match fake_dir() {
+        Some(dir) => dir.join("at-login.fake"),
+        None => state::dir().join("at-login"),
+    }
 }
 
 pub fn turned_on() -> bool {
@@ -429,7 +461,8 @@ fn look() -> Result<Login> {
     let Some(named) = Format::native().parse(&bytes) else {
         return Err(failed("read", "its definition doesn't say what it runs"));
     };
-    let faults = faults(&named, &crate::repo::default_user_dir());
+    let own = owner_dir().ok_or_else(|| failed("read", "unknown data directory"))?;
+    let faults = faults(&named, &own);
     Ok(if faults.is_empty() {
         Login::Healthy(named.program)
     } else {
@@ -446,7 +479,7 @@ fn faults(named: &Named, own: &Path) -> Vec<String> {
         f.push(format!("a missing binary ({})", named.program));
     }
     if let Some(h) = &named.home
-        && !targets::same(Path::new(h), own)
+        && !same_home(Path::new(h), own)
     {
         f.push(format!(
             "another home ({h}, not {})",

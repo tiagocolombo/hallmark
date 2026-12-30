@@ -99,14 +99,27 @@ That one command does every step and reports each one; it is safe to repeat:
    your other instructions and tells you which files to commit.
 5. **Your user config**, `<user data dir>/hallmark/config.toml`, with the
    defaults, if you have none yet.
-6. **The daemon**, started now and registered to start at login, with the
-   PATH you ran `hall setup` from. If `claude` or `gh` aren't on that PATH,
+6. **The daemon** starts now. Setup also registers it to start at login
+   with the PATH you ran `hall setup` from. Setup, `hall daemon start --at-login`
+   and `hall daemon stop --at-login` leave the login service alone when you use a
+   linked worktree build, change HOME, or use a different data directory,
+   even with a permanent `HALL_HOME`. On Linux the service belongs to
+   `~/.local/share/hallmark` even if you set `XDG_DATA_HOME`.
+   If `claude` or `gh` aren't on that PATH,
    set `tools.claude` and `tools.gh` (`hall config set --user tools.gh
    <path>`). If your gates need a toolchain shell such as `nix develop`, wrap
    them (see [Configuration](configuration.md#gates-that-need-a-toolchain-shell)).
 7. **A phone topic**: a private, random ntfy topic, if you have no phone
    channel yet, with how to subscribe.
-8. **`hall doctor`**, whose fixes go in `next`. Text and JSON show Claude
+8. **`hall doctor`** reports a login service that points to a missing
+   binary or another Hallmark home. If you enabled start at login, the
+   installed hall automatically repairs the existing definition using
+   its own path and your default data directory. The running daemon
+   does the same periodically and logs each repair. The same home and
+   worktree restrictions apply. A main checkout build only reports faults.
+   Neither check creates a missing service or repairs one after
+   `hall daemon stop --at-login`. Other fixes go in `next`.
+   Text and JSON show Claude
    and each engine selected by a role, vendor, budget or fallback once,
    plus every declared custom CLI and API provider. Repository-defined
    engines are probed only once the repository is initialized (`hall init`);

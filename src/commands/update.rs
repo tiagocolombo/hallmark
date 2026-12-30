@@ -681,34 +681,9 @@ fn restart_daemon(exe: &Path) -> Step {
             "failed",
             "it stopped, and the new hall's didn't start; daemon.log says why".into(),
         ),
-        Ok(Restart::Unsupported) => return replace_daemon(exe, command),
         Err(e) => ("failed", e.message),
     };
     step(command, status, Some(detail))
-}
-
-/// For a daemon from before restart requests: stop it, and start the new one
-/// if it ends in time.
-fn replace_daemon(exe: &Path, command: String) -> Step {
-    match run_new(exe, &["daemon", "stop"]) {
-        Ok(v) if v["running"] == true => {
-            return step(
-                command,
-                "warn",
-                Some(
-                    "it is finishing its current pass on the old hall; \
-                     run `hall daemon start` once it exits"
-                        .into(),
-                ),
-            );
-        }
-        Ok(_) => {}
-        Err(e) => return step(command, "failed", Some(e)),
-    }
-    match run_new(exe, &["daemon", "start"]) {
-        Ok(_) => step(command, "done", Some("running the new hall".into())),
-        Err(e) => step(command, "failed", Some(e)),
-    }
 }
 
 /// Runs the newly installed hall and returns its JSON reply, or the error

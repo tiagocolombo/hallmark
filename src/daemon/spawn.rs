@@ -29,7 +29,10 @@ const SCRUB: &[&str] = &[
 ];
 
 pub fn launch() -> Result<Child> {
-    let exe = std::env::current_exe()?;
+    launch_on(&std::env::current_exe()?, false)
+}
+
+pub(crate) fn launch_on(exe: &Path, restart: bool) -> Result<Child> {
     std::fs::create_dir_all(state::dir())?;
     let log = OpenOptions::new()
         .create(true)
@@ -42,6 +45,9 @@ pub fn launch() -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(err);
+    if restart {
+        cmd.arg("--restart");
+    }
     for v in SCRUB {
         cmd.env_remove(v);
     }

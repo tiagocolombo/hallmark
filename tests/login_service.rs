@@ -61,8 +61,8 @@ impl Person {
     }
 
     fn turn_on(&self) {
-        std::fs::create_dir_all(self.home().join("daemon")).unwrap();
-        std::fs::write(self.home().join("daemon/at-login"), "").unwrap();
+        std::fs::create_dir_all(self.env.root.join("login")).unwrap();
+        std::fs::write(self.env.root.join("login/at-login.fake"), "").unwrap();
     }
 
     /// Writes a login service that names `program` and `home`.
@@ -162,6 +162,83 @@ fn at_login_writes_loads_and_removes_your_service() {
         "load dev.hallmark.daemon\nremove dev.hallmark.daemon\n"
     );
     assert!(me.login_check().is_null());
+}
+
+#[test]
+fn simulated_services_never_change_real_consent() {
+    let me = Person::new();
+    let marker = me.home().join("daemon/at-login");
+    for dry in ["1", "0"] {
+        let change = |action| {
+            let r = run(me.cmd(&me.hall).env("HALL_DAEMON_SERVICE_DRY", dry).args([
+                "daemon",
+                action,
+                "--at-login",
+            ]));
+            assert_eq!(r.code, 0, "{}", r.stdout);
+        };
+        change("start");
+        assert!(!marker.exists());
+        std::fs::write(&marker, "real").unwrap();
+        change("stop");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "real");
+        std::fs::remove_file(&marker).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn temporary_xdg_data_cannot_claim_the_account_service() {
+    let me = Person::new();
+    let data = me.env.root.join("data");
+    refuses_home(&me, &data.join("hallmark"), Some(&data));
+}
+
+#[test]
+fn a_parent_after_a_symlink_is_resolved_by_the_filesystem() {
+    let me = Person::new();
+    let data = me.home().parent().unwrap().to_owned();
+    let child = me.env.root.join("other/child");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(child, data.join("link")).unwrap();
+    let home = data.join("link/../hallmark");
+    refuses_home(&me, &home, None);
+    me.service(&me.hall, &home);
+    assert!(
+        me.login_check()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("another home")
+    );
+}
+
+fn refuses_home(me: &Person, home: &Path, xdg: Option<&Path>) {
+    me.turn_on();
+    let before = me.service(&me.env.root.join("gone"), home);
+    let hall = |args: &[&str]| {
+        let mut c = me.cmd(&me.hall);
+        c.env("HALL_HOME", home);
+        if let Some(data) = xdg {
+            c.env("XDG_DATA_HOME", data);
+        }
+        run(c.args(args))
+    };
+    let start = hall(&["daemon", "start", "--at-login"]);
+    let doctor = hall(&["doctor"]);
+    let stop = hall(&["daemon", "stop", "--at-login"]);
+    for r in [start, stop] {
+        assert_eq!(r.json["service"]["changed"], false, "{}", r.stdout);
+        assert!(r.stdout.contains("another home"));
+    }
+    assert!(
+        login_check(&doctor)["detail"]
+            .as_str()
+            .unwrap()
+            .contains("left alone")
+    );
+    assert_eq!(me.text(), before);
+    assert_eq!(me.asked(), "");
 }
 
 /// Another home, or a linked worktree's build: every command leaves the
@@ -344,6 +421,12 @@ fn the_daemon_repairs_it_by_itself_and_leaves_a_healthy_one() {
     let line = log.lines().find(|l| l.contains("repaired")).unwrap();
     assert!(line.contains("a missing binary"), "{line}");
     assert!(line.contains("another home"), "{line}");
+    me.service(&me.env.root.join("gone"), &other);
+    until("second repair logged", || {
+        me.log().matches("repaired the login service").count() == 2
+    });
+    assert_eq!(me.text(), healthy);
+    assert_eq!(me.log().matches("repaired the login service").count(), 2);
     assert_eq!(me.asked(), "load dev.hallmark.daemon\n", "loaded once");
     assert_eq!(me.run(&["daemon", "status"]).json["running"], true);
 }

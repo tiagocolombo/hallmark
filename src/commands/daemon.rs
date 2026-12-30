@@ -354,13 +354,13 @@ fn run_loop(only: &[String], repo: Option<&str>, restart: bool) -> Result<Respon
         }
         None => None,
     };
-    let st = run::run_loop(&run::Options {
+    let opts = run::Options {
         only: only.to_vec(),
         repo: target,
         poll: run::poll_interval(),
         restart,
-    })
-    .inspect_err(|e| {
+    };
+    let st = run::run_loop(&opts).inspect_err(|e| {
         // A login service's output goes nowhere, and `hall daemon start`'s
         // log may have been rotated away: write the reason down (ADR 0073).
         // A second `daemon run` that finds the lock taken never ran: its
@@ -377,8 +377,8 @@ fn run_loop(only: &[String], repo: Option<&str>, restart: bool) -> Result<Respon
         if !only.is_empty() {
             args.extend(["--only".to_string(), only.join(",")]);
         }
-        if let Some(r) = repo {
-            args.extend(["--repo".to_string(), r.to_string()]);
+        if let Some(t) = &opts.repo {
+            args.extend(["--repo".to_string(), t.path.to_string_lossy().into_owned()]);
         }
         spawn::restart(Path::new(exe), &args).inspect_err(|e| run::log(&e.message))?;
     }
@@ -490,10 +490,11 @@ fn launch_and_wait() -> Result<()> {
 /// Asks the loop to stop and waits for it: (was wanted, was running, still
 /// running). `hall kill` stops the daemon this way too.
 fn ask_to_stop() -> Result<(bool, bool, bool)> {
-    let was_wanted = state::update(|s| {
+    let was_wanted = state::update(|s| -> Result<bool> {
+        state::cancel_replacement()?;
         s.restart = None;
-        std::mem::replace(&mut s.wanted, false)
-    })?;
+        Ok(std::mem::replace(&mut s.wanted, false))
+    })??;
     let was_running = state::instance_running();
     let deadline = Instant::now() + STOP_WAIT;
     let mut running = was_running;
@@ -551,8 +552,6 @@ pub(crate) enum Restart {
     Stopped,
     /// It ended, and the new one didn't start.
     Failed,
-    /// It runs a hall from before restart requests, and dropped this one.
-    Unsupported,
 }
 
 /// Asks the running daemon to restart on `exe` once its runs end, and waits
@@ -582,11 +581,30 @@ pub(crate) fn restart_on(exe: &Path) -> Result<Restart> {
             return Ok(match (running, s.restart) {
                 (false, _) => Restart::Failed,
                 (true, Some(_)) => Restart::Waiting,
-                (true, None) => Restart::Unsupported,
+                (true, None) => return replace_legacy(exe, before),
             });
         }
         crate::daemon::nap(Duration::from_millis(100));
     }
+}
+
+/// A pre-request daemon dropped the field. Start a detached waiter before
+/// asking it to drain. Stop and the waiter's claim use this same lock.
+fn replace_legacy(exe: &Path, before: Option<Timestamp>) -> Result<Restart> {
+    state::update(|s| {
+        if !s.wanted {
+            return Ok(Restart::Stopped);
+        }
+        if s.started_at != before {
+            return Ok(Restart::Done);
+        }
+        if s.restart.is_none() {
+            let child = spawn::launch_on(exe, true)?;
+            std::fs::write(state::replacement(), child.id().to_string())?;
+            s.wanted = false;
+        }
+        Ok(Restart::Waiting)
+    })?
 }
 
 fn status() -> Result<Response> {

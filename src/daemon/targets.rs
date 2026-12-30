@@ -68,7 +68,9 @@ pub fn resolve(arg: &str) -> Result<Target> {
     if let Some(t) = registered().into_iter().find(|t| t.name == arg) {
         return Ok(t);
     }
-    let repo = Repo::discover(Path::new(arg))?;
+    // Resolve relative paths in the caller's directory before discovery
+    // normalizes "." away. A restarted loop runs from the state directory.
+    let repo = Repo::discover(&std::path::absolute(arg)?)?;
     Ok(Target {
         name: repo.name.clone(),
         path: repo.main_root.clone(),
