@@ -1,4 +1,4 @@
-//! What each coding tool sends to `hall hook` and wants back (ADR 0105).
+//! What each coding tool sends to `hall hook` and wants back (ADR 0108).
 //! Hallmark's hooks think in Claude Code's terms; this translates the other
 //! four into them, and the answer back.
 

@@ -1,6 +1,6 @@
 # 0079. Harnesses: development sessions with any agent
 
-Status: Accepted, 2026-11-28. Amends 0005, 0009, 0010. Amended by 0105. Part of the 0.4 plan
+Status: Accepted, 2026-11-28. Amends 0005, 0009, 0010. Amended by 0108. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 4).
 
 ## Context

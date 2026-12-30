@@ -1583,7 +1583,7 @@ fn init_with_git_hooks_and_dual_instruction_files_and_antigravity_merge() {
     );
 
     // setup antigravity takes the hooks an older hall left in
-    // .agents/hooks.json out of it (ADR 0105), and keeps yours.
+    // .agents/hooks.json out of it (ADR 0108), and keeps yours.
     let agy_hooks = env.repo.join(".agents/hooks.json");
     fs::create_dir_all(agy_hooks.parent().unwrap()).unwrap();
     fs::write(

@@ -323,7 +323,7 @@ Each hook runs `hall hook <event>`, never a shell script, so Windows works.
 
 The events below have Claude Code's names. The other engines' events map to the
 same ones, and `hall hook` reads and answers in each engine's protocol
-([ADR 0105](decisions/0105-hallmark-in-every-engine.md)). Each engine registers
+([ADR 0108](decisions/0108-hallmark-in-every-engine.md)). Each engine registers
 only the events it has; `hall setup <engine>` installs them.
 
 - `hall setup claude` writes the absolute path of the `hall` binary into the

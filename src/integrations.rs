@@ -1,5 +1,5 @@
 //! What Hallmark puts in each coding tool: hooks, the plugin (skills and
-//! instructions) and the MCP server (ADR 0105). [`wanted`] works out every
+//! instructions) and the MCP server (ADR 0108). [`wanted`] works out every
 //! file as it should be, from what is there now. `hall setup <engine>` writes
 //! the ones that differ; `hall doctor` and the web app's settings only
 //! compare. No engine is started for either.
@@ -477,7 +477,7 @@ pub fn install(
     Ok(out)
 }
 
-/// Before ADR 0105 the hooks went in the repository's `.agents/hooks.json`,
+/// Before ADR 0108 the hooks went in the repository's `.agents/hooks.json`,
 /// in a shape Antigravity doesn't read. Takes them out, and only them.
 fn old_antigravity(cwd: &Path) -> Result<Option<Wanted>> {
     let Ok(repo) = crate::repo::Repo::discover(cwd) else {

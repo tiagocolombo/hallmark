@@ -1,4 +1,4 @@
-//! Hallmark in the other coding tools (ADR 0105): their hooks' protocols,
+//! Hallmark in the other coding tools (ADR 0108): their hooks' protocols,
 //! `hall setup <engine>`, and what `hall doctor` and the web app say.
 
 use std::fs;

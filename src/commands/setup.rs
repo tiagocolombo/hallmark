@@ -143,7 +143,7 @@ pub fn setup(cwd: &Path, a: SetupArgs, mode: Mode) -> Result<Response> {
 }
 
 /// `hall setup <engine>` for every engine but Claude Code: its hooks, the
-/// plugin or skills, instructions and MCP server (ADR 0105).
+/// plugin or skills, instructions and MCP server (ADR 0108).
 fn engine(cwd: &Path, a: &SetupArgs, tool: Tool) -> Result<Response> {
     let exe = paths::normalize(&std::env::current_exe()?);
     let root = integrations::root(tool);
