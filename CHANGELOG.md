@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.90](https://github.com/tiagocolombo/hallmark/compare/v0.3.89...v0.3.90) - 2026-12-30
+
+### Fixed
+
+- Merge PRs that are part of a GitHub stack ([#323](https://github.com/tiagocolombo/hallmark/pull/323))
+
 ## [0.3.89](https://github.com/tiagocolombo/hallmark/compare/v0.3.88...v0.3.89) - 2026-12-30
 
 ### Added
