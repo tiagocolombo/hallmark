@@ -132,6 +132,9 @@ pub struct RunRequest {
     /// which opens its sandbox for those `allowed_tools` permits.
     #[serde(skip)]
     pub commands: Vec<String>,
+    /// Prompt suffix for confined Claude attempts only, after fallback routing.
+    #[serde(skip)]
+    pub sandboxed_claude_suffix: &'static str,
     /// Custom `[prices]` overrides from `.hallmark.toml`.
     #[serde(skip)]
     pub prices: BTreeMap<String, crate::config::PriceOverride>,
@@ -313,6 +316,7 @@ pub fn request(
         } else {
             Vec::new()
         },
+        sandboxed_claude_suffix: "",
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
@@ -1528,6 +1532,9 @@ pub fn run_metered(
             run.prompt.push_str(&crate::leftovers::section(&left));
         }
         attempts += 1;
+        if run.engine.is_none() && !run.sandbox_off && !cfg!(windows) {
+            run.prompt.push_str(run.sandboxed_claude_suffix);
+        }
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
         // Recorded before the report is checked: a refused one leaves its

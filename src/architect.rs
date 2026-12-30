@@ -420,17 +420,7 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
              using --allow-foundation-gates",
         ));
     }
-    // Neither a gate's own timeout nor the branch default may disable the limit.
-    let timeout = runner::config_trusted(repo)
-        .then(|| crate::config::parse_duration(&repo.config.gates_timeout))
-        .flatten()
-        .filter(|secs| *secs > 0)
-        .unwrap_or(1200) as u64;
-    for g in &cfg.gates {
-        let cmd = g.cmd().trim();
-        if cmd.is_empty() {
-            continue;
-        }
+    for (cmd, timeout) in foundation_gates(repo, &cfg) {
         let run = crate::fixer::run_command(cmd, wt, timeout, &[("HALL_NO_HOOKS", "1")]);
         if let Some(why) = run.failure() {
             return Err(HallError::new(
@@ -445,6 +435,19 @@ pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<(
         }
     }
     Ok(())
+}
+
+fn foundation_gates<'a>(repo: &Repo, cfg: &'a Config) -> impl Iterator<Item = (&'a str, u64)> {
+    // Neither a gate's own timeout nor the branch default may disable the limit.
+    let timeout = runner::config_trusted(repo)
+        .then(|| crate::config::parse_duration(&repo.config.gates_timeout))
+        .flatten()
+        .filter(|secs| *secs > 0)
+        .unwrap_or(1200) as u64;
+    cfg.gates.iter().filter_map(move |gate| {
+        let cmd = gate.cmd().trim();
+        (!cmd.is_empty()).then_some((cmd, timeout))
+    })
 }
 
 fn ls_tree_files(wt: &Path, rev: &str) -> Result<Vec<String>> {
@@ -548,6 +551,31 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foundation_gates_use_only_positive_trusted_timeouts() {
+        let dir = tempfile::tempdir().unwrap();
+        git::run(dir.path(), &["init", "-q", "-b", "main"]).unwrap();
+        let mut repo = Repo::discover(dir.path()).unwrap();
+        let branch = Config::parse(
+            r#"gates_timeout = "0s"
+gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "0s" }]"#,
+        )
+        .unwrap();
+        let cases = [(true, "37s", 37), (true, "0s", 1200), (false, "99m", 1200)];
+        for (trusted, setting, expected) in cases {
+            repo.config_path = Some(if trusted {
+                repo.main_root.join(CONFIG_FILE)
+            } else {
+                repo.main_root.join("linked").join(CONFIG_FILE)
+            });
+            repo.config.gates_timeout = setting.into();
+            assert_eq!(
+                foundation_gates(&repo, &branch).collect::<Vec<_>>(),
+                [("test", expected), ("lint", expected), ("build", expected)]
+            );
+        }
+    }
 
     #[test]
     fn valid_domain_accepts_bare_hostnames_and_rejects_wildcards_or_urls() {

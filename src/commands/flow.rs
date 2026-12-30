@@ -606,6 +606,7 @@ pub(crate) fn propose_as(
     if let Some(e) = rebase_pending(&item) {
         return Err(e);
     }
+    let mut needs_consent = false;
     // The Product Manager's acceptance criteria (ADR 0068): each one must be
     // accounted for in `--tested` before the item is proposed.
     if item.state == State::Development {
@@ -629,8 +630,14 @@ pub(crate) fn propose_as(
                 item.id
             )]));
         }
-        if crate::architect::designs(repo, &events)? {
-            crate::architect::check_foundation(repo, &item, a.allow_foundation_gates)?;
+        let allow = a.allow_foundation_gates;
+        if crate::architect::designs(repo, &events)?
+            && let Err(e) = crate::architect::check_foundation(repo, &item, allow)
+        {
+            if writer.is_none() || e.code != ErrorCode::GateDenied {
+                return Err(e);
+            }
+            needs_consent = true;
         }
     }
     if let Some((lease, head)) = writer {
@@ -650,6 +657,21 @@ pub(crate) fn propose_as(
                 || git::head(wt)? != head
             {
                 return Err(HallError::usage("the lease, item or branch changed"));
+            }
+            if needs_consent {
+                let reason = format!(
+                    "Inspect commit {head} and its gates before running branch code with your \
+                     privileges. If trusted, run hall propose-ready {} --allow-foundation-gates \
+                     --summary \"<what was built>\" --tested \"<how each criterion is met>\"",
+                    item.id
+                );
+                let held = Body::Held {
+                    kind: HoldKind::Other,
+                    reason: reason.clone(),
+                };
+                repo.hall
+                    .append_item(item.id, &ev(&actor, Some(item.id), held))?;
+                return Ok(reply(&repo.hall.load_item(item.id)?, true, Some(reason)));
             }
             record_proposal(repo, item, a, actor)
         });

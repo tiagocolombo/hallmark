@@ -135,12 +135,9 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         // inside the sandbox.
         req.allowed_tools.push("Bash".into());
         runner::allow_domains(&mut req, &registries);
-        if req.engine.is_none() && !req.sandbox_off && !cfg!(windows) {
-            req.prompt.push_str(
-                "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
-                 gates run here inside the command sandbox.\n",
-            );
-        }
+        req.sandboxed_claude_suffix =
+            "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
+             gates run here inside the command sandbox.\n";
     }
     req.env.extend(crate::fixer::path_with_hall());
     req.lease = Some(lease::Watch::new(&repo.hall, held));
@@ -192,6 +189,9 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
             failure.describe()
         ))),
         Metered::Done(o) => {
+            if let Some(hold) = &now.hold {
+                return Ok(Progress::worked(format!("{id} held: {}", hold.reason)));
+            }
             let said = o
                 .result
                 .and_then(|r| r.result)

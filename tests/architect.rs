@@ -329,6 +329,41 @@ fn an_architect_that_gives_no_stack_is_tried_once_more_then_held() {
 }
 
 #[test]
+fn foundation_gate_authorization_follows_each_builder_attempt() {
+    let confined = !cfg!(windows);
+    let fallback = "roles.build.fallback = ['codex:gpt-5']";
+    for (config, expected) in [
+        ("sandbox.mode = \"off\"", vec![false]),
+        (fallback, vec![confined, false]),
+        (
+            "roles.build.engine = 'codex'\nroles.build.fallback = ['claude:sonnet']",
+            vec![false, confined],
+        ),
+    ] {
+        let project = Project::new("Family recipes");
+        project.passes(json!([picks("Node")]), 1);
+        std::fs::write(
+            project.dir.join(".hallmark.toml"),
+            format!("base = 'main'\nbuilder = true\n{config}\n"),
+        )
+        .unwrap();
+        let mut steps = vec![];
+        if expected.len() > 1 {
+            steps.push(json!({"role": "builder", "fail": "rate_limit"}));
+        }
+        steps.push(json!({"role": "builder", "result": "Not yet."}));
+        project.passes(json!(steps), 1);
+        let calls = project.calls("builder");
+        assert_eq!(calls.len(), expected.len(), "{config}");
+        for (call, authorize) in calls.iter().zip(expected) {
+            let prompt = call["prompt"].as_str().unwrap();
+            assert!(prompt.contains("## Scaffolding the foundation"));
+            assert_eq!(prompt.contains("--allow-foundation-gates"), authorize);
+        }
+    }
+}
+
+#[test]
 fn foundation_gates_require_explicit_consent_on_the_host() {
     let project = Project::new("Family recipes");
     project.passes(json!([picks("Node")]), 1);
@@ -348,7 +383,16 @@ fn foundation_gates_require_explicit_consent_on_the_host() {
             "files": ["app.js", "tests/app.test.js", ".hallmark.toml"]
         }
     });
-    let did = project.passes(json!([build]), 1);
+    let did = project.passes(json!([build]), 2);
+    assert!(did[0].contains("--allow-foundation-gates"), "{did:?}");
+    assert!(did[1].contains("idle"), "{did:?}");
+    assert_eq!(project.calls("builder").len(), 1);
+    assert!(project.events("run_failed").is_empty());
+    let held = &project.events("held")[0];
+    assert_eq!(held["kind"], "other");
+    let reason = held["reason"].as_str().unwrap();
+    assert!(reason.contains("Inspect"));
+    assert!(reason.contains("hall propose-ready H-0001 --allow-foundation-gates"));
     let wt = &project.wt;
     assert_eq!(git(wt, &["show", "HEAD:app.js"]), "main()");
     assert!(!wt.join("marker").exists(), "{did:?}");
@@ -360,6 +404,45 @@ fn foundation_gates_require_explicit_consent_on_the_host() {
     assert!(!wt.join("marker").exists());
     assert_eq!(r.json["error"]["code"], "GATE_DENIED");
     assert_eq!(project.state("H-0001"), "development");
+    ok(project.env.hall(
+        wt,
+        &[
+            "propose-ready",
+            "--allow-foundation-gates",
+            "--summary",
+            "App",
+            "--tested",
+            "test",
+        ],
+    ));
+    assert!(wt.join("marker").exists());
+    assert_ne!(project.state("H-0001"), "development");
+}
+
+#[test]
+fn foundation_requires_explicit_domains_and_every_chosen_registry() {
+    let no_domains = String::from("gates = [\"git --version\"]\n");
+    for (chosen, cfg, missing) in [
+        (vec![], no_domains, "[sandbox] domains"),
+        (
+            vec!["crates.io", "index.crates.io"],
+            foundation_config(&["git --version"], &["crates.io"]),
+            "index.crates.io",
+        ),
+    ] {
+        let project = Project::new("Family recipes");
+        project.passes(json!([picks_with("Rust", &chosen)]), 1);
+        let wt = &project.wt;
+        crate::common::commit_file(wt, "Makefile", "all:");
+        crate::common::commit_file(wt, "src/lib.rs", "#[test] fn smoke() {}");
+        crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+        let args = ["propose-ready", "--summary", "App", "--tested", "smoke"];
+        let r = project.env.hall(wt, &args);
+        assert_ne!(r.code, 0);
+        let message = r.json["error"]["message"].as_str().unwrap();
+        assert!(message.contains(missing), "{message}");
+        assert_eq!(project.state("H-0001"), "development");
+    }
 }
 
 #[test]
