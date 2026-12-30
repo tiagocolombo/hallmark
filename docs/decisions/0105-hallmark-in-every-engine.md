@@ -30,6 +30,12 @@ CLI nothing.
 - **Merging keeps yours.** Only Hallmark's entries change. A file that can't
   be parsed, such as an `opencode.json` with comments, stops that setup before
   anything is written. Writes are atomic and hold a lock.
+- **Skills you wrote stay yours.** Codex and OpenCode share one `skills/`
+  directory with you, so a same-named skill without Hallmark's mark stops the
+  setup.
+- **Answers reach the engine that asked.** Claude Code and Antigravity resume
+  the session. Codex, Gemini CLI and OpenCode start a new run with the item's
+  request and the answer.
 - **The web app** may run `hall setup <engine>`, and no other setup.
 
 ## Consequences

@@ -1,6 +1,6 @@
 # 0104. The web app's settings are a setup wizard
 
-Status: Accepted, 2026-12-28. Amends 0052, 0078.
+Status: Accepted, 2026-12-28. Amends 0052, 0078. Amended by 0105.
 
 ## Context
 

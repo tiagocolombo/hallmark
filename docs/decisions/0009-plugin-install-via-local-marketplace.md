@@ -1,6 +1,6 @@
 # 0009. Install the plugin through a local marketplace
 
-Status: Accepted, 2026-10-09. Amended by 0079.
+Status: Accepted, 2026-10-09. Amended by 0079. Amended by 0105.
 
 ## Context
 
