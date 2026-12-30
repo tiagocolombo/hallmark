@@ -205,7 +205,9 @@ fn sandbox_rules(req: &RunRequest, s: &crate::config::Sandbox) -> Vec<String> {
                 "~/.cargo/git",
                 "~/.rustup",
             ]);
-            write.extend(["~/.cargo/registry", "~/.cargo/git"]);
+            if req.cache_dir.is_none() {
+                write.extend(["~/.cargo/registry", "~/.cargo/git"]);
+            }
         }
         // The program itself, wherever PATH has it, and what a link leads to.
         if let Some(found) = program_of(cmd).and_then(crate::gh::which) {
@@ -213,6 +215,10 @@ fn sandbox_rules(req: &RunRequest, s: &crate::config::Sandbox) -> Vec<String> {
             programs.push(found);
         }
     }
+    // The run's own package caches (ADR 0109), never the git directory above.
+    let caches = req.cache_dir.as_deref().map(crate::paths::display);
+    read.extend(caches.as_deref());
+    write.extend(caches.as_deref());
     let mut rules: Vec<String> = Vec::new();
     rules.extend(read.iter().flat_map(|p| path_rules("read_file", p)));
     if !reads_only {
@@ -1121,6 +1127,27 @@ pub(crate) fn failed_with_stream(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn private_caches_open_only_their_folder_and_close_cargos() {
+        let cache = "/repo/.git/worktrees/x/hall-cache";
+        let mut req = RunRequest {
+            commands: vec!["cargo test".into()],
+            allowed_tools: vec!["Bash(cargo test:*)".into()],
+            ..Default::default()
+        };
+        let sandbox = crate::config::Sandbox::default();
+        let shared = format!("write_file({})", expand("~/.cargo/registry"));
+        assert!(sandbox_rules(&req, &sandbox).contains(&shared));
+        req.cache_dir = Some(cache.into());
+        let rules = sandbox_rules(&req, &sandbox);
+        assert!(!rules.contains(&shared), "{rules:?}");
+        for kind in ["read_file", "write_file"] {
+            assert!(rules.contains(&format!("{kind}({cache})")), "{rules:?}");
+            let above = format!("{kind}(/repo/.git/worktrees/x)");
+            assert!(!rules.contains(&above), "{rules:?}");
+        }
+    }
 
     #[test]
     fn parses_agy_stream_json_and_prices_thinking_tokens() {

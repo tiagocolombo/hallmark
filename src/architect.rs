@@ -978,6 +978,31 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
         let rust = commands(&["crates.io".into(), "index.crates.io".into()]);
         let news = rust.iter().filter(|r| *r == "Bash(cargo new:*)");
         assert_eq!(news.count(), 1, "{rust:?}");
+        for (registry, command) in [
+            ("static.crates.io", "cargo test"),
+            ("pypi.org", "uv init"),
+            ("files.pythonhosted.org", "python3 -m pytest"),
+            ("proxy.golang.org", "go mod"),
+            ("sum.golang.org", "go test"),
+            ("repo.maven.apache.org", "mvn test"),
+            ("repo1.maven.org", "mvn archetype:generate"),
+            ("services.gradle.org", "gradle init"),
+            ("plugins.gradle.org", "./gradlew test"),
+            ("api.nuget.org", "dotnet new"),
+        ] {
+            let rules = commands(&[registry.into()]);
+            assert!(rules.contains(&format!("Bash({command}:*)")), "{registry}");
+        }
+        assert_eq!(
+            commands(&[]),
+            [
+                "Bash(mkdir _scaffold)",
+                "Bash(mv _scaffold/*)",
+                "Bash(rm -r _scaffold)",
+                "Bash(rm -rf _scaffold)",
+                "Bash(rmdir _scaffold)",
+            ]
+        );
         // An unknown registry adds nothing.
         assert_eq!(commands(&["repo.packagist.org".into()]), commands(&[]));
         for rule in npm.iter().chain(&rust) {

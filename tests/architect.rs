@@ -261,6 +261,7 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
         json!(["Read", "Grep", "Glob", "StructuredOutput"])
     );
     assert_eq!(c["read_only"], true);
+    assert_eq!(npm_cache(c), None);
     assert!(c.get("permission_mode").is_none(), "{c}");
     assert_confined(c);
     let agent = hallmark::plugin::file("agents/architect.md");
@@ -512,11 +513,34 @@ fn foundation_gates_never_run_outside_the_sandbox() {
     let cfg = foundation_config(&["echo ran > marker"], &["registry.npmjs.org"]);
     crate::common::commit_file(wt, ".hallmark.toml", &cfg);
     let args = ["propose-ready", "--summary", "App", "--tested", "smoke"];
-    let r = ok(project.env.hall(wt, &args));
-    assert!(!wt.join("marker").exists());
-    assert_eq!(project.state("H-0001"), "awaiting_you");
-    let note = r["note"].as_str().unwrap();
-    assert!(note.contains("did not run these"), "{note}");
+    // Each mark of the Builder's sandbox is needed: two of the three aren't it.
+    for (actor, headless, gates) in [
+        ("you", false, false),
+        ("builder", true, false),
+        ("builder", false, true),
+        ("agent", true, true),
+    ] {
+        let mut cmd = project.env.cmd(wt);
+        cmd.env_remove("HALL_HEADLESS")
+            .env_remove("HALL_FOUNDATION_GATES")
+            .env("HALL_ACTOR", actor)
+            .args(args);
+        if headless {
+            cmd.env("HALL_HEADLESS", "1");
+        }
+        if gates {
+            cmd.env("HALL_FOUNDATION_GATES", "1");
+        }
+        let out = cmd.output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{text}");
+        let r: Value = serde_json::from_str(&text).unwrap();
+        assert!(!wt.join("marker").exists());
+        assert_eq!(project.state("H-0001"), "awaiting_you");
+        let note = r["note"].as_str().unwrap();
+        assert!(note.contains("did not run these"), "{note}");
+        ok(project.env.hall(wt, &["pull-back"]));
+    }
 }
 
 #[test]

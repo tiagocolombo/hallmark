@@ -732,7 +732,8 @@ change your machine (ADR 0053):
   pip, uv, Go, Gradle, Maven and NuGet in the runs that write code download
   into `hall-cache` in the worktree's git directory. Nothing reaches your own
   caches or another item, and the folder goes with the worktree. Each item
-  downloads its packages again.
+  downloads its packages again. Codex runs don't use it: Codex's sandbox can't
+  write there, and can't write your caches either.
 - **A new project's first item** is built only by Claude Code in this sandbox,
   with the registries of its stack and always with private caches. With another
   engine, `mode = "off"`, or native Windows in `auto` (use WSL), it is held,

@@ -136,6 +136,9 @@ pub struct RunRequest {
     /// the hosts a foundation run reaches (ADR 0109).
     #[serde(skip)]
     pub claude_only: bool,
+    /// Where the run's package managers download to ([`private_caches`]).
+    #[serde(skip)]
+    pub cache_dir: Option<PathBuf>,
     /// Custom `[prices]` overrides from `.hallmark.toml`.
     #[serde(skip)]
     pub prices: BTreeMap<String, crate::config::PriceOverride>,
@@ -319,6 +322,7 @@ pub fn request(
             Vec::new()
         },
         claude_only: false,
+        cache_dir: None,
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
@@ -458,37 +462,44 @@ pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
     }
 }
 
-/// Points the package managers at a folder in the worktree's own git
-/// directory, which the sandbox already lets a run write. What one item
-/// downloads never reaches your caches or another item, and it goes when the
-/// worktree does (ADR 0109).
+/// Gives the run its own package caches: a folder in the worktree's own git
+/// directory. What one item downloads never reaches your caches or another
+/// item, and it goes when the worktree does (ADR 0109).
 pub fn private_caches(req: &mut RunRequest) -> Result<()> {
-    if req.env.iter().any(|(k, _)| k == "npm_config_cache") {
-        return Ok(());
-    }
     let git_dir = crate::git::run(&req.cwd, &["rev-parse", "--absolute-git-dir"])?;
-    let root = Path::new(&git_dir).join("hall-cache");
-    let at = |dir: &str| crate::paths::display(&root.join(dir));
-    for (var, dir) in [
-        ("npm_config_cache", "npm"),
-        ("YARN_CACHE_FOLDER", "yarn"),
-        ("CARGO_HOME", "cargo"),
-        ("PIP_CACHE_DIR", "pip"),
-        ("UV_CACHE_DIR", "uv"),
-        ("GOPATH", "go"),
-        ("GOCACHE", "go-build"),
-        ("GRADLE_USER_HOME", "gradle"),
-        ("NUGET_PACKAGES", "nuget"),
-        ("NUGET_HTTP_CACHE_PATH", "nuget-http"),
-        ("DOTNET_CLI_HOME", "dotnet"),
-    ] {
-        req.env.push((var.into(), at(dir)));
-    }
-    let maven = format!("-Dmaven.repo.local={}", at("maven"));
-    req.env.push(("MAVEN_ARGS".into(), maven));
-    // Go's module cache is read-only by default, and couldn't be removed.
-    req.env.push(("GOFLAGS".into(), "-modcacherw".into()));
+    req.cache_dir = Some(Path::new(&git_dir).join("hall-cache"));
     Ok(())
+}
+
+/// What points the package managers at the run's own caches, on the engine
+/// this attempt uses. Codex's sandbox can't write there, and writes no shared
+/// cache either.
+fn cache_env(req: &RunRequest) -> Vec<(String, String)> {
+    let Some(root) = &req.cache_dir else {
+        return Vec::new();
+    };
+    if req.engine.as_deref() == Some("codex") && !req.sandbox_off {
+        return Vec::new();
+    }
+    let at = |dir: &str| crate::paths::display(&root.join(dir));
+    [
+        ("npm_config_cache", at("npm")),
+        ("YARN_CACHE_FOLDER", at("yarn")),
+        ("CARGO_HOME", at("cargo")),
+        ("PIP_CACHE_DIR", at("pip")),
+        ("UV_CACHE_DIR", at("uv")),
+        ("GOPATH", at("go")),
+        ("GOCACHE", at("go-build")),
+        ("GRADLE_USER_HOME", at("gradle")),
+        ("NUGET_PACKAGES", at("nuget")),
+        ("NUGET_HTTP_CACHE_PATH", at("nuget-http")),
+        ("DOTNET_CLI_HOME", at("dotnet")),
+        ("MAVEN_ARGS", format!("-Dmaven.repo.local={}", at("maven"))),
+        // Go's module cache is read-only by default, and couldn't be removed.
+        ("GOFLAGS", "-modcacherw".into()),
+    ]
+    .map(|(k, v)| (k.to_string(), v))
+    .into()
 }
 
 /// Set on a foundation's Builder run, which is always in a sandbox: its
@@ -1584,6 +1595,7 @@ pub fn run_metered(
             run.prompt.push_str(&crate::leftovers::section(&left));
         }
         attempts += 1;
+        run.env.extend(cache_env(&run));
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
         // Recorded before the report is checked: a refused one leaves its
@@ -1848,6 +1860,75 @@ mod tests {
         };
         allow_read_dir(&mut bad, PathBuf::from("/x/checks"));
         assert!(bad.add_dirs.is_empty());
+    }
+
+    #[test]
+    fn private_caches_reach_the_runs_that_write_and_only_when_asked() {
+        use crate::config::Role;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        crate::git::run(&root, &["init", "-q", "-b", "main"]).unwrap();
+        let mut repo = Repo::discover(&root).unwrap();
+        let env = |repo: &Repo, role| {
+            let req = request(repo, role, None, String::new(), &root).unwrap();
+            cache_env(&req)
+        };
+        assert!(env(&repo, Role::Builder).is_empty());
+        repo.config.sandbox.private_caches = true;
+        for role in [Role::Reviewer, Role::Intake, Role::Librarian] {
+            assert!(env(&repo, role).is_empty());
+        }
+        let git_dir = crate::git::run(&root, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        let cache = crate::paths::display(&Path::new(&git_dir).join("hall-cache"));
+        for role in [Role::Builder, Role::Fixer] {
+            let got = env(&repo, role);
+            let names: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "npm_config_cache",
+                    "YARN_CACHE_FOLDER",
+                    "CARGO_HOME",
+                    "PIP_CACHE_DIR",
+                    "UV_CACHE_DIR",
+                    "GOPATH",
+                    "GOCACHE",
+                    "GRADLE_USER_HOME",
+                    "NUGET_PACKAGES",
+                    "NUGET_HTTP_CACHE_PATH",
+                    "DOTNET_CLI_HOME",
+                    "MAVEN_ARGS",
+                    "GOFLAGS",
+                ]
+            );
+            for (name, value) in &got {
+                assert!(
+                    name == "GOFLAGS" || value.contains(&cache),
+                    "{name}={value}"
+                );
+            }
+            assert_eq!(got[12].1, "-modcacherw");
+        }
+        // A linked worktree's own config can't ask for anything.
+        repo.config_path = Some(root.join("linked").join(".hallmark.toml"));
+        assert!(env(&repo, Role::Builder).is_empty());
+    }
+
+    #[test]
+    fn a_sandboxed_codex_run_keeps_the_caches_it_can_read() {
+        let mut req = RunRequest {
+            cache_dir: Some("/repo/.git/worktrees/x/hall-cache".into()),
+            engine: Some("codex".into()),
+            ..Default::default()
+        };
+        assert!(cache_env(&req).is_empty());
+        req.sandbox_off = true;
+        assert_eq!(cache_env(&req).len(), 13);
+        req.sandbox_off = false;
+        for engine in [None, Some("antigravity".to_string())] {
+            req.engine = engine;
+            assert_eq!(cache_env(&req).len(), 13);
+        }
     }
 
     #[test]
