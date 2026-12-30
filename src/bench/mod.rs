@@ -154,9 +154,14 @@ pub fn bench(a: BenchArgs) -> Result<Response> {
     let scenario = scenarios.swap_remove(i);
     let script = fake_script(&scenario.name)?;
     let b = Bench::create(scenario, script)?;
+    execute(&b, |args| b.hall(args))
+}
 
+type CommandReply = std::result::Result<Value, String>;
+
+fn execute(b: &Bench, hall: impl Fn(&[&str]) -> CommandReply) -> Result<Response> {
     let start = Instant::now();
-    let stopped = b.run();
+    let stopped = b.run(hall);
     let wall_ms = start.elapsed().as_millis() as u64;
     let out = b.report(stopped, wall_ms)?;
 
@@ -229,6 +234,7 @@ impl Bench {
         // Git starts no upkeep that would outlive the run.
         let git = "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n";
         std::fs::write(b.at("gitconfig"), git)?;
+        std::fs::write(b.at("ignore"), "")?;
         let script = serde_json::to_string(&script)
             .map_err(|e| HallError::internal(format!("the script doesn't serialize: {e}")))?;
         std::fs::write(b.at("script.json"), script)?;
@@ -247,7 +253,7 @@ impl Bench {
     /// returns its reply, or why it failed. It sees none of the person's
     /// `HALL_*` and `GIT_*` variables, which name their home, their
     /// repository or an agent's role, only the bench's own.
-    fn hall(&self, args: &[&str]) -> std::result::Result<Value, String> {
+    fn hall(&self, args: &[&str]) -> CommandReply {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut cmd = crate::process::command(exe);
         for (k, _) in std::env::vars_os() {
@@ -271,8 +277,12 @@ impl Bench {
             .env("HALL_ENGINE_HOME", self.at("engines"))
             .env("HALL_NOTIFY_LOG", self.at("notify.log"))
             .env("HALL_UPDATE_CHECK", "off")
+            .env("XDG_CONFIG_HOME", self.at("xdg"))
             .env("GIT_CONFIG_GLOBAL", self.at("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.excludesFile")
+            .env("GIT_CONFIG_VALUE_0", self.at("ignore"))
             .output()
             .map_err(|e| format!("could not run hall: {e}"))?;
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
@@ -292,7 +302,7 @@ impl Bench {
 
     /// The idea becomes a project, a plan and its items. Returns the step
     /// that didn't get done, if one didn't.
-    fn run(&self) -> Option<Stopped> {
+    fn run(&self, hall: impl Fn(&[&str]) -> CommandReply) -> Option<Stopped> {
         let stop = |step: &str, why: String| {
             Some(Stopped {
                 step: step.into(),
@@ -300,7 +310,7 @@ impl Bench {
             })
         };
         let Scenario { project, idea, .. } = &self.scenario;
-        let made = match self.hall(&["project", "new", project, "--brief", idea]) {
+        let made = match hall(&["project", "new", project, "--brief", idea]) {
             Ok(r) => r,
             Err(why) => return stop("create", why),
         };
@@ -308,7 +318,7 @@ impl Bench {
             let why = made["planning_failed"].as_str().unwrap_or("it has no plan");
             return stop("plan", why.into());
         };
-        let applied = match self.hall(&["plan", "apply", plan]) {
+        let applied = match hall(&["plan", "apply", plan]) {
             Ok(r) => r,
             Err(why) => return stop("apply", why),
         };
@@ -459,6 +469,40 @@ fn foundation(plan: &Plan) -> Option<ItemId> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn command_errors_stop_at_the_failed_step_with_a_full_report() {
+        use serde_json::json;
+
+        let scenario = set().unwrap().scenarios.remove(0);
+        let b = Bench::create(scenario, FakeScript::default()).unwrap();
+        let checks: Vec<_> = b
+            .scenario
+            .checks
+            .iter()
+            .map(|c| json!({"name": c.name, "passed": false, "why": "no item was made"}))
+            .collect();
+        for (step, why) in [("create", "cannot create"), ("apply", "cannot apply")] {
+            let reply = execute(&b, |args| match args {
+                ["project", "new", ..] if step == "create" => Err(why.into()),
+                ["project", "new", ..] => Ok(json!({"plan": {"id": "P1"}})),
+                ["plan", "apply", "P1"] => Err(why.into()),
+                _ => panic!("unexpected command: {args:?}"),
+            })
+            .unwrap();
+            assert_eq!(reply.exit, 6);
+            assert_eq!(
+                reply.value,
+                json!({
+                    "scenario": "idea-to-story", "passed": false,
+                    "stopped": {"step": step, "why": why}, "checks": checks,
+                    "cost_usd": 0.0, "wall_ms": reply.value["wall_ms"].as_u64().unwrap(),
+                    "stepped_in": 0,
+                    "next": ["hall bench --scenario idea-to-story", "hall help --json"]
+                })
+            );
+        }
+    }
 
     #[test]
     fn the_set_is_consistent() {

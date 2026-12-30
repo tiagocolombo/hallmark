@@ -141,6 +141,9 @@ fn a_run_leaves_nothing_of_the_person_changed() {
     std::fs::write(env.home.join("config.toml"), config).unwrap();
     // The script is in their repository, and named by a relative path.
     std::fs::copy(fixture(), env.repo.join("script.json")).unwrap();
+    let xdg = env.root.join("xdg");
+    std::fs::create_dir_all(xdg.join("git")).unwrap();
+    std::fs::write(xdg.join("git/ignore"), "*\n").unwrap();
     std::fs::create_dir_all(env.root.join("tmp")).unwrap();
     let before = tree(&env.root);
 
@@ -150,6 +153,7 @@ fn a_run_leaves_nothing_of_the_person_changed() {
         // As in an agent's run, in a git hook of their repository.
         let r = reply(
             command(&env, Some("fake:script.json"))
+                .env("XDG_CONFIG_HOME", &xdg)
                 .env("GIT_DIR", &git)
                 .env("GIT_WORK_TREE", &env.repo)
                 .env("GIT_COMMON_DIR", &git)
@@ -221,6 +225,19 @@ fn a_run_that_stops_early_names_the_step() {
     assert!(r.json["wall_ms"].as_u64().unwrap() > 0);
     let cost = r.json["cost_usd"].as_f64().unwrap();
     assert!((cost - 0.02).abs() < 1e-9, "{cost}");
+}
+
+#[test]
+fn a_failed_lead_run_still_counts_towards_cost() {
+    let env = Env::initialized();
+    let mut s = script();
+    s["steps"][1]["fail"] = json!("error");
+    s["steps"][1]["cost_usd"] = json!(0.07);
+    let r = run(&env, &s);
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["stopped"]["step"], "plan");
+    let cost = r.json["cost_usd"].as_f64().unwrap();
+    assert!((cost - (0.02 + 0.07)).abs() < 1e-9, "{cost}");
 }
 
 /// A question is where a person has to step in. Nobody answers it here, so
@@ -396,6 +413,11 @@ fn a_fixture_is_read_from_beside_the_script() {
 fn a_scenario_is_chosen_by_name() {
     let env = Env::initialized();
     let runner = format!("fake:{}", fixture().display());
+    let r = reply(command(&env, Some(&runner)).args(["--scenario", "idea-to-story"]));
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["scenario"], "idea-to-story");
+    assert_eq!(r.json["passed"], true);
+
     let r = reply(command(&env, Some(&runner)).args(["--scenario", "nope"]));
     assert_eq!(r.code, 2, "{}", r.stdout);
     let message = r.json["error"]["message"].as_str().unwrap();

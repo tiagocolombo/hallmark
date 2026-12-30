@@ -81,8 +81,8 @@ results and transcripts) and the scripted fake runner
 (`HALL_RUNNER=fake:<script>`; see `Env::script` and `Env::hall_fake` in
 `tests/common`). No test may call a real model.
 
-`tests/bench.rs` runs `hall bench` this way, so CI takes an idea to an applied
-plan on every change. When a change to planning breaks it, fix the flow or the
+`tests/bench.rs` runs `hall bench` this way in the full CI suite, taking an idea
+to an applied plan. When a change to planning breaks it, fix the flow or the
 script in `tests/fixtures/bench/`; the scenario's checks are in
 `src/bench/scenarios.json`.
 
