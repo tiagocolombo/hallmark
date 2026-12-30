@@ -121,6 +121,8 @@ src/
                  (ADR 0068)
   planner_eval/  the planners' labelled requests and their scores, for
                  `hall eval --role pm` (ADR 0087)
+  bench/         `hall bench`: the benchmark's scenarios, each run in a
+                 throwaway project and scored (ADR 0087)
   plans.rs       plans for a list of requests, P-0001: journal, checks
                  (ADR 0068)
   budget.rs      budget checks at four levels (ADR 0016)

@@ -1,0 +1,35 @@
+{
+  "scenarios": [
+    {
+      "name": "idea-to-story",
+      "project": "recipe-box",
+      "idea": "A place to keep my family's recipes. Anyone in the family can add a recipe, and I can share one by link with a friend who has no account.",
+      "checks": [
+        {
+          "name": "every story waits for the foundation",
+          "check": "foundation_first"
+        },
+        {
+          "name": "the backlog has the foundation and at least two stories",
+          "check": { "backlog": { "at_least": 3 } }
+        },
+        {
+          "name": "every item has acceptance criteria",
+          "check": "criteria"
+        },
+        {
+          "name": "a story lets the family add a recipe",
+          "check": { "keeps": ["add a recipe", "adds a recipe", "add recipes", "adding a recipe", "new recipe", "create a recipe"] }
+        },
+        {
+          "name": "a story shares a recipe by link",
+          "check": { "keeps": ["by link", "a link", "share link", "shared link", "the link"] }
+        },
+        {
+          "name": "the link needs no account",
+          "check": { "keeps": ["no account", "without an account", "without signing in", "without logging in", "not signed in", "signed out"] }
+        }
+      ]
+    }
+  ]
+}

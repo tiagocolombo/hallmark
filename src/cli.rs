@@ -132,6 +132,11 @@ pub enum Cmd {
     /// scored against what the revert touched, then and now; or, with
     /// `--role pm`, the planners on labelled requests (spends usage).
     Eval(EvalArgs),
+    /// Benchmark the factory: run a scenario, from an idea to an applied
+    /// plan, in a throwaway project, and report the checks it passes, its
+    /// cost, its time and how often a person had to step in. For now only on
+    /// the fake runner (HALL_RUNNER=fake:<script.json>).
+    Bench(BenchArgs),
     /// The merge queue: every open shipped PR in the order the merger
     /// merges them, and why each one waits.
     Queue,
@@ -930,6 +935,13 @@ pub struct EvalArgs {
     pub dry_run: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct BenchArgs {
+    /// The scenario to run (default: the first, idea-to-story).
+    #[arg(long)]
+    pub scenario: Option<String>,
+}
+
 /// Whose work `hall eval` scores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum EvalRole {
@@ -1646,6 +1658,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::History(a)) => record::history(cwd, a),
         Some(Cmd::Stats(a)) => stats::stats(cwd, a),
         Some(Cmd::Eval(a)) => eval::eval(cwd, a),
+        Some(Cmd::Bench(a)) => crate::bench::bench(a),
         Some(Cmd::Queue) => queue::queue(cwd),
         Some(Cmd::Export(a)) => record::export(cwd, a),
         Some(Cmd::Budget(a)) => budget::budget(cwd, a),

@@ -9,6 +9,7 @@ pub mod architect;
 pub mod assayer;
 pub mod autopilot;
 pub mod backlog;
+pub mod bench;
 pub mod board;
 pub mod budget;
 pub mod builder;

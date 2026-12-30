@@ -12,6 +12,7 @@ mod adopt;
 mod architect;
 mod assayer;
 mod backlog;
+mod bench;
 mod brief;
 mod builder;
 #[cfg(unix)]

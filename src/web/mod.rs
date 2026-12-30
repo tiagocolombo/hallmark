@@ -51,7 +51,7 @@ const TOKEN_ENV: &str = "HALL_WEB_TOKEN";
 
 /// Session variables a command run for the page must not see: what it
 /// does is the person's doing, not an agent's or a hook's.
-const SCRUB: &[&str] = &[
+pub(crate) const SCRUB: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_SESSION_ID",
