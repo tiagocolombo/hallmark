@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.84](https://github.com/tiagocolombo/hallmark/compare/v0.3.83...v0.3.84) - 2026-12-30
+
+### Fixed
+
+- Re-check held PRs for conflicts with their base ([#324](https://github.com/tiagocolombo/hallmark/pull/324))
+
 ## [0.3.83](https://github.com/tiagocolombo/hallmark/compare/v0.3.82...v0.3.83) - 2026-12-30
 
 ### Fixed

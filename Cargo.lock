@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "hallmark"
-version = "0.3.83"
+version = "0.3.84"
 dependencies = [
  "assert_cmd",
  "clap",
