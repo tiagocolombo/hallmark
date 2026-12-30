@@ -400,10 +400,8 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     let mut next = None;
     for p in pending(repo, ix)? {
         let req = request(repo, &p)?;
-        if !req
-            .as_ref()
-            .is_some_and(|r| runner::resting_for(repo, r).is_some())
-        {
+        let rest = req.as_ref().and_then(|r| runner::resting_for(repo, r));
+        if rest.is_none() {
             next = Some((p, req));
             break;
         }
