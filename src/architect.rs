@@ -685,14 +685,20 @@ fn shows_passing_test(output: &str) -> bool {
                 .split_whitespace()
                 .skip(2)
                 .any(|w| w == "(cached)" || w.strip_suffix('s').is_some_and(is_decimal));
-        // TAP: `ok 1 - name`, unless it was skipped.
+        // TAP: `ok 1 - name`, unless it was skipped, or `# pass 1`.
         let tap = line
             .strip_prefix("ok ")
             .and_then(|r| r.split_whitespace().next())
             .is_some_and(positive)
             && !line.contains("# skip")
             && !line.contains("# todo");
-        if go || tap || line.starts_with("--- pass:") {
+        let tap_pass = line
+            .trim_start()
+            .strip_prefix("# pass")
+            .and_then(|r| r.strip_prefix(char::is_whitespace))
+            .and_then(|r| r.split_whitespace().next())
+            .is_some_and(positive);
+        if go || tap || tap_pass || line.starts_with("--- pass:") {
             return true;
         }
         let words: Vec<&str> = line
@@ -709,9 +715,16 @@ fn shows_passing_test(output: &str) -> bool {
         }
         words.windows(2).any(|w| {
             let (a, b) = (w[0], w[1]);
-            // `3 passed`, `1 passing`, `pass 1`, `Passed: 1`.
-            let counted = matches!(b, "passed" | "passing" | "pass") && positive(a)
-                || matches!(a, "passed" | "pass") && positive(b);
+            // Only a colon puts the count after the label. In `0 passed, 1
+            // skipped`, the 1 belongs to skipped, even after tokenization.
+            let counted = match (a, b) {
+                ("passed", n) if line.contains("passed:") => positive(n),
+                ("pass", n) if line.contains("pass:") => positive(n),
+                (n, "passed") if !line.contains("passed:") => positive(n),
+                (n, "pass") if !line.contains("pass:") => positive(n),
+                (n, "passing") => positive(n),
+                _ => false,
+            };
             // Runners that say how many ran, and fail when one fails.
             let ran = more(a, skipped)
                 && match b {
@@ -1080,6 +1093,11 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "Ran 1 test in 0.000s\n\nOK (skipped=1)",
             " 0 pass\n 1 skip\nRan 1 test across 1 file.",
             "Executed 1 test, with 1 test skipped and 0 failures",
+            "0 passed, 1 skipped",
+            "Skipped: 1, Passed: 0",
+            "Tests: 0 passed, 1 skipped, 1 total",
+            "Passed!  - Failed:     0, Passed:     0, Skipped:     1",
+            "      \u{1b}[32mTests \u{1b}[39m 0 passed (1)",
         ] {
             assert!(!shows_passing_test(no), "{no}");
         }

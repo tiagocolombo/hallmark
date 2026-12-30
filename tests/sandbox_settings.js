@@ -34,11 +34,21 @@ const KEYS = ['allow_write', 'allow_read', 'deny_read', 'domains', 'unix_sockets
 
   // One place: the mode and every other setting, under the description.
   assert.deepEqual(Object.keys(rows).sort(), ['mode', ...KEYS].map((k) => `sandbox.${k}`).sort());
-  assert(words(rows['sandbox.mode']).includes('Keep AI commands in a sandbox'));
+  const modeText = words(rows['sandbox.mode']);
+  assert(modeText.includes('Keep AI commands in a sandbox'));
+  assert.match(rows['sandbox.mode'], /<option value="auto" selected>Yes, except on Windows without WSL<\/option>/);
+  assert(modeText.includes('Default: Yes, except on Windows without WSL'), modeText);
+  assert(modeText.includes('In automatic mode, native Windows runs commands without the sandbox unless hall itself runs inside WSL'), modeText);
+  assert(modeText.includes('Where a sandbox is needed and can’t start, the run fails'), modeText);
   const about = words(html.slice(0, html.indexOf('<div class="set-row"')));
   for (const w of ['working copy', 'temp folder', 'git directory', 'hosts and sockets you list',
+    'With permission to run Nix, Antigravity can write to ~/.cache/nix and use the Nix daemon socket',
+    'With permission to run Cargo, it can write to Cargo’s registry and git folders only when caches are shared',
     'does not cover', 'project checks', 'claude -p', 'run as you, outside the sandbox',
-    'first item only with Claude, in its sandbox', 'no setting changes that']) {
+    'Claude and Antigravity follow the lists below', 'Nix daemon socket', '~/.cache/nix', 'Cargo’s',
+    'Codex, Gemini CLI, OpenCode',
+    'first item only with Claude, in its sandbox', 'stack’s package registries', 'separate package caches',
+    'no setting changes that']) {
     assert(about.includes(w), `${w}: ${about}`);
   }
 
@@ -55,14 +65,14 @@ const KEYS = ['allow_write', 'allow_read', 'deny_read', 'domains', 'unix_sockets
   };
   assert(defaults.deny_read.includes('~/.ssh'));
   const says = {
-    allow_write: ['Opens', 'write'],
+    allow_write: ['Opens', 'write', 'Antigravity automatically opens ~/.cache/nix', 'Cargo’s registry and git folders'],
     allow_read: ['Opens', 'run programs', 'never lets them write'],
     deny_read: ['Closes', 'Still applies when the sandbox is off'],
-    domains: ['Opens', 'none, commands reach no host'],
-    unix_sockets: ['Opens', 'socket'],
+    domains: ['Opens', 'none, commands reach no host', 'first item always gets its stack’s package registries'],
+    unix_sockets: ['Opens', 'socket', 'Antigravity automatically opens the Nix daemon socket'],
     local_binding: ['listen on this computer'],
     remove_env: ['removed', 'Still applies when the sandbox is off'],
-    private_caches: ['the item’s own folder', 'shared caches'],
+    private_caches: ['the item’s own folder', 'shared caches', 'first item always uses its own folder'],
   };
   for (const key of KEYS) {
     const row = rows[`sandbox.${key}`];
