@@ -682,6 +682,41 @@ mod tests {
     }
 
     #[test]
+    fn claude_models_list_latest_aliases_then_priced_versions() {
+        let list = models(Tool::Claude, Path::new(""));
+        let aliases = ["opus", "sonnet", "haiku", "fable"];
+        assert!(list.len() > aliases.len());
+        for (choice, alias) in list.iter().zip(aliases) {
+            assert_eq!(choice.id, alias);
+            assert!(
+                choice.label.starts_with("Latest "),
+                "{}: {:?}",
+                choice.id,
+                choice.label
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for choice in &list {
+            assert!(seen.insert(choice.id.as_str()), "duplicate {}", choice.id);
+        }
+        for id in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ] {
+            assert!(seen.contains(id), "missing {id}");
+        }
+        for choice in &list[aliases.len()..] {
+            assert!(
+                crate::usage::price(&choice.id).is_some(),
+                "no price for {}",
+                choice.id
+            );
+        }
+    }
+
+    #[test]
     fn every_cli_says_how_to_install_it_and_sign_in_on_each_system() {
         for t in CLIS {
             for windows in [false, true] {

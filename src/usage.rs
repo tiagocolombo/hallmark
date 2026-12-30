@@ -682,7 +682,9 @@ mod tests {
         assert_eq!(price("claude-opus-5-5").unwrap().input, 4.0);
         assert_eq!(price("claude-opus-5-6").unwrap().input, 4.0);
         assert_eq!(price("claude-fable-5-2").unwrap().input, 8.0);
+        assert_eq!(price("claude-mythos-5-2").unwrap().input, 8.0);
         assert_eq!(price("claude-sonnet-5-6").unwrap().cache_read, 0.10);
+        assert_eq!(price("claude-sonnet-5-5").unwrap().cache_read, 0.10);
         assert_eq!(price("claude-opus-5").unwrap().input, 5.0);
         assert_eq!(price("claude-opus-4-8").unwrap().input, 5.0);
         assert_eq!(price("claude-sonnet-4-6").unwrap().input, 3.0);

@@ -1426,13 +1426,30 @@ global.hall = async (args) => {{
 
   // 8a. A job, and one AI for every job, can use an exact Claude model.
   SU.checks[0].models = [{{ id: 'opus', label: 'Latest Opus' }}, {{ id: 'claude-opus-5-6', label: 'Opus 5.6' }}];
+  SU.entries.push({{ key: 'engines.fallback', value: [], default: [], source: 'default', kind: 'list' }});
   global.hall = async (args) => {{ calls.push(args); return {{ reply: {{}} }}; }};
   const pick = (where, part, value) => change({{ pick: where, part }}, {{ value }});
   const wrote = () => took().filter((c) => c[1] === 'set').map((c) => `${{c[2]}} ${{c[4]}}`);
-  assert(roleCard(reviewer).includes('Opus 5.6'));
+  const reviewCard = roleCard(reviewer);
+  assert(reviewCard.includes('Opus 5.6'));
+  assert(!reviewCard.includes('Recommended mix'));
   took();
   await pick('role-review', 'model', 'claude-opus-5-6');
   assert.deepEqual(wrote(), ['roles.review.model claude:claude-opus-5-6']);
+  // Fallback picker defaults Claude to opus, omits Recommended mix, and can add an exact model.
+  await pick('fallback', 'engine', 'claude');
+  assert.equal(SU.pick.fallback.model, 'opus');
+  const fbHtml = fallbackCard();
+  assert(fbHtml.includes('Opus 5.6'));
+  assert(!fbHtml.includes('Recommended mix'));
+  took();
+  await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fbAdd: '' }} }}) }} }});
+  assert.deepEqual(wrote(), ['engines.fallback ["claude:opus"]']);
+  await pick('fallback', 'engine', 'claude');
+  await pick('fallback', 'model', 'claude-opus-5-6');
+  took();
+  await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fbAdd: '' }} }}) }} }});
+  assert.deepEqual(wrote(), ['engines.fallback ["claude:claude-opus-5-6"]']);
   const quickPick = async (model) => {{
     SU.checks = [{{ name: 'claude', title: 'Claude Code', kind: 'cli', state: 'ready', access: 'read+write', models: [{{ id: 'claude-opus-5-6', label: 'Opus 5.6' }}] }}];
     SU.pick = {{}};
@@ -1451,6 +1468,16 @@ global.hall = async (args) => {{
   assert.equal(all.length, JOBS.length);
   assert(all.every((c) => c.endsWith(' claude:claude-opus-5-6')), String(all));
   assert.deepEqual(await quickPick('*other'), []);
+  assert(SU.err.quick);
+  // Non-Claude quick picker never offers Recommended mix and refuses when no model is picked.
+  SU.checks = [{{ name: 'gemini', title: 'Gemini CLI', kind: 'cli', state: 'ready', access: 'read+write', models: [] }}];
+  SU.pick = {{}};
+  SU.err = {{}};
+  domById['quick-engine'] = {{ value: 'gemini' }};
+  assert(!rolesStep().includes('Recommended mix'));
+  took();
+  await quickSetup();
+  assert.deepEqual(wrote(), []);
   assert(SU.err.quick);
   SU.pick = {{}};
   SU.err = {{}};
