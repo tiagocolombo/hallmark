@@ -34,7 +34,7 @@ fs4 = "1.1.1"
 getrandom = "0.4.4"
 globset = "0.4.22"
 httpdate = "1"
-jiff = { version = "0.2.46", features = ["serde"] }
+jiff = { version = "1.1.1", features = ["serde"] }
 notify = "8.2.2"
 notify-rust = "4.19.0"
 plist = "1.11.0"
@@ -51,7 +51,7 @@ tiny_http = "0.12.2"
 toml = "1.2.3"
 toml_edit = "0.25.21"
 # Keep ureq on 3.5.x so rustls uses ring instead of aws-lc-rs/aws-lc-sys (C/CMake build).
-ureq = { version = ">=3.5.2, <3.6", default-features = false, features = ["rustls", "json"] }
+ureq = { version = ">=3.5.2, <3.7", default-features = false, features = ["rustls", "json"] }
 wait-timeout = "0.2.1"
 
 [dev-dependencies]
