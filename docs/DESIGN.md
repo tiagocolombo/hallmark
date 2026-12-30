@@ -1045,7 +1045,11 @@ merger, ci, sweeper, reverts, librarian, notify. Leases
 keep one worker per item and count per phase against `[parallel]` (checks,
 review, fix, ship), not one assayer per repo. Exhausting the provider chain or the daily budget
 pauses the model workers until the reset, recorded as `paused`. Stopping is a
-flag in the state file, so it works the same on every OS. On Windows a
+flag in the state file, so it works the same on every OS. So is the restart
+`hall update` asks for: the loop ends once its runs do and starts the new
+hall, unless it was stopped meanwhile (ADR 0110). Every five minutes the
+daemon looks at the login service, when start at login is on, and repairs one
+that names a missing binary or another home. On Windows a
 daemon started by `hall daemon start` has no console (the `--at-login` task
 gets one visible window from Task Scheduler), so every command it runs
 (`git`, `gh`, `claude`, a gate) is created without a console window of its own

@@ -342,6 +342,34 @@ fn extensions_check(repo: &Repo) -> Option<Check> {
     (!parts.is_empty()).then(|| check("extensions", true, parts.join("; "), None))
 }
 
+/// The login service, repaired when it names a missing binary or another
+/// home and start at login is on (ADR 0110). None when there is none.
+fn login_check() -> Option<Check> {
+    use crate::daemon::service::{self, Login};
+    let (ok, detail) = match service::check() {
+        Ok(Login::Absent) => return None,
+        Ok(Login::LeftAlone(why)) => (true, format!("left alone: {why}")),
+        Ok(Login::Healthy(program)) => (true, format!("runs {program}")),
+        Ok(Login::Repaired { faults, program }) => (
+            true,
+            format!("repaired: it named {faults}; it runs {program} with your own home now"),
+        ),
+        Ok(Login::Faulty { faults, why }) => {
+            (false, format!("it names {faults}; not repaired: {why}"))
+        }
+        Err(e) => (false, e.message),
+    };
+    Some(check(
+        "login service",
+        ok,
+        detail,
+        Some(
+            "with the installed hall, `hall daemon start --at-login` repairs it and \
+             `hall daemon stop --at-login` removes it",
+        ),
+    ))
+}
+
 pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
     doctor_with_repo_probes(cwd, a, true)
 }
@@ -522,6 +550,7 @@ pub(crate) fn doctor_with_repo_probes(
         },
         Some("hall daemon start --at-login"),
     ));
+    checks.extend(login_check());
 
     let factory = if a.factory || a.fresh_copy {
         Some(run_factory_audit(cwd, a.fresh_copy))

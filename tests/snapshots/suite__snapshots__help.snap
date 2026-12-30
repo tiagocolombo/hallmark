@@ -1305,6 +1305,14 @@ expression: v
           "required": false,
           "syntax": "--repo <repo>",
           "takes_value": true
+        },
+        {
+          "default": "false",
+          "help": "Start only as the restart `hall update` asked the daemon for, and exit if it was withdrawn (the daemon runs this itself)",
+          "name": "restart",
+          "required": false,
+          "syntax": "--restart",
+          "takes_value": false
         }
       ],
       "name": "daemon run",

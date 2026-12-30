@@ -162,12 +162,16 @@ impl Render for DaemonOut {
             {
                 s.push_str(&format!("  now      {c}\n"));
             }
+            if self.running && st.restart.is_some() {
+                s.push_str("  next     restarts on the updated hall once its runs end\n");
+            }
         }
         if let Some(n) = &self.note {
             s.push_str(&format!("  {n}\n"));
         }
         if let Some(sv) = &self.service {
             let what = match (sv.action.as_str(), sv.dry_run) {
+                _ if sv.left_alone.is_some() => "left alone",
                 ("install", false) => "installed",
                 ("install", true) => "would install",
                 (_, false) => "removed",
@@ -177,7 +181,9 @@ impl Render for DaemonOut {
                 "  login    {what} {} ({})\n",
                 sv.label, sv.manager
             ));
-            s.push_str(&format!("           {}\n", sv.definition));
+            if sv.left_alone.is_none() {
+                s.push_str(&format!("           {}\n", sv.definition));
+            }
         }
         if let Some(a) = self.at_login {
             s.push_str(&format!(
@@ -237,12 +243,14 @@ pub fn daemon(cwd: &Path, a: DaemonArgs) -> Result<Response> {
             once: true,
             only,
             repo,
+            ..
         } => run_once(cwd, &only, repo.as_deref()),
         DaemonAction::Run {
             once: false,
             only,
             repo,
-        } => run_loop(&only, repo.as_deref()),
+            restart,
+        } => run_loop(&only, repo.as_deref(), restart),
         DaemonAction::Start { at_login } => start(at_login),
         DaemonAction::Stop { at_login } => stop(at_login),
         DaemonAction::Status => status(),
@@ -337,9 +345,9 @@ fn run_once(cwd: &Path, only: &[String], repo: Option<&str>) -> Result<Response>
     Ok(Response::new(out, next))
 }
 
-fn run_loop(only: &[String], repo: Option<&str>) -> Result<Response> {
+fn run_loop(only: &[String], repo: Option<&str>, restart: bool) -> Result<Response> {
     check_only(only)?;
-    let repo = match repo {
+    let target = match repo {
         Some(r) => {
             let t = targets::resolve(r)?;
             Some(strict_target(&t.path)?)
@@ -348,8 +356,9 @@ fn run_loop(only: &[String], repo: Option<&str>) -> Result<Response> {
     };
     let st = run::run_loop(&run::Options {
         only: only.to_vec(),
-        repo,
+        repo: target,
         poll: run::poll_interval(),
+        restart,
     })
     .inspect_err(|e| {
         // A login service's output goes nowhere, and `hall daemon start`'s
@@ -360,6 +369,19 @@ fn run_loop(only: &[String], repo: Option<&str>) -> Result<Response> {
             run::log(&format!("daemon stopped on an error: {}", e.message));
         }
     })?;
+    // Still wanted as it ended: `hall update` asked for a restart. The next
+    // loop takes the request, or sees that it was withdrawn since.
+    if let Some(exe) = st.restart.as_deref().filter(|_| st.wanted) {
+        run::log(&format!("restarting on {exe}"));
+        let mut args = Vec::new();
+        if !only.is_empty() {
+            args.extend(["--only".to_string(), only.join(",")]);
+        }
+        if let Some(r) = repo {
+            args.extend(["--repo".to_string(), r.to_string()]);
+        }
+        spawn::restart(Path::new(exe), &args).inspect_err(|e| run::log(&e.message))?;
+    }
     let mut out = DaemonOut::new("run", false);
     out.state = Some(without_repos(st));
     Ok(Response::new(
@@ -409,9 +431,12 @@ fn start(at_login: bool) -> Result<Response> {
     out.changed = Some(changed);
     out.state = state::load().map(without_repos);
     out.log = Some(paths::display(&state::log_path()));
+    let mut notes = Vec::new();
     if !changed {
-        out.note = Some("already running".into());
+        notes.push("already running".to_string());
     }
+    notes.extend(left_alone(out.service.as_ref()));
+    out.note = (!notes.is_empty()).then(|| notes.join("; "));
     Ok(Response::new(
         out,
         vec![
@@ -435,6 +460,10 @@ fn launch_and_wait() -> Result<()> {
             return Ok(());
         }
         if let Ok(Some(status)) = child.try_wait() {
+            // Another one was faster (the restart of an update).
+            if state::instance_running() {
+                return Ok(());
+            }
             return Err(HallError::new(
                 ErrorCode::CommandFailed,
                 format!(
@@ -461,7 +490,10 @@ fn launch_and_wait() -> Result<()> {
 /// Asks the loop to stop and waits for it: (was wanted, was running, still
 /// running). `hall kill` stops the daemon this way too.
 fn ask_to_stop() -> Result<(bool, bool, bool)> {
-    let was_wanted = state::update(|s| std::mem::replace(&mut s.wanted, false))?;
+    let was_wanted = state::update(|s| {
+        s.restart = None;
+        std::mem::replace(&mut s.wanted, false)
+    })?;
     let was_running = state::instance_running();
     let deadline = Instant::now() + STOP_WAIT;
     let mut running = was_running;
@@ -488,8 +520,9 @@ fn stop(at_login: bool) -> Result<Response> {
     }
     out.changed = Some(changed);
     out.state = state::load().map(without_repos);
+    let mut notes = Vec::new();
     let next = if running {
-        out.note = Some(format!(
+        notes.push(format!(
             "still finishing its current pass; it exits right after (waited {}s)",
             STOP_WAIT.as_secs()
         ));
@@ -497,7 +530,63 @@ fn stop(at_login: bool) -> Result<Response> {
     } else {
         vec!["hall daemon start".into(), "hall daemon status".into()]
     };
+    notes.extend(left_alone(out.service.as_ref()));
+    out.note = (!notes.is_empty()).then(|| notes.join("; "));
     Ok(Response::new(out, next))
+}
+
+/// Why `--at-login` did nothing, for the reply's note.
+fn left_alone(sv: Option<&ServiceOut>) -> Option<String> {
+    let why = sv?.left_alone.as_ref()?;
+    Some(format!("the login service was left alone: {why}"))
+}
+
+/// How an update's restart went.
+pub(crate) enum Restart {
+    /// The new hall's daemon runs.
+    Done,
+    /// The daemon is in the middle of a run, and restarts after it.
+    Waiting,
+    /// The person stopped it: it stays stopped.
+    Stopped,
+    /// It ended, and the new one didn't start.
+    Failed,
+    /// It runs a hall from before restart requests, and dropped this one.
+    Unsupported,
+}
+
+/// Asks the running daemon to restart on `exe` once its runs end, and waits
+/// a little for it. The request is in the state file, so it needs neither
+/// this process nor the person (ADR 0110).
+pub(crate) fn restart_on(exe: &Path) -> Result<Restart> {
+    let Some(before) = state::update(|s| {
+        s.wanted.then(|| {
+            s.restart = Some(exe.to_string_lossy().into_owned());
+            s.started_at
+        })
+    })?
+    else {
+        return Ok(Restart::Stopped);
+    };
+    let deadline = Instant::now() + STOP_WAIT;
+    loop {
+        let s = state::load().unwrap_or_default();
+        let running = state::instance_running();
+        if !s.wanted {
+            return Ok(Restart::Stopped);
+        }
+        if running && s.started_at != before {
+            return Ok(Restart::Done);
+        }
+        if Instant::now() >= deadline {
+            return Ok(match (running, s.restart) {
+                (false, _) => Restart::Failed,
+                (true, Some(_)) => Restart::Waiting,
+                (true, None) => Restart::Unsupported,
+            });
+        }
+        crate::daemon::nap(Duration::from_millis(100));
+    }
 }
 
 fn status() -> Result<Response> {

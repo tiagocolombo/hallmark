@@ -39,6 +39,7 @@ mod introspect;
 mod leftovers;
 mod library;
 mod local_ship;
+mod login_service;
 #[cfg(unix)]
 mod merger;
 mod parallel;

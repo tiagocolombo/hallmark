@@ -1,7 +1,8 @@
 # 0017. The daemon process: one instance, stop by file, pauses for everyone
 
 Status: Accepted, 2026-10-09. Amended by 0054: every command the daemon
-runs is created without a console window on Windows.
+runs is created without a console window on Windows. Amended by 0110: an
+update's restart, and who may touch the login service.
 
 ## Context
 

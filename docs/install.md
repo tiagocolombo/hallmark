@@ -191,8 +191,11 @@ runs `cargo install --git … --rev <that commit> --locked --force` into the
 nothing and says so. Then it has the new `hall` rewrite the Claude Code plugin
 (if you installed it) and restarts a running daemon on the new binary. A
 daemon in the middle of a run (a review, a fix) finishes that run on the old
-binary first: `hall update` says so, and you run `hall daemon start` once
-`hall daemon status` shows it has exited. Restart Claude Code afterwards.
+binary first, then restarts on the new one by itself: `hall update` says so,
+and there is nothing for you to do. A daemon you stopped, before or after the
+update, stays stopped
+([ADR 0110](decisions/0110-the-daemon-comes-back-by-itself.md)). Restart
+Claude Code afterwards.
 
 The web app (`hall web`) has the same update: its **Update and restart**
 button runs `hall update` and starts the new `hall web` on the same port and

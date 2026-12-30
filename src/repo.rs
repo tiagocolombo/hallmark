@@ -212,6 +212,11 @@ pub fn user_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("HALL_HOME") {
         return PathBuf::from(p);
     }
+    default_user_dir()
+}
+
+/// Your own home: [`user_dir`] whatever `HALL_HOME` says.
+pub fn default_user_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("hallmark")
