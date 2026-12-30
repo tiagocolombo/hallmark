@@ -776,6 +776,40 @@ fn antigravity_questions_resume_the_conversation() {
     assert_eq!(calls[0]["resume"], "agy");
 }
 
+/// An answer for an engine that rests waits, and the next one goes out.
+#[test]
+fn an_answer_for_a_resting_engine_holds_up_no_other() {
+    let env = Env::initialized();
+    let (_, wt) = env.new_item("question");
+    let asked = |engine: &str| {
+        let ask = env.hall(&wt, &["ask", &format!("{engine}?")]);
+        hook(
+            &env,
+            &["post-tool-use", "--engine", engine],
+            json!({
+                "session_id": engine, "cwd": p(&wt), "tool_name": "Bash",
+                "tool_input": {"command": "hall ask x"}, "tool_response": ask.stdout
+            }),
+            &[],
+        );
+        let qid = ask.json["qid"].as_str().unwrap().to_string();
+        assert_eq!(env.hall(&wt, &["answer", &qid, "yes"]).code, 0);
+    };
+    asked("gemini");
+    asked("opencode");
+    let file = env.repo.join(".git/hallmark/engine-limits.json");
+    let state = json!({"limits": {}, "last": {}, "backoffs":
+        {"gemini": {"failures": 1, "until": "2099-01-01T00:00:00Z"}}});
+    std::fs::write(&file, state.to_string()).unwrap();
+    assert_eq!(resume_tick(&env), "worked");
+    assert_eq!(resume_tick(&env), "idle");
+    assert_eq!(env.fake_calls().len(), 1);
+    assert_eq!(env.fake_calls()[0]["engine"], "opencode");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(resume_tick(&env), "worked");
+    assert_eq!(env.fake_calls()[1]["engine"], "gemini");
+}
+
 #[test]
 fn other_engines_notifications_offer_no_claude_command() {
     let env = Env::initialized();

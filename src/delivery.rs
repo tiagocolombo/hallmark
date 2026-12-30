@@ -248,7 +248,7 @@ fn rebase_next(ctx: &WorkerCtx) -> Result<Option<Progress>> {
     let ttl = SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
     let resting = runner::resting(repo, Role::Fixer).is_some();
     let Some((item, held_lease)) = lease::claim_next_where(repo, ACTOR, &ctx.holder, ttl, |i| {
-        !resting || needs_no_run(i)
+        !resting || needs_no_run(repo, i)
     })?
     else {
         return Ok(None);
@@ -259,8 +259,16 @@ fn rebase_next(ctx: &WorkerCtx) -> Result<Option<Progress>> {
 }
 
 /// A rebase that isn't known to conflict: git may do it alone.
-fn needs_no_run(item: &Item) -> bool {
+fn needs_no_run(repo: &Repo, item: &Item) -> bool {
     item.rebase.as_ref().is_some_and(|r| r.files.is_empty())
+        && !std::fs::read_to_string(conflict_mark(repo, item.id))
+            .is_ok_and(|tried| git::head(Path::new(&item.worktree)).is_ok_and(|h| h == tried))
+}
+
+/// Holds the commit whose rebase conflicted while the dev run had no engine,
+/// so that it isn't tried again on every tick until there is one.
+fn conflict_mark(repo: &Repo, id: ItemId) -> PathBuf {
+    repo.hall.item_dir(id).join("rebase-conflict")
 }
 
 /// `resting`: the dev run has no engine to run on for now.
@@ -486,6 +494,9 @@ fn resolve(
         }
         Metered::Resting(_) => {
             undo();
+            if !resumed {
+                std::fs::write(conflict_mark(repo, id), git::head(wt)?)?;
+            }
             Ok(Progress::Idle)
         }
         Metered::Failed {

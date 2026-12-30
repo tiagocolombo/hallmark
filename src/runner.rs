@@ -1546,6 +1546,11 @@ pub struct Rest {
     pub reason: String,
 }
 
+/// [`resting`] for one request, whose engines may not be its role's.
+pub(crate) fn resting_for(repo: &Repo, req: &RunRequest) -> Option<Rest> {
+    routing::resting_for(repo, req)
+}
+
 /// [`Metered::Resting`], known before the work for a run is prepared. `None`
 /// too when only plan limits are in the way: those pause the daemon.
 pub(crate) fn resting(repo: &Repo, role: crate::config::Role) -> Option<Rest> {

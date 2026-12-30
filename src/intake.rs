@@ -393,6 +393,10 @@ fn run(
                 });
                 return Ran::Limited(reason, matches!(began, Ok(Ok(_))));
             }
+            // The engine will be back: not a failed try.
+            if let Failure::CoolingDown { .. } = &failure {
+                return Ran::Limited(reason, false);
+            }
             let setting = match failure {
                 Failure::Budget => Some("intake.max_usd=<usd>"),
                 Failure::Timeout => Some("intake.timeout=<duration>"),
@@ -401,7 +405,9 @@ fn run(
             Ran::Failed(reason, setting)
         }
         Ok(Metered::Blocked(stop)) => Ran::Skipped(format!("{who} did not run: {}", stop.reason)),
-        Ok(Metered::Resting(rest)) => Ran::Skipped(format!("{who} did not run: {}", rest.reason)),
+        Ok(Metered::Resting(rest)) => {
+            Ran::Limited(format!("{who} did not run: {}", rest.reason), false)
+        }
         Err(e) => Ran::Skipped(format!("{who} could not run: {}", e.message)),
     }
 }

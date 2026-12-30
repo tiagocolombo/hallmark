@@ -396,10 +396,22 @@ pub fn request(repo: &Repo, p: &Pending) -> Result<Option<RunRequest>> {
 
 fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     let repo = ctx.repo;
-    let Some(p) = pending(repo, ix)?.into_iter().next() else {
+    // An answer whose engine is resting waits, and holds up no other.
+    let mut next = None;
+    for p in pending(repo, ix)? {
+        let req = request(repo, &p)?;
+        if !req
+            .as_ref()
+            .is_some_and(|r| runner::resting_for(repo, r).is_some())
+        {
+            next = Some((p, req));
+            break;
+        }
+    }
+    let Some((p, req)) = next else {
         return Ok(None);
     };
-    let Some(req) = request(repo, &p)? else {
+    let Some(req) = req else {
         let tool = p.engine.label();
         record(
             repo,

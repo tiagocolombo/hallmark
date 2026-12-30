@@ -873,6 +873,34 @@ fn a_rate_limit_on_the_security_pass_pauses_without_a_verdict() {
     assert_eq!(state(&env, &id), "review");
 }
 
+/// The review's engine breaks during the security pass, and the other one is
+/// at a plan limit: no approval without the pass.
+#[test]
+fn a_security_pass_that_must_wait_for_an_engine_records_no_verdict() {
+    let env = Env::initialized();
+    configure(&env, &[("security_review", "[\"auth.rs\"]")]);
+    configure_table(&env, "\n[roles.review]\nfallback = [\"codex:gpt-5\"]\n");
+    let (id, _, _) = ready_item(&env, "Login", "auth.rs", "fn login() {}\n");
+    let script = env.script(json!([
+        reviewer(verdict(vec![], json!([]))),
+        {"role": "security", "fail": "permission_denied"},
+    ]));
+    tick(&env, &script);
+    let state_file = env.repo.join(".git/hallmark/engine-limits.json");
+    let limited = json!({"limits": {"claude": "2099-01-01T00:00:00Z"}, "last": {}});
+    std::fs::write(state_file, limited.to_string()).unwrap();
+    let r = tick(&env, &script);
+    assert!(what(&r).contains("security pass"), "{}", r.stdout);
+    assert_eq!(env.fake_calls().len(), 2);
+    // Then the review waits too, instead of running again and again.
+    let r = tick(&env, &script);
+    assert_eq!(r.json["steps"][0]["progress"], "idle", "{}", r.stdout);
+    assert_eq!(env.fake_calls().len(), 2);
+    assert!(events_of(&env, &id, "verdict").is_empty());
+    assert!(events_of(&env, &id, "security_pass").is_empty());
+    assert_eq!(state(&env, &id), "review");
+}
+
 #[test]
 fn an_unlimited_review_timeout_still_limits_the_verifier() {
     let env = Env::initialized();
@@ -2336,6 +2364,11 @@ fn a_rebase_that_leaves_the_approved_change_as_it_was_keeps_its_approval() {
     let (id, _, approved, head) = approved_then_rewritten(&env, &script, |_| {});
     assert_ne!(approved, head);
 
+    // The reviewer has no engine for now, and needs none.
+    let resting = json!({"limits": {}, "last": {}, "backoffs":
+        {"claude": {"failures": 1, "until": "2099-01-01T00:00:00Z"}}});
+    let file = env.repo.join(".git/hallmark/engine-limits.json");
+    std::fs::write(file, resting.to_string()).unwrap();
     tick(&env, &script);
     let r = tick(&env, &script);
     assert!(what(&r).contains("approval carried"), "{}", r.stdout);

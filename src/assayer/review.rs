@@ -216,18 +216,9 @@ pub fn run(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
 /// whose note names the approved commit. None when it doesn't apply.
 fn carry(repo: &Repo, item: &Item, events: &[Event], sha: &str) -> Result<Option<Progress>> {
     let base = super::base::Base::resolve(repo, &item.base)?;
-    let merge_base = super::prompt::fork_point(repo, item, &base.sha, sha);
-    let Some(cmp) = super::rebased::compare(repo, item, sha, &merge_base) else {
+    let Some(cmp) = carried_from(repo, item, events, sha, &base) else {
         return Ok(None);
     };
-    // Something serious was reopened since the approval: a reviewer rules.
-    let serious = Ledger::from_events(events)
-        .open()
-        .iter()
-        .any(|t| t.finding.severity.blocks() && !t.finding.pre_existing);
-    if !cmp.same() || serious {
-        return Ok(None);
-    }
     let id = item.id;
     let mv = ModelVerdict {
         summary: format!(
@@ -278,6 +269,36 @@ fn carry(repo: &Repo, item: &Item, events: &[Event], sha: &str) -> Result<Option
         super::verdict::kind(rec.verdict),
         short(&cmp.approved)
     ))))
+}
+
+/// The approval that still stands at `sha`, if one does.
+fn carried_from(
+    repo: &Repo,
+    item: &Item,
+    events: &[Event],
+    sha: &str,
+    base: &super::base::Base,
+) -> Option<super::rebased::SinceApproval> {
+    let merge_base = super::prompt::fork_point(repo, item, &base.sha, sha);
+    let cmp = super::rebased::compare(repo, item, sha, &merge_base)?;
+    // Something serious was reopened since the approval: a reviewer rules.
+    let serious = Ledger::from_events(events)
+        .open()
+        .iter()
+        .any(|t| t.finding.severity.blocks() && !t.finding.pre_existing);
+    (cmp.same() && !serious).then_some(cmp)
+}
+
+/// Whether [`run`] would settle `item` without a model run.
+pub(super) fn carries(repo: &Repo, item: &Item) -> bool {
+    let (Some(sha), Ok(events), Ok(base)) = (
+        item.frozen_sha.as_deref(),
+        repo.hall.read_item(item.id),
+        super::base::Base::resolve(repo, &item.base),
+    ) else {
+        return false;
+    };
+    carried_from(repo, item, &events, sha, &base).is_some()
 }
 
 /// The reviewer named on a verdict that carried an approval across a

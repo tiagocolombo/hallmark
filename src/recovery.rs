@@ -247,47 +247,35 @@ fn build_diff(wt: &Path, files: &[String]) -> String {
         }
         out.push('\n');
     }
+    // New files, staged or not, are named below and never copied.
+    let diff = |more: &[&str]| {
+        let mut args = vec![
+            "--no-optional-locks",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+        ];
+        args.extend(more);
+        if !files.is_empty() {
+            args.push("--");
+            args.extend(files.iter().map(String::as_str));
+        }
+        git::run(wt, &args)
+    };
     let mut tracked_diff = String::new();
-    let mut args = vec![
-        "--no-optional-locks",
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "HEAD",
-    ];
-    if !files.is_empty() {
-        args.push("--");
-        args.extend(files.iter().map(String::as_str));
-    }
-    match git::run(wt, &args) {
+    match diff(&["--diff-filter=a", "HEAD"]) {
         Ok(d) => tracked_diff = d,
         Err(_) => {
             // During a rebase conflict or unusual index state, combine unstaged
             // and staged diffs.
-            let mut uargs = vec!["--no-optional-locks", "diff", "--no-color", "--no-ext-diff"];
-            let mut sargs = vec![
-                "--no-optional-locks",
-                "diff",
-                "--cached",
-                "--no-color",
-                "--no-ext-diff",
-            ];
-            if !files.is_empty() {
-                uargs.push("--");
-                uargs.extend(files.iter().map(String::as_str));
-                sargs.push("--");
-                sargs.extend(files.iter().map(String::as_str));
-            }
-            if let Ok(u) = git::run(wt, &uargs)
-                && !u.is_empty()
-            {
-                tracked_diff.push_str(&u);
-                tracked_diff.push('\n');
-            }
-            if let Ok(s) = git::run(wt, &sargs)
-                && !s.is_empty()
-            {
-                tracked_diff.push_str(&s);
+            for more in [&["--diff-filter=a"][..], &["--diff-filter=a", "--cached"]] {
+                if let Ok(d) = diff(more)
+                    && !d.is_empty()
+                {
+                    tracked_diff.push_str(&d);
+                    tracked_diff.push('\n');
+                }
             }
         }
     }
@@ -297,12 +285,15 @@ fn build_diff(wt: &Path, files: &[String]) -> String {
             out.push('\n');
         }
     }
-    // New files are named, never copied. They are still in the worktree, and
-    // one may be a secret like `.env` whose ignore rule is gone.
-    let status = git::changed_status(wt, true).unwrap_or_default();
+    // They are still in the worktree, and one may be a secret like `.env`
+    // whose ignore rule is gone.
     let wanted: HashSet<&str> = files.iter().map(String::as_str).collect();
-    for (tracked, file) in status {
-        if !tracked && (wanted.is_empty() || wanted.contains(file.as_str())) {
+    let untracked = git::changed_status(wt, true).unwrap_or_default();
+    let untracked = untracked.into_iter().filter(|(tracked, _)| !tracked);
+    let staged = diff(&["--diff-filter=A", "--name-only", "-z", "HEAD"]).unwrap_or_default();
+    let staged = staged.split_terminator('\0').map(String::from);
+    for file in staged.chain(untracked.map(|(_, f)| f)) {
+        if wanted.is_empty() || wanted.contains(file.as_str()) {
             let size = fs::symlink_metadata(wt.join(&file)).map_or(0, |m| m.len());
             out.push_str(&format!("# new file, not copied: {file} ({size} bytes)\n"));
         }
@@ -516,6 +507,12 @@ mod tests {
             assert_eq!(diff.contains("+# none"), !commit, "{diff}");
             assert!(diff.contains("not copied: .env (13 bytes)"), "{diff}");
             assert!(!diff.contains("secret"), "{diff}");
+            // Staged, it isn't untracked any more.
+            git::run(wt, &["add", ".env"]).unwrap();
+            let diff = build_diff(wt, &[]);
+            assert_eq!(diff.matches("not copied: .env (13 bytes)").count(), 1);
+            assert!(!diff.contains("secret"), "{diff}");
+            git::run(wt, &["reset", "-q", "--", ".env"]).unwrap();
         }
     }
 

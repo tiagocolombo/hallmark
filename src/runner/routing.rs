@@ -291,9 +291,11 @@ pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<EngineProbe, E
         status.until = status
             .until
             .max(state.limits.get(&probe.label(config)).copied());
-        // An API provider's rest is kept under the name its role gives it.
+        // An API provider's rest is kept under the name its role gives it. A
+        // CLI of the same name keeps its own there.
         let names: &[&str] = match probe {
             Cli(name) => &[name],
+            Api(name) if is_cli(name, config) => &["api"],
             Api(name) => &[name, "api"],
         };
         status.backoff = names.iter().find_map(|name| {
@@ -1218,12 +1220,15 @@ base_url = "http://127.0.0.1:1"
         let until = crate::worker::now() + SignedDuration::from_mins(30);
         update(&repo.hall, |s| {
             s.limits.insert("gemini".into(), until);
+            s.backoffs.entry("gemini".into()).or_default().until = until;
         });
         let engines = configured_engines(Some(&repo));
         let cli = &engines[&EngineProbe::Cli("gemini".into())];
         let api = &engines[&EngineProbe::Api("gemini".into())];
         assert_eq!(cli.until, Some(until));
         assert_eq!(api.until, None);
+        assert!(cli.backoff.is_some());
+        assert_eq!(api.backoff, None);
     }
 
     #[test]

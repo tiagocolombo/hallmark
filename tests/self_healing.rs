@@ -250,6 +250,60 @@ fn a_resumed_rebase_stays_ours_until_a_person_changes_it() {
     }
 }
 
+/// While the dev run's engine rests, git still rebases what it can alone. A
+/// rebase that conflicts is undone, and isn't tried again until there is one.
+#[cfg(unix)]
+#[test]
+fn a_rebase_without_an_engine_is_finished_or_undone_and_waits() {
+    for conflicts in [false, true] {
+        let env = Env::initialized();
+        let (id, wt, sha) =
+            reopened_delivery_item(&env, "Retry webhooks", "https://github.com/acme/app/pull/1");
+        let file = if conflicts { "retry.rs" } else { "other.rs" };
+        commit_file(&env.repo, file, "fn main_side() {}\n");
+        append(
+            &env,
+            &id,
+            "delivery",
+            Body::RebaseRequested {
+                onto: "main".into(),
+                reason: "behind main".into(),
+                files: vec![],
+            },
+        );
+        let limits = hall(&env).root.join("engine-limits.json");
+        let until = Timestamp::now() + SignedDuration::from_mins(60);
+        let resting = json!({"limits": {}, "last": {}, "backoffs":
+            {"claude": {"failures": 4, "until": until}}});
+        std::fs::write(&limits, resting.to_string()).unwrap();
+        let script = env.script(json!([{
+            "role": "fixer",
+            "files": {"retry.rs": "fn retry() { both(); }\n"},
+            "run": ["git add retry.rs", "GIT_EDITOR=true git rebase --continue"],
+            "result": "resolved"
+        }]));
+        let live = || std::fs::read_to_string(hall(&env).live_log()).unwrap();
+        for _ in 0..3 {
+            let step = run_worker_at(&env, "delivery", &script, Timestamp::now());
+            if conflicts {
+                assert_eq!(step["progress"], "idle", "{step}");
+            }
+            assert!(!hallmark::git::rebase_in_progress(&wt));
+        }
+        assert!(events(&env, &id, "held").is_empty());
+        assert!(env.fake_calls().is_empty());
+        assert_eq!(live().matches("delivery: rebasing").count(), 1);
+        if conflicts {
+            assert_eq!(git(&wt, &["rev-parse", "HEAD"]), sha);
+            assert_eq!(state(&env, &id), "development");
+            std::fs::remove_file(&limits).unwrap();
+            run_worker_at(&env, "delivery", &script, Timestamp::now());
+            assert_eq!(env.fake_calls().len(), 1);
+        }
+        assert_eq!(state(&env, &id), "checks");
+    }
+}
+
 /// The base can move while Hallmark is down: the old rebase is finished, and
 /// the next tick starts one onto the new base.
 #[cfg(unix)]
@@ -815,6 +869,7 @@ fn engine_backoff(second_model: bool) {
     let held = events(&env, &id, "held");
     assert_eq!(held.len(), 1);
     assert_eq!(held[0]["recoverable"], json!(true));
+    assert_eq!(held[0]["role"], "fixer");
 }
 
 // --- Criterion 4 & 7: Recoverable vs human holds, auto-release triggers, cap --
