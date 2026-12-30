@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.95](https://github.com/tiagocolombo/hallmark/compare/v0.3.94...v0.3.95) - 2026-12-30
+
+### Added
+
+- Fewer repeat reviews: the fixer checks its own diff ([#350](https://github.com/tiagocolombo/hallmark/pull/350))
+
 ## [0.3.94](https://github.com/tiagocolombo/hallmark/compare/v0.3.93...v0.3.94) - 2026-12-30
 
 ### Added
