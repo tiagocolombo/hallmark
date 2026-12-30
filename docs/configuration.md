@@ -130,7 +130,7 @@ deny_read     = ["~/.ssh", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/
                  "~/.docker/config.json", "~/.gnupg", "~/.kube", "~/.netrc", "~/.npmrc",
                  "~/.claude.json", "~/.claude/.credentials.json"]
 domains       = []          # hosts its commands may reach; none by default
-private_caches = false      # true: packages download into the item's own folder, not your caches
+private_caches = false      # true: packages download into the item's own folder, not your caches (not for a sandboxed Codex)
 unix_sockets  = []          # sockets its commands may connect to
 local_binding = true        # its commands may listen on localhost
 remove_env    = ["SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
@@ -732,8 +732,9 @@ change your machine (ADR 0053):
   pip, uv, Go, Gradle, Maven and NuGet in the runs that write code download
   into `hall-cache` in the worktree's git directory. Nothing reaches your own
   caches or another item, and the folder goes with the worktree. Each item
-  downloads its packages again. Codex runs don't use it: Codex's sandbox can't
-  write there, and can't write your caches either.
+  downloads its packages again. Codex in its sandbox doesn't use the folder:
+  it can write neither there nor to your caches. With `mode = "off"`, Codex
+  uses it too.
 - **A new project's first item** is built only by Claude Code in this sandbox,
   with the registries of its stack and always with private caches. With another
   engine, `mode = "off"`, or native Windows in `auto` (use WSL), it is held,

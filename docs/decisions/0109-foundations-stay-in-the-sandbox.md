@@ -24,7 +24,9 @@ person to run the new gates with their own privileges.
 - **No shared package cache.** Package managers download into
   `hall-cache` in the worktree's own git directory, which is removed with the
   worktree. `[sandbox] private_caches = true`, which the foundation must
-  commit when it names a registry, does the same for later runs that write.
+  commit when it names a registry, does the same for later runs that write. A
+  sandboxed Codex is the exception: it can write neither that folder nor your
+  caches.
 - **The new gates run only inside the Builder's sandbox**, from its
   `hall propose-ready`. Anywhere else, Hallmark runs nothing from the branch:
   the other checks apply and the item waits for a person.

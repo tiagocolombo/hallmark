@@ -756,7 +756,8 @@ pub struct Sandbox {
     /// Hosts a run's commands may reach ("crates.io"). Empty: none.
     pub domains: Vec<String>,
     /// Package managers in the runs that write code download into the item's
-    /// own folder, not your shared caches (ADR 0109).
+    /// own folder, not your shared caches (ADR 0109). A sandboxed Codex can
+    /// write neither, so it doesn't use the folder.
     pub private_caches: bool,
     /// Unix sockets a run's commands may connect to, such as the Nix daemon's.
     pub unix_sockets: Vec<String>,

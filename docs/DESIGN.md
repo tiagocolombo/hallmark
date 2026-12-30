@@ -665,8 +665,15 @@ A new project's foundation is built only by Claude Code in this sandbox
 engine or no sandbox the item is held, and the run never falls back. It may
 reach the registries the Architect named, gets rules for that stack's
 generator, package manager and tests, and downloads into `hall-cache` in the
-worktree's git directory. `[sandbox] private_caches` does that last part for
-every run that writes.
+worktree's git directory.
+
+`[sandbox] private_caches` does that last part for later Builder, fixer and
+Delivery office runs, by the engine of each attempt. Claude Code's sandbox
+lets commands write there already. Antigravity gets `read_file` and
+`write_file` rules for `hall-cache` only, never for the git directory above
+it, and loses its write rules for `~/.cargo/registry` and `~/.cargo/git`.
+Codex in `workspace-write` can write neither that folder nor your caches, so
+it doesn't get the variables; with `mode = "off"` it does.
 
 The widenings: `allow_read` above, (ADR 0071) a fixer run after failed checks
 reading the item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`),

@@ -793,6 +793,39 @@ fn fallback_chain_skips_limited_engines_then_restores_the_primary() {
     assert!(log.contains("from gemini:last to claude:sonnet"), "{log}");
 }
 
+/// Codex's sandbox can't write the run's own caches, so each attempt gets
+/// them, or not, by its own engine (ADR 0109).
+#[test]
+fn a_fallback_gets_the_caches_its_own_engine_can_use() {
+    for (first, second, cached) in [
+        ("antigravity", "codex", [true, false]),
+        ("codex", "antigravity", [false, true]),
+    ] {
+        let env = on();
+        set_config(&env, "sandbox.private_caches", "true");
+        set_config(&env, "roles.build.engine", &format!("{first:?}"));
+        set_config(&env, "roles.build.model", "\"primary\"");
+        let fallback = format!("[\"{second}:other\"]");
+        set_config(&env, "roles.build.fallback", &fallback);
+        env.new_item("Retry webhooks");
+        let script = env.script(json!([
+            {"role": "builder", "fail": "rate_limit"},
+            {"role": "builder", "fail": "rate_limit"},
+        ]));
+        pass(&env, &script);
+        let calls = env.fake_calls();
+        let engines: Vec<_> = calls.iter().map(|c| c["engine"].clone()).collect();
+        assert_eq!(engines, [first, second]);
+        for (call, cached) in calls.iter().zip(cached) {
+            let vars = call["env"].as_array().unwrap();
+            for name in ["npm_config_cache", "CARGO_HOME", "GOFLAGS"] {
+                let has = vars.iter().any(|v| v[0] == name);
+                assert_eq!(has, cached, "{first} then {second}: {name}");
+            }
+        }
+    }
+}
+
 #[test]
 fn exhausting_the_chain_pauses_until_the_earliest_reset() {
     let env = on();

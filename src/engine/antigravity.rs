@@ -1137,11 +1137,15 @@ mod tests {
             ..Default::default()
         };
         let sandbox = crate::config::Sandbox::default();
-        let shared = format!("write_file({})", expand("~/.cargo/registry"));
-        assert!(sandbox_rules(&req, &sandbox).contains(&shared));
+        let shared: Vec<String> = ["~/.cargo/registry", "~/.cargo/git"]
+            .iter()
+            .flat_map(|p| path_rules("write_file", p))
+            .collect();
+        let rules = sandbox_rules(&req, &sandbox);
+        assert!(shared.iter().all(|r| rules.contains(r)), "{rules:?}");
         req.cache_dir = Some(cache.into());
         let rules = sandbox_rules(&req, &sandbox);
-        assert!(!rules.contains(&shared), "{rules:?}");
+        assert!(!shared.iter().any(|r| rules.contains(r)), "{rules:?}");
         for kind in ["read_file", "write_file"] {
             assert!(rules.contains(&format!("{kind}({cache})")), "{rules:?}");
             let above = format!("{kind}(/repo/.git/worktrees/x)");
