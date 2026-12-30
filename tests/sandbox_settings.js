@@ -71,7 +71,7 @@ const KEYS = ['allow_write', 'allow_read', 'deny_read', 'domains', 'unix_sockets
     deny_read: ['Closes', 'Still applies when the sandbox is off'],
     domains: ['Opens', 'none, commands reach no host', 'first item always gets its stack’s package registries'],
     unix_sockets: ['Opens', 'socket', 'Antigravity automatically opens the Nix daemon socket'],
-    local_binding: ['listen on this computer'],
+    local_binding: ['In Claude’s sandbox', 'listen on this computer', 'hall doesn’t pass this switch to Antigravity'],
     remove_env: ['removed', 'Still applies when the sandbox is off'],
     private_caches: ['the item’s own folder', 'shared caches', 'first item always uses its own folder'],
   };
@@ -91,13 +91,16 @@ const KEYS = ['allow_write', 'allow_read', 'deny_read', 'domains', 'unix_sockets
   // Only what loosens the sandbox warns.
   const warned = Object.keys(rows).filter((k) => rows[k].includes('class="set-warn"')).sort();
   assert.deepEqual(warned, ['sandbox.allow_write', 'sandbox.domains', 'sandbox.mode']);
-  const risk = (key) => words(rows[key].match(/<div class="set-warn">(.*?)<\/div>/)[1]);
+  const risk = (key, from = rows) => words((from[key].match(/<div class="set-warn">(.*?)<\/div>/) || ['', ''])[1]);
   assert.match(risk('sandbox.mode'), /“Never”.*delete/);
   assert.match(risk('sandbox.allow_write'), /delete/);
   assert.match(risk('sandbox.domains'), /send/);
 
-  // What is set now.
+  // What is set now. The warnings stay once the sandbox is loosened.
   const changed = rowsOf(sandboxOf(await draw(replies.changed)));
+  assert.match(risk('sandbox.mode', changed), /Warning:.*“Never”.*read, change or delete.*send it anywhere/);
+  assert.match(risk('sandbox.allow_write', changed), /Warning:.*delete/);
+  assert.match(risk('sandbox.domains', changed), /Warning:.*send/);
   assert.match(changed['sandbox.allow_write'], /<textarea[^>]*>~\/\.cache\/nix<\/textarea>/);
   assert.match(changed['sandbox.domains'], /<textarea[^>]*>crates\.io\nstatic\.crates\.io<\/textarea>/);
   assert.match(changed['sandbox.mode'], /<option value="off" selected>/);
