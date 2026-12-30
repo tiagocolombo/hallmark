@@ -24,7 +24,7 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0016](0016-budgets-holds-and-pauses.md) | Budgets, holds and pauses | Accepted |
 | [0017](0017-daemon-process-and-pauses.md) | The daemon process: one instance, stop by file, pauses for everyone | Accepted; amended by 0054 |
 | [0018](0018-the-assay-office.md) | The Assay Office: checks, then an isolated review | Accepted; amended by 0090 |
-| [0019](0019-fixer-and-shipper.md) | The fixer, the shipper, and the record | Accepted; amended by 0039, 0053 |
+| [0019](0019-fixer-and-shipper.md) | The fixer, the shipper, and the record | Accepted; amended by 0039, 0053, 0105 |
 | [0020](0020-notifications-resume-and-budget-accounting.md) | Notifications, resuming on an answer, and what budgets count | Accepted; amended by 0086 |
 | [0021](0021-the-library.md) | The Library: learnings as reviewed files, read from the base | Superseded in part by 0027; amended by 0077 |
 | [0022](0022-the-terminal-app-is-a-reader.md) | The terminal app is a reader | Accepted |
@@ -35,8 +35,8 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0027](0027-the-library-stays-local.md) | The Library stays local: learnings live next to the journal | Accepted; superseded in part by 0066; amended by 0077 |
 | [0028](0028-grant-the-daily-budget.md) | Grant the daily budget for today, without changing the cap | Accepted |
 | [0029](0029-adopt-open-prs.md) | Adopt open PRs: reopen shipped items, take over the rest | Accepted; amended by 0039, 0042; amended by 0076 |
-| [0030](0030-delivery-and-rebase-before-shipping.md) | The Delivery office (conflicts and PR comments), rebasing before shipping, what becomes an item, a clean inbox, auto-ready, a wrapped timeline, and a daemon that doesn't die in its sleep | Accepted; amended by 0039, 0043, 0048, 0049 |
-| [0031](0031-only-escalations-reach-you.md) | Only escalations reach you; the Delivery office fixes red CI; new items start from the latest base | Accepted; amended by 0047, 0048, 0055, 0061 |
+| [0030](0030-delivery-and-rebase-before-shipping.md) | The Delivery office (conflicts and PR comments), rebasing before shipping, what becomes an item, a clean inbox, auto-ready, a wrapped timeline, and a daemon that doesn't die in its sleep | Accepted; amended by 0039, 0043, 0048, 0049, 0105 |
+| [0031](0031-only-escalations-reach-you.md) | Only escalations reach you; the Delivery office fixes red CI; new items start from the latest base | Accepted; amended by 0047, 0048, 0055, 0061, 0105 |
 | [0032](0032-old-processes-and-the-index.md) | An older hall never rewrites a newer one's index; the terminal app restarts on update | Accepted |
 | [0033](0033-configurable-setup.md) | Every setting has a command, and `hall setup --interactive` may ask | Accepted; amends 0002; amended by 0055 |
 | [0034](0034-delivery-watches-closely.md) | The Delivery office watches PRs closely: its own worker, a base that moved makes its PRs due, `delivered` once | Accepted; amended by 0050 |
@@ -115,5 +115,6 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0102](0102-every-project-starts-on-autopilot.md) | Every project starts on autopilot, added ones too, unless a level is given; a project already registered keeps its level, so an update never starts a backlog; `hall config unset autopilot` moves it to the default | Accepted; amends 0080, 0084 |
 | [0103](0103-agy-runs-the-gates.md) | Headless agy runs can run the gates: the repo's `[sandbox]` lists become `agy` permission rules, a permitted gate or `dev_command` brings what `nix` and `cargo` need, and a gate the sandbox refuses fails the run, so the next engine goes on from its edits | Accepted; amends 0101 |
 | [0104](0104-the-setup-wizard.md) | The web app's settings are a setup wizard: six guided steps, `hall engines check` without model runs, choices/toggles/limits with plain words and autosave on change/blur/Enter | Accepted; amends 0052, 0078 |
+| [0105](0105-the-next-run-finishes-what-a-run-left.md) | The next run finishes what a run left: Hallmark records the content of every file a fix run leaves uncommitted, and the next run in the Repair Shop or the Delivery office finishes those; a person's edits still stop the item until `hall retry`; when the branch is ahead of the PR, a run addressing CI failures or PR comments goes to review even if it commits nothing | Accepted; amends 0019, 0030, 0031 |
 | [0106](0106-macos-ci.md) | Classify pushes to main and split macOS tests into four parts | Accepted, amends 0094 |
 | [0107](0107-a-partial-fix-is-submitted.md) | A partial fix is submitted: a sandboxed fixer stuck on one finding still submits those it fixed or disputes, and a finding that needs evidence only a merge can give is disputed | Accepted; amends 0099 |

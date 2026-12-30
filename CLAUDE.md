@@ -105,6 +105,7 @@ src/
                  usage; the scripted FakeRunner for tests (ADR 0013)
   findings.rs    verdicts and findings; approval is computed (ADR 0015)
   lease.rs       work leases and `hall next` candidates (ADR 0014)
+  leftovers.rs   what a fix run left uncommitted, for the next (ADR 0105)
   worker.rs      the daemon's worker ticks, in order
   daemon/        the loop, state file, pauses, the login service
   watchman.rs, assayer/, fixer.rs, shipper.rs, resume.rs, notify/,

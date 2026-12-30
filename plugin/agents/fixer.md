@@ -56,6 +56,8 @@ pass.
   `fix F1: lock the row before retrying` or `fix checks: update the snapshot`.
 - Commit with `git add <files>` and `git commit -m "..."`. Leave no
   uncommitted changes behind: anything uncommitted counts as a failed run.
+- When the prompt names uncommitted changes to finish, read their diff first,
+  then finish and commit them. Undo only what is wrong.
 - While fixing, run only the related tests: the failing one, and those of the
   files or modules you touched. Narrow the test gate by adding arguments to
   the end of its command (a test's name, a file); other spellings may be

@@ -34,6 +34,7 @@ mod hooks;
 mod index_guard;
 mod intake;
 mod introspect;
+mod leftovers;
 mod library;
 mod local_ship;
 #[cfg(unix)]

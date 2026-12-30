@@ -328,3 +328,10 @@ pub fn events(env: &Env, id: &str, kind: &str) -> Vec<serde_json::Value> {
         .filter(|e| e["event"] == kind)
         .collect()
 }
+
+/// The record of a fix run that never ended, because Hallmark died in it.
+pub fn died(env: &Env, id: &str, round: u32) {
+    let record = serde_json::json!({"running": true, "round": round, "others": {}, "left": {}});
+    let at = env.repo.join(format!(".git/hallmark/items/{id}/left.json"));
+    std::fs::write(at, record.to_string()).unwrap();
+}

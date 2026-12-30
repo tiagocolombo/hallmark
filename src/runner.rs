@@ -1475,14 +1475,44 @@ pub fn run_metered(
         }
         Ok(())
     };
+    let fixing = match item {
+        Some(id) if req.role == crate::config::Role::Fixer.as_str() => {
+            Some(repo.hall.load_item(id)?)
+        }
+        _ => None,
+    }
+    .filter(|it| Path::new(&it.worktree) == req.cwd);
+    // What the prompt already names, so that a fallback's can name instead
+    // what the engine before it left.
+    let named = match &fixing {
+        Some(it) if req.prompt.contains("\n## Uncommitted changes to finish\n") => {
+            crate::leftovers::section(&crate::leftovers::sort(repo, it)?.ours)
+        }
+        _ => String::new(),
+    };
+    let mut attempts = 0;
     let outcome = routing::run(repo, item, req, |candidate| {
         let mut run = candidate.clone();
+        if let Some(it) = fixing.as_ref().filter(|_| attempts > 0) {
+            let left = crate::leftovers::sort(repo, it)?.ours;
+            if !named.is_empty() {
+                run.prompt = run.prompt.replace(&named, "");
+            }
+            run.prompt.push_str(&crate::leftovers::section(&left));
+        }
+        attempts += 1;
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
-        let mut result = runner.run(&run);
+        // Recorded before the report is checked: a refused one leaves its
+        // edits to the next run (ADR 0105).
+        let (mut result, snap) = match &fixing {
+            Some(it) => crate::leftovers::around(repo, it, writer.is_some(), || runner.run(&run))?,
+            None => (runner.run(&run), Ok(())),
+        };
         keep_stderr(&run, &result);
         say_left_running(repo, item, &run, &result);
         record_usage(&result)?;
+        snap?;
         if result.failure.is_none()
             && let Some(writer) = writer
             && let Some(report) = result.structured()
@@ -1491,6 +1521,12 @@ pub fn run_metered(
             result.failure = Some(Failure::Error {
                 message: e.to_string(),
             });
+        }
+        // Hallmark commits a mediated writer's work after the snapshot.
+        if let Some(it) = &fixing
+            && result.failure.is_none()
+        {
+            crate::leftovers::prune(repo, it)?;
         }
         Ok(result)
     })?;

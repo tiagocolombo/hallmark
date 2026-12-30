@@ -498,6 +498,9 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
         }
         match item.state {
             State::Escalated => {
+                if item.hold.is_some() {
+                    crate::leftovers::release(&repo, item)?;
+                }
                 let mut events = vec![ev(
                     &actor,
                     Some(item.id),
@@ -529,6 +532,7 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
             // A hold (budget, run_failed, ship_failed, other) is lifted; the
             // item stays where it is and the loop picks it up again (ADR 0016).
             _ if item.hold.is_some() => {
+                crate::leftovers::release(&repo, item)?;
                 let granted = if budget_hold {
                     tokens.or(per_item)
                 } else {
