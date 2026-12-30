@@ -4,6 +4,8 @@ Status: Accepted, 2026-12-29. Amends 0019 and 0030: uncommitted changes in an
 item's worktree no longer always stop the fixer and the Delivery office.
 Also amends 0030 and 0031. When the branch is ahead of the PR, a run addressing
 PR comments or CI failures goes to review even if it commits nothing.
+Amended by 0113: a rebase that a dead run left half done is finished, not
+started again, and Delivery archives a diff of what it finds.
 
 ## Context
 

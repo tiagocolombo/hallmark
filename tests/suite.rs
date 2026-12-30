@@ -53,6 +53,7 @@ mod project;
 mod ps;
 mod records;
 mod run_stream;
+mod self_healing;
 mod setup;
 mod shipper;
 mod snapshots;

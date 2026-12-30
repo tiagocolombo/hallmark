@@ -170,6 +170,10 @@ fn engine_check(
         detail.push_str(&format!(" Hallmark rate-limited until {until}."));
         fixes.push(format!("retry {name} after {until}"));
     }
+    if let Some((until, why)) = &status.backoff {
+        detail.push_str(&format!(" Resting until {until} after it failed: {why}."));
+        fixes.push(format!("fix what stopped {name}, or wait until {until}"));
+    }
     if !status.exhausted_roles.is_empty() {
         let roles = status.exhausted_roles.join(", ");
         detail.push_str(&format!(" Last engine chain exhausted for {roles}."));
@@ -921,6 +925,25 @@ mod tests {
         assert_eq!(text.matches("✗ mine:").count(), 1);
         assert!(text.contains("rate-limited until 2099-01-01"));
         assert!(text.contains("engines.custom.mine.command"));
+    }
+
+    #[test]
+    fn doctor_says_why_an_engine_rests() {
+        let row = engine_check(
+            &Config::default(),
+            &crate::runner::routing::EngineProbe::Cli("claude".into()),
+            crate::runner::routing::EngineStatus {
+                backoff: Some((
+                    "2099-01-01T00:00:00Z".parse().unwrap(),
+                    "permission denied".into(),
+                )),
+                ..Default::default()
+            },
+        );
+        assert!(!row.ok);
+        let said = "Resting until 2099-01-01T00:00:00Z after it failed: permission denied.";
+        assert!(row.detail.contains(said));
+        assert!(!row.detail.contains("limit"));
     }
 
     #[test]

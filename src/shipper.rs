@@ -42,11 +42,11 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
     recheck_waiting(repo)?;
     let ttl = jiff::SignedDuration::from_secs(SHIP_TIMEOUT_SECS as i64 + 300);
-    let Some((item, _)) = lease::claim_next(repo, "shipper", &ctx.holder, ttl, None)? else {
+    let Some((item, claim)) = lease::claim_next(repo, "shipper", &ctx.holder, ttl, None)? else {
         return Ok(Progress::Idle);
     };
     let r = ship(repo, &item, &ctx.holder);
-    let _ = lease::release(&repo.hall, item.id, &ctx.holder);
+    let _ = lease::release_claim(&repo.hall, &claim);
     r
 }
 
@@ -488,10 +488,7 @@ fn recheck_waiting(repo: &Repo) -> Result<()> {
             continue;
         }
         let body = match now {
-            Some(reason) => Body::Held {
-                kind: HoldKind::DirtyBase,
-                reason,
-            },
+            Some(reason) => Body::held(HoldKind::DirtyBase, reason),
             None => Body::Released {
                 reason: Some(format!("the checkout of {} is clean", item.base)),
                 granted_tokens: None,
@@ -709,7 +706,7 @@ fn freshen(
     let mut checks = Vec::new();
     if same {
         let renew = || {
-            let _ = lease::claim(
+            let _ = lease::renew(
                 &repo.hall,
                 id,
                 "shipper",
@@ -873,14 +870,7 @@ fn held(repo: &Repo, id: ItemId, reason: String) -> Result<Progress> {
 fn held_as(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<Progress> {
     repo.hall.append_item(
         id,
-        &Event::new(
-            ACTOR,
-            Some(id),
-            Body::Held {
-                kind,
-                reason: reason.clone(),
-            },
-        ),
+        &Event::new(ACTOR, Some(id), Body::held(kind, reason.clone())),
     )?;
     repo.hall.live(&format!("{id} not shipped: {reason}"));
     Ok(Progress::worked(format!("{id} held: {reason}")))

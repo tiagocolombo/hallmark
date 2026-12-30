@@ -407,6 +407,47 @@ fn a_cap_or_a_usage_limit_is_not_a_failed_try() {
     assert!(plan_file(&env, "waiting").exists());
 }
 
+/// An engine that failed elsewhere rests; the answered plan waits for it.
+#[test]
+fn an_answered_plan_waits_for_an_engine_that_rests() {
+    let env = Env::initialized();
+    three(&env);
+    ok(&env, &["answer", "Q-1", "a"]);
+    let file = env.repo.join(".git/hallmark/engine-limits.json");
+    let set = |limits: Value, resting: &str| {
+        let until = "2099-01-01T00:00:00Z";
+        let rest = json!({"failures": 1, "until": until, "reason": "could not run"});
+        let state = json!({"limits": limits, "last": {}, "backoffs": {resting: rest}});
+        std::fs::write(&file, state.to_string()).unwrap();
+    };
+    let waits = || {
+        assert!(plan(&env).get("replan_failed").is_none());
+        assert!(plan_file(&env, "waiting").exists());
+    };
+    let before = env.fake_calls().len();
+    set(json!({}), "claude");
+    for _ in 0..3 {
+        let r = tick(&env, again());
+        assert_eq!(r.json["steps"][0]["progress"], "idle", "{}", r.stdout);
+    }
+    assert_eq!(env.fake_calls().len(), before);
+    waits();
+
+    // Its fallback breaks while it is at a plan limit.
+    let mut text = std::fs::read_to_string(env.repo.join(".hallmark.toml")).unwrap();
+    text.insert_str(0, "roles.intake.fallback = [\"codex:gpt-5\"]\n");
+    std::fs::write(env.repo.join(".hallmark.toml"), text).unwrap();
+    set(json!({"claude": "2099-01-01T00:00:00Z"}), "none");
+    let r = tick(&env, json!([{"role": "pm", "fail": "permission_denied"}]));
+    assert_eq!(r.json["steps"][0]["progress"], "idle", "{}", r.stdout);
+    assert_eq!(env.fake_calls().len(), before + 1);
+    waits();
+
+    std::fs::remove_file(&file).unwrap();
+    tick(&env, again());
+    assert!(plan(&env).get("held").is_none(), "{}", plan(&env));
+}
+
 #[test]
 fn a_question_asked_again_is_said_and_holds_nothing() {
     let env = Env::initialized();

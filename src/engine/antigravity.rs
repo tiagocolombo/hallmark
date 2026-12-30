@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use crate::engine::{
     build_print_result, compose_prompt, schema, trace_init, trace_result, trace_text, trace_tool,
     trace_tool_result,
 };
-use crate::runner::{Failure, GATE_BLOCKED, RunOutcome, RunRequest, rate_limit};
+use crate::runner::{Failure, GATE_BLOCKED, PERMISSION_DENIED, RunOutcome, RunRequest, rate_limit};
 
 const ARG_PROMPT_MAX: usize = 16_000;
 
@@ -266,6 +266,39 @@ fn sandbox_rules(req: &RunRequest, s: &crate::config::Sandbox) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     rules.retain(|r| seen.insert(r.clone()));
     rules
+}
+
+/// The Git paths a run in `cwd` must read for `git` to work there: its `.git`,
+/// and for a linked worktree the main checkout's Git directory (ADR 0112).
+///
+/// An agent can edit its worktree's `.git` file, so the file alone opens
+/// nothing: the directory it names must be a `worktrees/<name>` entry whose
+/// `gitdir` names this worktree back, as Git writes it.
+fn git_dirs(cwd: &Path) -> Vec<PathBuf> {
+    let dot_git = cwd.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return Vec::new();
+    };
+    if !cwd.is_absolute() || meta.file_type().is_symlink() {
+        return Vec::new();
+    }
+    if meta.is_dir() {
+        return vec![dot_git];
+    }
+    let common = || {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let named = cwd.join(text.strip_prefix("gitdir:")?.trim());
+        let entry = dunce::canonicalize(named).ok()?;
+        let back = std::fs::read_to_string(entry.join("gitdir")).ok()?;
+        let back = dunce::canonicalize(entry.join(back.trim())).ok()?;
+        let worktrees = entry.parent()?;
+        (back == dunce::canonicalize(&dot_git).ok()? && worktrees.file_name()? == "worktrees")
+            .then(|| worktrees.parent().map(Path::to_path_buf))?
+    };
+    match common() {
+        Some(dir) => vec![dot_git, dir],
+        None => Vec::new(),
+    }
 }
 
 /// `part` of a typed line without the `VAR=value` words that lead it.
@@ -592,6 +625,10 @@ fn args_with_extra(
     {
         allow.extend(sandbox_rules(req, s));
         allow.extend(extra_allow.unwrap_or_default().iter().cloned());
+        // Read only: Hall commits a sandboxed writer's changes.
+        for dir in git_dirs(&req.cwd) {
+            allow.extend(path_rules("read_file", &crate::paths::display(&dir)));
+        }
         // No command may ask to run outside the sandbox.
         deny.push("unsandboxed(*)".into());
     }
@@ -1346,7 +1383,14 @@ fn parse_stream_with_shell(
         });
     } else if !status_ok {
         let msg = error_msg.unwrap_or_else(|| "agy -p failed".into());
-        if msg.to_ascii_lowercase().contains("model") && input_tokens == 0 && output_tokens == 0 {
+        if !denied_actions.is_empty() {
+            failure = Some(Failure::Error {
+                message: format!("{PERMISSION_DENIED}{}", denied_actions.join(", ")),
+            });
+        } else if msg.to_ascii_lowercase().contains("model")
+            && input_tokens == 0
+            && output_tokens == 0
+        {
             failure = Some(Failure::ModelUnavailable {
                 model: model.clone(),
             });
@@ -1369,14 +1413,17 @@ fn parse_stream_with_shell(
             }
         } else if !denied_actions.is_empty() {
             failure = Some(Failure::Error {
-                message: format!(
-                    "agy permission denied in headless mode: {}",
-                    denied_actions.join(", ")
-                ),
+                message: format!("{PERMISSION_DENIED}{}", denied_actions.join(", ")),
             });
         } else {
             failure = Some(Failure::NoStructuredOutput);
         }
+    } else if response_text.trim().is_empty() && !denied_actions.is_empty() {
+        // Without a schema there is no answer to miss: a run that was denied
+        // an action and then said nothing was cut short.
+        failure = Some(Failure::Error {
+            message: format!("{PERMISSION_DENIED}{}", denied_actions.join(", ")),
+        });
     }
 
     let is_err = failure.is_some();
@@ -2065,6 +2112,67 @@ mod tests {
         assert_eq!(rules(&req, "allow"), ["command(git diff)"]);
     }
 
+    #[test]
+    fn a_run_in_a_linked_worktree_may_read_its_git_directory_and_never_write_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let main = root.join("main");
+        let wt = root.join("wt");
+        std::fs::create_dir(&main).unwrap();
+        let git = |args: &[&str]| crate::git::run(&main, args).unwrap();
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ]);
+        git(&["worktree", "add", "-q", "../wt"]);
+        let show = |p: &Path| crate::paths::display(p);
+        let mut req = own_writer(crate::fixer::tools);
+        req.cwd = wt.clone();
+        for read_only in [false, true] {
+            req.read_only = read_only;
+            let allow = rules(&req, "allow");
+            let shared = show(&main.join(".git"));
+            for rule in [
+                format!("read_file({})", show(&wt.join(".git"))),
+                format!("read_file({shared})"),
+                format!("read_file({shared}/*)"),
+            ] {
+                assert!(allow.contains(&rule), "{rule} not in {allow:?}");
+            }
+            assert!(
+                !allow
+                    .iter()
+                    .any(|r| r.contains(&shared) && !r.starts_with("read_file(")),
+                "{allow:?}"
+            );
+        }
+        assert_eq!(git_dirs(&main), [main.join(".git")]);
+
+        // An agent can rewrite the file, so it can't open another directory:
+        // not one that has no entry for this worktree, nor another's entry.
+        let secret = root.join("secret");
+        std::fs::create_dir_all(secret.join("worktrees/x")).unwrap();
+        git(&["worktree", "add", "-q", "--detach", "../other"]);
+        for named in [
+            secret.clone(),
+            secret.join("worktrees/x"),
+            main.join(".git/worktrees/other"),
+        ] {
+            std::fs::write(wt.join(".git"), format!("gitdir: {}\n", show(&named))).unwrap();
+            assert!(git_dirs(&wt).is_empty());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_gates_program_is_readable_where_path_has_it() {
@@ -2393,7 +2501,7 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUC
 
     #[test]
     fn classifies_agy_rate_limit_and_schema_mismatch() {
-        let req = RunRequest {
+        let mut req = RunRequest {
             role: "reviewer".into(),
             room: "assay".into(),
             model: Some("gemini-4-carbon-medium".into()),
@@ -2431,6 +2539,36 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUC
             "{:?}",
             denied.failure
         );
+
+        let denied_err = parse_stream(
+            &req,
+            r#"{"event":"result","result":{"status":"ERROR","error":"cancelled","denied_actions":[{"action":"read_file"}]}}"#,
+            "",
+            Some(1),
+            100,
+        );
+        assert!(
+            matches!(
+                denied_err.failure,
+                Some(Failure::Error { ref message })
+                    if message.starts_with(PERMISSION_DENIED) && message.contains("read_file")
+            ),
+            "{:?}",
+            denied_err.failure
+        );
+
+        // A Delivery run asks for no schema.
+        req.json_schema = None;
+        let run = |response: &str| {
+            let line = format!(
+                r#"{{"event":"result","result":{{"status":"SUCCESS","response":"{response}","denied_actions":[{{"action":"read_file"}}]}}}}"#
+            );
+            parse_stream(&req, &line, "", Some(0), 100).failure
+        };
+        assert!(matches!(run(""), Some(Failure::Error { ref message })
+                if crate::runner::routing::is_engine_error(message)
+                    && message.starts_with(PERMISSION_DENIED)),);
+        assert_eq!(run("Resolved both conflicts."), None);
     }
 
     #[test]

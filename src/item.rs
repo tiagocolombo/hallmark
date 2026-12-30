@@ -534,6 +534,20 @@ pub struct Hold {
     pub kind: HoldKind,
     pub reason: String,
     pub since: Timestamp,
+    /// Whether this hold was caused by a recoverable infra/engine failure
+    /// eligible for bounded auto-release. Absent in older journals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recoverable: Option<bool>,
+    /// The `hall` version active when this hold was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hall_version: Option<String>,
+    /// The role whose run failed, for a recoverable hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// That role's fallback engines that were already available when this hold
+    /// was recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_fallbacks: Vec<String>,
 }
 
 impl Hold {

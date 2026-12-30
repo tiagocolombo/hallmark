@@ -477,6 +477,10 @@ fn replay(
             case.skipped = Some(format!("didn't run: {}", stop.reason));
             return;
         }
+        Ok(Metered::Resting(rest)) => {
+            case.skipped = Some(format!("didn't run: {}", rest.reason));
+            return;
+        }
         Ok(Metered::Failed { failure, .. }) => {
             case.skipped = Some(format!("the run failed: {}", failure.describe()));
             return;

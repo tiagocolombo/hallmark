@@ -90,6 +90,10 @@ impl Hall {
     pub fn item_runs(&self, id: ItemId) -> PathBuf {
         self.item_dir(id).join("runs")
     }
+    /// Archived diffs from self-healing worktree recoveries (`recovery/<stamp>-<action>.diff`).
+    pub fn item_recovery(&self, id: ItemId) -> PathBuf {
+        self.item_dir(id).join("recovery")
+    }
     /// Work leases (`hall next`).
     pub fn leases_dir(&self) -> PathBuf {
         self.root.join("leases")

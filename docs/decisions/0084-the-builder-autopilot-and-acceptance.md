@@ -2,7 +2,9 @@
 
 Status: Accepted, 2026-11-28. Amends 0014, 0068. Amended by 0100: a new
 project's foundation gets an Architect's run first. Amended by 0102: Autopilot
-is the default for added repositories too. Part of the 0.4 plan
+is the default for added repositories too. Amended by 0113: missing worktrees
+are recreated when the branch exists, and the next engine goes on from a failed
+one's edits. Part of the 0.4 plan
 ([docs/plans/v0.4.md](../plans/v0.4.md), section 7).
 
 ## Context

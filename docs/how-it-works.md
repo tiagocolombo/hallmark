@@ -533,15 +533,31 @@ for you to pass to your session. Codex always uses this manual handoff.
 A fixer that is stuck on one finding still submits the ones it fixed or
 disputes; the rest stay open for the next round.
 
-### When an engine runs out of credits
+### When an engine runs out of credits or fails
 
 Hall tries the role's fallbacks and then the repository's fallbacks in order.
-It does the same when a model is unavailable, an engine's CLI can't start or
-its output can't be read; after the last two, a Builder or fixer moves on only
-when its worktree is unchanged. When an engine's sandbox refuses a Builder,
-fixer or Delivery run's gate, the next engine takes the changed worktree and
-goes on from the edits.
-A successful switch is informational. The item continues without a hold,
-a pause or an inbox task. The web Activity feed and desktop notifications
-show switches, recovery and exhaustion. A role returns to its preferred
-engine on the first successful run after its reset.
+It does the same when a model is unavailable, an engine's CLI can't start, its
+output can't be read, or a harness, sandbox, or permission error occurs. The
+failing engine is placed on bounded per-engine backoff and skipped without
+spawning its CLI until its cooldown expires or `hall` upgrades. While a role has
+no other engine, only its work in that repository waits; a plan limit pauses the
+model workers everywhere. When an
+unattended Builder, fixer or Delivery run fails over, the next engine goes on
+from the commits and uncommitted edits it finds, and is told which files those
+are. Hall undoes none of them: a person may have written to the same worktree.
+Once the run's claim on the item is over, no other engine starts.
+A successful switch is informational and records zero item run failures. The
+item continues without a hold, a pause or an inbox task. Recoverable
+infra/engine holds auto-release with bounded backoff (up to 3 times) when the
+cooldown elapses, a fallback engine becomes available, or the daemon restarts
+on a newer `hall` version; human-decision holds (escalations, budget caps,
+semantic conflicts, `lit` approvals, human worktree edits, and a writer that
+ran and reported it can't finish) never
+auto-release. In fixer, Builder, and Delivery, a missing worktree directory
+whose branch still exists in Git is recreated automatically; if the branch is
+gone, the item is held and no new branch is created. In Delivery (`rebase`,
+`feedback`, `ci_fix`), what an interrupted run left is archived as a diff in the
+item journal, and the next run finishes it, a half-done rebase included. A
+file that changed after the run ended is a person's and holds the item. The web Activity feed and desktop notifications show switches,
+recovery and exhaustion. A role returns to its preferred engine on the first
+successful run after its reset.

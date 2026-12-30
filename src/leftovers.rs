@@ -254,7 +254,7 @@ fn sort_from(record: &Record, round: u32, tracked: &HashSet<String>, snap: &File
 }
 
 /// Unstages `files` in `wt` while keeping their worktree content intact.
-fn unstage(wt: &Path, files: &[String]) -> Result<()> {
+pub(crate) fn unstage(wt: &Path, files: &[String]) -> Result<()> {
     if files.is_empty() {
         return Ok(());
     }

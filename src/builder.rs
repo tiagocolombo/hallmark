@@ -64,7 +64,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     } else {
         Ok(Progress::Idle)
     };
-    let _ = lease::release(&repo.hall, item.id, &ctx.holder);
+    let _ = lease::release_claim(&repo.hall, &held);
     r
 }
 
@@ -72,15 +72,22 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
     let wt = PathBuf::from(&item.worktree);
-    if !wt.is_dir() {
-        return hold(
-            repo,
-            item,
-            format!(
-                "the worktree {} is missing; the Builder can't work",
-                item.worktree
-            ),
-        );
+    match crate::recovery::ensure_worktree(repo, item, ACTOR)? {
+        crate::recovery::WorktreeStatus::Present | crate::recovery::WorktreeStatus::Recreated => {}
+        crate::recovery::WorktreeStatus::MissingBranch => {
+            return hold(
+                repo,
+                item,
+                format!(
+                    "the worktree {} is missing and branch {} does not exist in git; \
+                     the Builder can't work",
+                    item.worktree, item.branch
+                ),
+            );
+        }
+        crate::recovery::WorktreeStatus::Failed(why) => {
+            return hold(repo, item, why);
+        }
     }
     let events = repo.hall.read_item(id)?;
     // Changes no Builder run left are someone's work, never ours to commit:
@@ -151,6 +158,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     let run = runner::run_metered(repo, ctx.runner, Some(id), &req)?;
     match &run {
         Metered::Blocked(stop) => return Ok(stop.progress()),
+        Metered::Resting(_) => return Ok(Progress::Idle),
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..
@@ -211,6 +219,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
             )
         }
         Metered::Blocked(stop) => Ok(stop.progress()),
+        Metered::Resting(_) => Ok(Progress::Idle),
     }
 }
 
@@ -242,14 +251,7 @@ fn hold(repo: &Repo, item: &Item, reason: String) -> Result<Progress> {
     let what = format!("{} held: {reason}", item.id);
     repo.hall.append_item(
         item.id,
-        &Event::new(
-            ACTOR,
-            Some(item.id),
-            Body::Held {
-                kind: HoldKind::Other,
-                reason,
-            },
-        ),
+        &Event::new(ACTOR, Some(item.id), Body::held(HoldKind::Other, reason)),
     )?;
     Ok(Progress::worked(what))
 }

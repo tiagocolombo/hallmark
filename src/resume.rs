@@ -396,10 +396,20 @@ pub fn request(repo: &Repo, p: &Pending) -> Result<Option<RunRequest>> {
 
 fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     let repo = ctx.repo;
-    let Some(p) = pending(repo, ix)?.into_iter().next() else {
+    // An answer whose engine is resting waits, and holds up no other.
+    let mut next = None;
+    for p in pending(repo, ix)? {
+        let req = request(repo, &p)?;
+        let rest = req.as_ref().and_then(|r| runner::resting_for(repo, r));
+        if rest.is_none() {
+            next = Some((p, req));
+            break;
+        }
+    }
+    let Some((p, req)) = next else {
         return Ok(None);
     };
-    let Some(req) = request(repo, &p)? else {
+    let Some(req) = req else {
         let tool = p.engine.label();
         record(
             repo,
@@ -432,6 +442,14 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     );
     match runner::run_metered(repo, ctx.runner, p.q.item, &req)? {
         Metered::Blocked(stop) => Ok(Some(stop.progress())),
+        Metered::Resting(_) => Ok(Some(Progress::Idle)),
+        Metered::Failed {
+            failure: failure @ Failure::CoolingDown { .. },
+            ..
+        } => Ok(Some(Progress::worked(format!(
+            "{} while resuming {what}",
+            failure.describe()
+        )))),
         Metered::Done(_) => {
             if let Some(id) = p.q.item
                 && let Some((w, read)) = &said

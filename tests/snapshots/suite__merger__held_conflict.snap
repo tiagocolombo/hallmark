@@ -47,8 +47,10 @@ expression: replies
     "created_at": "[time]",
     "hallmark": "[sha]",
     "hold": {
+      "hall_version": "[version]",
       "kind": "merge_failed",
       "reason": "the merge command exited 1: GraphQL: Base branch was modified",
+      "recoverable": false,
       "since": "[time]"
     },
     "id": "H-0001",
@@ -110,9 +112,11 @@ expression: replies
       {
         "actor": "merger",
         "event": "held",
+        "hall_version": "[version]",
         "item": "H-0001",
         "kind": "merge_failed",
         "reason": "the merge command exited 1: GraphQL: Base branch was modified",
+        "recoverable": false,
         "t": "[time]",
         "v": 1
       },

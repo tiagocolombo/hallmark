@@ -1,6 +1,6 @@
 # 0103. Headless agy runs can run the gates, or say they couldn't
 
-Accepted. Amends ADR 0101. Amended by ADR 0110.
+Accepted. Amends ADR 0101. Amended by [0110](0110-agy-gets-the-dev-shell-from-hall.md), [0112](0112-agy-runs-read-the-git-directory.md), [0113](0113-self-healing-workers-and-engine-failover.md).
 
 `agy`'s sandbox refused to start `nix` (`zsh:1: operation not permitted:
 nix`), so fixer and Delivery runs edited blind. They then stopped without a
@@ -42,9 +42,10 @@ configuration that comes from a linked worktree, which an agent can edit.
 command was refused, by the sandbox or by `agy`'s permissions, the run fails
 with "could not run a gate in the engine's sandbox", whatever it reported. The
 next engine in the fallback chain takes over, even when the worktree changed:
-the edits are made and only their check is missing. Other launch failures still
-need an unchanged worktree. When no later engine finishes, the blocked gate is
-the run's failure, even if another engine is rate-limited. With no fallback, the
+the edits are made and only their check is missing. Other launch failures
+needed an unchanged worktree until ADR 0113. When no later engine finishes, the blocked gate is
+the run's failure, even if another engine is rate-limited (since ADR 0113 the
+item waits for that engine instead). With no fallback, the
 edits stay in the worktree. A fixer or Delivery run that addresses CI or
 comments isn't started again over them: the item is held, and the hold names the
 refused gate. A Builder goes on from its own uncommitted edits, and a conflict

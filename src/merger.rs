@@ -1545,10 +1545,7 @@ fn hold(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<Progr
             vec![Event::new(
                 ACTOR,
                 Some(id),
-                Body::Held {
-                    kind,
-                    reason: reason.clone(),
-                },
+                Body::held(kind, reason.clone()),
             )],
             true,
         ))
@@ -1589,9 +1586,9 @@ fn merge(
     let id = item.id;
     let url = item.pr_url.clone().unwrap_or_default();
     let ttl = SignedDuration::from_secs(MERGE_TIMEOUT_SECS as i64 + 60);
-    if lease::claim(&repo.hall, id, ACTOR, holder, ttl).is_err() {
+    let Ok(claim) = lease::claim(&repo.hall, id, ACTOR, holder, ttl) else {
         return Ok(Progress::Idle);
-    }
+    };
     // The delivery-watch takes no lease: look again, under ours.
     let (_, still) = repo.hall.transact(id, |it, _| {
         // The judge found the tier wait over: lift it here (not as your
@@ -1619,7 +1616,7 @@ fn merge(
         Ok((if ok { events } else { vec![] }, ok))
     })?;
     if !still {
-        let _ = lease::release(&repo.hall, id, holder);
+        let _ = lease::release_claim(&repo.hall, &claim);
         return Ok(Progress::Idle);
     }
     let cmd = crate::commands::new::fill_shell(
@@ -1660,7 +1657,7 @@ fn merge(
         ),
         None => record_merge(repo, item, head, state),
     };
-    let _ = lease::release(&repo.hall, id, holder);
+    let _ = lease::release_claim(&repo.hall, &claim);
     r
 }
 
@@ -1807,10 +1804,7 @@ fn merge_failed(
             vec![Event::new(
                 ACTOR,
                 Some(item.id),
-                Body::Held {
-                    kind: HoldKind::MergeFailed,
-                    reason: reason.clone(),
-                },
+                Body::held(HoldKind::MergeFailed, reason.clone()),
             )],
             true,
         ))

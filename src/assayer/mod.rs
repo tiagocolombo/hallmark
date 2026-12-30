@@ -41,7 +41,14 @@ pub const ROLE: &str = "assayer";
 /// checks, or review. The lease is released when the step ends.
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let Some((item, _)) = lease::claim_next(repo, ROLE, &ctx.holder, lease_ttl(repo), None)? else {
+    // Checks need no engine, nor does an approval that a rebase left as it
+    // was: they go on while the reviewer has none.
+    let resting = crate::runner::resting(repo, Role::Reviewer).is_some();
+    let Some((item, claim)) =
+        lease::claim_next_where(repo, ROLE, &ctx.holder, lease_ttl(repo), |i| {
+            !resting || i.state != State::Review || review::carries(repo, i)
+        })?
+    else {
         return Ok(Progress::Idle);
     };
     let out = match item.state {
@@ -53,7 +60,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         State::Review => review::run(ctx, &item),
         _ => Ok(Progress::Idle),
     };
-    if let Err(e) = lease::release(&repo.hall, item.id, &ctx.holder) {
+    if let Err(e) = lease::release_claim(&repo.hall, &claim) {
         repo.hall
             .live(&format!("{} assayer lease not released: {e}", item.id));
     }

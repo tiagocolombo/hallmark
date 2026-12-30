@@ -406,10 +406,7 @@ fn retry_leaves_delivery_office_work_to_the_loop() {
             &env,
             &id,
             "shipper",
-            Body::Held {
-                kind: hallmark::item::HoldKind::Other,
-                reason: "stuck".into(),
-            },
+            Body::held(hallmark::item::HoldKind::Other, "stuck".into()),
         );
         let r = env.hall(&wt, &["retry", "--reason", "go on"]);
         assert_eq!(r.code, 0, "{}", r.stdout);

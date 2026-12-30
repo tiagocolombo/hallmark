@@ -78,31 +78,44 @@ pub struct FixBrief {
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
+    if is_claude(&repo.config.fixer) && runner::resting(repo, Role::Fixer).is_some() {
+        return Ok(Progress::Idle);
+    }
     let ttl =
         jiff::SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
-    let Some((item, _)) = lease::claim_next(repo, "fixer", &ctx.holder, ttl, None)? else {
+    let Some((item, claim)) = lease::claim_next(repo, "fixer", &ctx.holder, ttl, None)? else {
         return Ok(Progress::Idle);
     };
-    let r = work(ctx, &item);
-    let _ = lease::release(&repo.hall, item.id, &ctx.holder);
+    let r = work(ctx, &item, lease::Watch::of_fixer(&repo.hall, &claim));
+    let _ = lease::release_claim(&repo.hall, &claim);
     r
 }
 
-fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
+fn work(ctx: &WorkerCtx, item: &Item, watch: lease::Watch) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
     let wt = PathBuf::from(&item.worktree);
-    if !wt.is_dir() {
-        hold(
-            repo,
-            id,
-            HoldKind::Other,
-            format!(
-                "the worktree {} is missing; the fixer can't work",
-                item.worktree
-            ),
-        )?;
-        return Ok(Progress::worked(format!("{id} held: worktree missing")));
+    match crate::recovery::ensure_worktree(repo, item, ACTOR)? {
+        crate::recovery::WorktreeStatus::Present | crate::recovery::WorktreeStatus::Recreated => {}
+        crate::recovery::WorktreeStatus::MissingBranch => {
+            hold(
+                repo,
+                id,
+                HoldKind::Other,
+                format!(
+                    "the worktree {} is missing and branch {} does not exist in git; \
+                     the fixer can't work",
+                    item.worktree, item.branch
+                ),
+            )?;
+            return Ok(Progress::worked(format!(
+                "{id} held: worktree and branch missing"
+            )));
+        }
+        crate::recovery::WorktreeStatus::Failed(why) => {
+            hold(repo, id, HoldKind::Other, why)?;
+            return Ok(Progress::worked(format!("{id} held: worktree missing")));
+        }
     }
     // A person's changes are not ours to commit: count them as another failed
     // attempt without spending a run.
@@ -135,7 +148,7 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     repo.hall
         .live(&format!("{id} fixer started (round {})", item.round));
     if is_claude(&repo.config.fixer) {
-        run_claude(ctx, item, &events, &ledger, &wt, &left.ours)
+        run_claude(ctx, item, &events, &ledger, &wt, &left.ours, watch)
     } else {
         run_external(repo, item, &events, &ledger, &wt, left.ours)
     }
@@ -154,6 +167,7 @@ fn run_claude(
     ledger: &Ledger,
     wt: &Path,
     left: &[String],
+    watch: lease::Watch,
 ) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
@@ -164,6 +178,7 @@ fn run_claude(
         prompt(repo, item, events, ledger, left),
         wt,
     )?;
+    req.lease = Some(watch);
     req.json_schema = Some(crate::plugin::file("schemas/fix.json").to_string());
     req.permission_mode = Some("acceptEdits".into());
     req.allowed_tools = tools(&repo.config.run_commands());
@@ -176,6 +191,7 @@ fn run_claude(
     }
     match runner::run_metered(repo, ctx.runner, Some(id), &req)? {
         Metered::Blocked(stop) => Ok(stop.progress()),
+        Metered::Resting(_) => Ok(Progress::Idle),
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..
@@ -407,7 +423,7 @@ fn failed(repo: &Repo, id: ItemId, reason: String) -> Result<Progress> {
 }
 
 fn hold(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<()> {
-    append(repo, id, Body::Held { kind, reason })
+    append(repo, id, Body::held(kind, reason))
 }
 
 fn append(repo: &Repo, id: ItemId, body: Body) -> Result<()> {

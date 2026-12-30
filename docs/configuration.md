@@ -771,7 +771,10 @@ read-only run that is permitted no gate or `dev_command` gets only the read
 rules. `nix develop --command` gates get their dev shell from Hall, loaded from
 the main checkout, while the worktree's `flake.nix` and `flake.lock` are
 identical to it
-([ADR 0110](decisions/0110-agy-gets-the-dev-shell-from-hall.md)). If the
+([ADR 0110](decisions/0110-agy-gets-the-dev-shell-from-hall.md)). Every
+sandboxed run can also read its worktree's Git directory, which is the main
+checkout's `.git`, so `git status`, `git log` and `git diff` work
+([ADR 0112](decisions/0112-agy-runs-read-the-git-directory.md)). If the
 sandbox still refuses a gate, a Builder, fixer or Delivery run fails with
 "could not run a gate in the engine's sandbox", and a fallback engine goes on
 from its edits.
@@ -854,19 +857,40 @@ daemon pauses the model workers for every repo it serves until 00:00 UTC, even
 a repo whose `daily` is `"none"`.
 
 When a provider reports a rate limit or depleted credits, the model is
-unavailable, the engine's CLI can't start or its output can't be read, Hall
-tries the remaining configured engines in order. After a launch failure or
-unreadable output, a Builder or fixer moves on only when its worktree is
-unchanged. It also moves on when an engine's sandbox refuses a Builder, fixer
-or Delivery run's gate, and then hands the changed worktree to the next engine,
-which goes on from the edits. Hall skips other models on the same limited engine. When the chain
-runs out and any engine in it is only rate-limited, Hall pauses model workers
-until the earliest reset. When the primary itself couldn't start or its output
-couldn't be read, or an engine's sandbox refused a gate, there is no pause: the
-run fails with that error, as it does with no fallback. A missing reset uses a
-30-minute retry interval.
-The pause appears in the inbox and follows the budget notification route.
+unavailable, the engine's CLI can't start, its output can't be read, or a
+harness, sandbox, or permission error occurs (such as Antigravity needing an
+approval nobody can give), Hall puts the failing engine on bounded per-engine
+backoff (`5m`, `15m`, `30m`, capped at `60m`) and tries the remaining
+configured engines in order without counting an item run failure when a
+fallback succeeds
+([ADR 0113](decisions/0113-self-healing-workers-and-engine-failover.md)). When
+an unattended Builder, fixer or Delivery run fails over, the next engine goes on
+from the commits and uncommitted edits in the worktree; Hall undoes none of
+them. An
+engine in per-engine backoff is skipped without spawning its CLI until its
+cooldown expires or `hall` upgrades to a newer version. Hall skips other models
+on the same limited engine. When the chain runs out and an engine in it was already cooling down, the item
+records no failure and waits. If only plan limits are in the way, Hall pauses
+the model workers of every repository until the earliest reset; a missing reset
+uses a 30-minute retry interval. If an engine is in backoff after its own
+failure, only the roles that depend on it wait, in that repository: checks,
+other roles and other repositories go on, and `hall doctor` says why the engine
+rests. When every engine of the chain failed in the same run, the item records
+a failure.
+A pause appears in the inbox and follows the budget notification route.
 Use `hall daemon resume` to retry early after a top-up.
+
+Recoverable infra/engine `run_failed` holds are distinguished from
+human-decision holds (escalations, budget caps, repeated semantic conflicts,
+`lit`/approval holds, `checks` holds, human worktree edits, and a writer that
+ran and reported it can't finish). The watchman
+auto-releases recoverable holds inside a journal transaction with bounded
+backoff (`5m`, `15m`, `30m`, capped at 3 consecutive auto-releases) when the
+cooldown elapses, a configured fallback engine becomes newly available, or the
+daemon restarts on a newer `hall` version; human-decision holds are never
+auto-released. In fixer, Builder, and Delivery, if an item's worktree directory
+is missing while its branch still exists in Git, the worker automatically
+recreates the worktree at that branch and proceeds instead of holding.
 
 Hall remembers engine limits across runs in the same repository. Each new
 run starts with the first eligible engine, so after a reset the next run
@@ -904,9 +928,10 @@ Each role has a table with the same keys: `[budget.review]`, `[budget.fix]`,
 Architect),
 `[budget.librarian]` and `[budget.build]` (the Builder). A table's
 `model` wins over `<role>_model`, and its `fallback` is used when `model` is
-unavailable (a run that fails fast without tokens is retried once with it),
-overloaded or rate-limited, when the engine's CLI can't start or its output
-can't be read, or when its sandbox refuses a gate.
+unavailable (a run that fails fast without tokens is retried once with it) or
+overloaded. A fallback on another engine is also used when the engine is
+rate-limited, its CLI can't start, its output can't be read, or its sandbox
+refuses a gate; a second model on the same engine would fail the same way.
 
 Every run has a per-run cap, `max_usd`, passed to Claude as
 `--max-budget-usd`. When a role's table doesn't set it, the default applies:

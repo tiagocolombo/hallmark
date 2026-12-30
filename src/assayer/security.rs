@@ -178,6 +178,17 @@ pub fn run(
         // pass: stop as the review does, and review the round again once
         // the grant or the reset comes.
         Metered::Blocked(stop) => return Ok(Ran::Stop(stop.progress())),
+        Metered::Resting(_) => return Ok(Ran::Stop(Progress::Idle)),
+        Metered::Failed {
+            failure: failure @ Failure::CoolingDown { .. },
+            ..
+        } => {
+            return Ok(Ran::Stop(Progress::worked(format!(
+                "{} security pass: {}",
+                item.id,
+                failure.describe()
+            ))));
+        }
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..

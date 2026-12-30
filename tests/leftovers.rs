@@ -336,10 +336,10 @@ fn a_retry_for_a_later_budget_hold_does_not_hand_over_an_earlier_refused_file() 
         &env,
         &id,
         "fixer",
-        hallmark::event::Body::Held {
-            kind: hallmark::item::HoldKind::Budget,
-            reason: "item budget reached".into(),
-        },
+        hallmark::event::Body::held(
+            hallmark::item::HoldKind::Budget,
+            "item budget reached".into(),
+        ),
     );
     // Person edits README.md again and runs `hall retry` to lift the budget hold.
     std::fs::write(wt.join("README.md"), "second hand edit\n").unwrap();

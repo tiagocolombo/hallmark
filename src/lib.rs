@@ -54,6 +54,7 @@ pub mod planner_eval;
 pub mod plans;
 pub mod plugin;
 pub mod process;
+pub mod recovery;
 pub mod replan;
 pub mod repo;
 pub mod resume;

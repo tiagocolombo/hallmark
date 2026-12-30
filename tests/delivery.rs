@@ -1182,15 +1182,7 @@ fn a_held_pr_is_not_reopened_until_its_hold_is_released() {
         let (id, _, sha) = hallmarked_item(&env, "Retry webhooks");
         pass(&env, &gh, "shipper", json!([]));
         ci_failed(&env, &id);
-        append(
-            &env,
-            &id,
-            "merger",
-            Body::Held {
-                kind,
-                reason: reason.into(),
-            },
-        );
+        append(&env, &id, "merger", Body::held(kind, reason.into()));
         // Red CI, a new comment and a conflict: each reopens a PR that
         // isn't held.
         let comment = json!([{"author": {"login": "ana"}, "authorAssociation": "MEMBER",
@@ -2092,10 +2084,7 @@ fn a_stacked_item_ships_onto_main_once_the_pr_below_merged() {
 #[test]
 fn held_conflicts_recheck_the_journal_before_writing() {
     use hallmark::item::HoldKind;
-    let hold = || Body::Held {
-        kind: HoldKind::MergeFailed,
-        reason: "merge failed".into(),
-    };
+    let hold = || Body::held(HoldKind::MergeFailed, "merge failed".into());
     let delivered = || Body::Delivered {
         pr_url: URL.into(),
         outcome: "merged".into(),
@@ -2177,10 +2166,7 @@ fn held_conflicts_follow_the_stacked_pr_base() {
             &env,
             &id,
             "merger",
-            Body::Held {
-                kind: hallmark::item::HoldKind::MergeFailed,
-                reason: "merge failed".into(),
-            },
+            Body::held(hallmark::item::HoldKind::MergeFailed, "merge failed".into()),
         );
         if word != "CONFLICTING" {
             append(
@@ -2234,10 +2220,7 @@ fn held_conflicts_ignore_mismatched_base() {
         &env,
         &id,
         "merger",
-        Body::Held {
-            kind: hallmark::item::HoldKind::MergeFailed,
-            reason: "merge failed".into(),
-        },
+        Body::held(hallmark::item::HoldKind::MergeFailed, "merge failed".into()),
     );
     pr(&gh, "OPEN", "CONFLICTING", &sha);
     let file = gh.parent().unwrap().join("pr.json");

@@ -994,10 +994,7 @@ fn seed(root: &Path) {
         11,
         "hall",
         t + SignedDuration::from_mins(81),
-        Body::Held {
-            kind: HoldKind::Budget,
-            reason: "reached its 800k token cap (812k)".into(),
-        },
+        Body::held(HoldKind::Budget, "reached its 800k token cap (812k)".into()),
     );
 
     // H-0012: in development (the animation sends it to review).

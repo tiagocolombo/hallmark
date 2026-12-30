@@ -1,0 +1,12 @@
+---
+source: tests/foundation.rs
+expression: "r.json[\"work\"][\"lease\"]"
+---
+{
+  "acquired": "[time]",
+  "claim": "[random]",
+  "expires": "[time]",
+  "holder": "a",
+  "item": "H-0001",
+  "role": "assayer"
+}
