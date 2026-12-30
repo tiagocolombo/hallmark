@@ -1,0 +1,150 @@
+---
+source: tests/merger.rs
+expression: replies
+---
+{
+  "inbox": {
+    "entries": [
+      {
+        "answer_with": [
+          "hall retry H-0001 --reason \"<why>\"",
+          "hall log H-0001"
+        ],
+        "item": "H-0001",
+        "kind": "merge_failed",
+        "since": "[time]",
+        "text": "Change a.rs: the merge command exited 1: GraphQL: Base branch was modified · its PR conflicts with its base, main"
+      }
+    ],
+    "next": [
+      "hall inbox 1",
+      "hall retry H-0001 --reason \"<why>\"",
+      "hall inbox --clear"
+    ]
+  },
+  "queue": {
+    "mode": "auto",
+    "next": [
+      "hall status H-0001",
+      "hall daemon status"
+    ],
+    "queue": [
+      {
+        "base": "main",
+        "item": "H-0001",
+        "position": 1,
+        "pr_url": "https://github.com/acme/app/pull/1",
+        "status": "held",
+        "title": "Change a.rs",
+        "why": "held (merge_failed): the merge command exited 1: GraphQL: Base branch was modified · its PR conflicts with its base, main"
+      }
+    ],
+    "require_ci": true
+  },
+  "status": {
+    "base": "main",
+    "branch": "hm/H-0001-change-a-rs",
+    "created_at": "[time]",
+    "hallmark": "[sha]",
+    "hold": {
+      "kind": "merge_failed",
+      "reason": "the merge command exited 1: GraphQL: Base branch was modified",
+      "since": "[time]"
+    },
+    "id": "H-0001",
+    "next": [
+      "hall retry H-0001 --reason \"<why>\"",
+      "hall pull-back H-0001",
+      "hall log H-0001"
+    ],
+    "now": {
+      "actions": [
+        {
+          "command": "hall retry H-0001 --reason \"<why>\"",
+          "does": "release the hold; the loop picks it up again"
+        },
+        {
+          "command": "hall pull-back H-0001",
+          "does": "take it back to development"
+        },
+        {
+          "command": "hall log H-0001",
+          "does": "read its whole journal"
+        }
+      ],
+      "doing": "Held in closed (merge_failed): the merge command exited 1: GraphQL: Base branch was modified · its PR conflicts with its base, main",
+      "elapsed": "[age]",
+      "since": "[time]",
+      "status": "held"
+    },
+    "pr_conflicts": true,
+    "pr_url": "https://github.com/acme/app/pull/1",
+    "recent": [
+      {
+        "actor": "assayer",
+        "event": "hallmarked",
+        "item": "H-0001",
+        "round": 1,
+        "sha": "[sha]",
+        "t": "[time]",
+        "v": 1
+      },
+      {
+        "actor": "shipper",
+        "event": "shipped",
+        "item": "H-0001",
+        "pr_url": "https://github.com/acme/app/pull/1",
+        "sha": "[sha]",
+        "t": "[time]",
+        "v": 1
+      },
+      {
+        "actor": "ci",
+        "event": "pr_checks",
+        "item": "H-0001",
+        "passed": true,
+        "pr_url": "https://github.com/acme/app/pull/1",
+        "t": "[time]",
+        "v": 1
+      },
+      {
+        "actor": "merger",
+        "event": "held",
+        "item": "H-0001",
+        "kind": "merge_failed",
+        "reason": "the merge command exited 1: GraphQL: Base branch was modified",
+        "t": "[time]",
+        "v": 1
+      },
+      {
+        "actor": "delivery",
+        "conflicts": true,
+        "event": "pr_conflict",
+        "item": "H-0001",
+        "pr_url": "https://github.com/acme/app/pull/1",
+        "t": "[time]",
+        "v": 1
+      }
+    ],
+    "rejects": 0,
+    "room": "Dispatch Dock",
+    "round": 1,
+    "sha": "[sha]",
+    "state": "closed",
+    "state_since": "[time]",
+    "title": "Change a.rs",
+    "usage": {
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.0,
+      "input_tokens": 0,
+      "key": "",
+      "output_tokens": 0,
+      "records": 0,
+      "requests": 0,
+      "tokens": 0
+    },
+    "watched": true,
+    "worktree": "[worktree]"
+  }
+}

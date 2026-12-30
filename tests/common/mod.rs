@@ -314,6 +314,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     let out = Std::new("git")
         .current_dir(dir)
         .args(args)
+        .env_remove("GIT_EDITOR")
         .envs(git_env())
         .env_remove("GIT_EDITOR")
         .env_remove("GIT_SEQUENCE_EDITOR")

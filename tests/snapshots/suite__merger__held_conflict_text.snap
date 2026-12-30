@@ -1,0 +1,47 @@
+---
+source: tests/merger.rs
+expression: "format!(\"{text}\\n{}\\n{waiting}\", queued.text)"
+---
+H-0001 · Change a.rs
+  state     Closed (Dispatch Dock)
+  round     1 · rejected 0
+  commit    [sha]
+  hallmark  [sha]
+  branch    hm/H-0001-change-a-rs
+  worktree  [worktree]
+  PR        https://github.com/acme/app/pull/1
+  usage     0 tokens · $0.00
+  now       Held in closed (merge_failed): the merge command exited 1: GraphQL: Base branch was modified · its PR conflicts with its base, main ([age])
+  → hall retry H-0001 --reason "<why>"       release the hold; the loop picks it up again
+  → hall pull-back H-0001                    take it back to development
+  → hall log H-0001                          read its whole journal
+
+recent
+  [time] assayer  hallmark · [sha]
+  [time] shipper  shipped · https://github.com/acme/app/pull/1
+  [time] ci       CI passed on the PR
+  [time] merger   held (merge_failed) · the merge command exited 1: GraphQL: Base branch was modifi…
+  [time] delivery conflicts with its base · https://github.com/acme/app/pull/1
+
+next:
+  hall retry H-0001 --reason "<why>"
+  hall pull-back H-0001
+  hall log H-0001
+
+Merge queue (merger on):
+  into main:
+     1. H-0001 #1 Change a.rs
+       held: held (merge_failed): the merge command exited 1: GraphQL: Base branch was modified · its PR conflicts with its base, main
+
+next:
+  hall status H-0001
+  hall daemon status
+
+⚑ 1 waiting
+
+  merge_failed    H-0001  Change a.rs: the merge command exited 1: GraphQL: Base branch was modified · its PR conflicts with its base, main  [age]
+
+next:
+  hall inbox 1
+  hall retry H-0001 --reason "<why>"
+  hall inbox --clear
