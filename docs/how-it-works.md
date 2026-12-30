@@ -277,6 +277,12 @@ too. If GitHub refuses the request, reports failure, or hasn't confirmed
 the merge after ten minutes, check the item's merge log and use
 `hall retry` to try again.
 
+When GitHub reports a conflict on a held PR, the delivery watch adds it
+to the hold shown in `hall queue`, `hall status <id>` and the inbox.
+An unknown result leaves the notice unchanged. It clears when GitHub says
+the PR merges cleanly. The hold stays in place. After `hall retry` releases
+it, the merger rebases a still-conflicting PR at its turn.
+
 With the merger on, the watch no longer reopens a PR GitHub calls
 conflicting: the queue does, at its turn. After a merge, nothing else on that
 base merges until the merge is recorded, so each PR is judged against the
@@ -513,7 +519,10 @@ development session ([ADR 0044](decisions/0044-your-reasons-reach-the-next-agent
 
 When an agent asks a question, its session ID is saved. When you answer
 (`hall answer`, the terminal app, the web app, or just telling Claude), the daemon resumes
-that session with your answer, so the agent keeps its context.
+Claude Code and Antigravity sessions with your answer. Gemini CLI and OpenCode start a new run
+with the request and answer only if the item still has a separate worktree in this repository
+on its recorded branch. If that check fails or there's no item, the inbox shows the answer
+for you to pass to your session. Codex always uses this manual handoff.
 
 A fixer that is stuck on one finding still submits the ones it fixed or
 disputes; the rest stay open for the next round.

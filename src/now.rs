@@ -155,7 +155,13 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
 
     if let Some(h) = &item.hold {
         n.status = "held".into();
-        n.doing = format!("Held in {} ({}): {}", item.state, h.kind.as_str(), h.reason);
+        n.doing = format!(
+            "Held in {} ({}): {}{}",
+            item.state,
+            h.kind.as_str(),
+            h.reason,
+            item.conflict_notice()
+        );
         n.since = h.since;
         n.actions = vec![act(
             format!("hall retry {id} --reason \"<why>\""),

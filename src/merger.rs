@@ -596,15 +596,21 @@ impl<'a> Look<'a> {
         if let Some(h) = &item.hold {
             // A PR waiting for people's approvals (ADR 0063) is judged
             // again every pass: an approval on GitHub lifts the wait.
-            let tier_wait = h.kind == HoldKind::Lit && h.reason.starts_with(TIER_WAIT);
-            if !tier_wait {
+            // Any other hold costs no GitHub call: the delivery watch
+            // records whether the PR conflicts (`Item::pr_conflicts`).
+            if !h.waits_for_approvals() {
                 return none(
                     if h.kind == HoldKind::Lit {
                         Status::Lit
                     } else {
                         Status::Held
                     },
-                    format!("held ({}): {}", h.kind.as_str(), h.reason),
+                    format!(
+                        "held ({}): {}{}",
+                        h.kind.as_str(),
+                        h.reason,
+                        item.conflict_notice()
+                    ),
                 );
             }
         }
@@ -617,6 +623,15 @@ impl<'a> Look<'a> {
                 )
             };
         }
+        // Until a definitive live read, keep the approval wait and the
+        // watch's last observation alongside any other reason to wait.
+        let none = |status, why: String| match &item.hold {
+            Some(h) => Judged::wait(
+                status,
+                format!("held (lit): {}{}; {why}", h.reason, item.conflict_notice()),
+            ),
+            None => Judged::wait(status, why),
+        };
         if let Some(sha) = &item.merged {
             let waiting = format!("merged at {}; waiting for GitHub to say so", short(sha));
             // A command that exits 0 without merging (a merge queue, `--auto`)
@@ -705,6 +720,9 @@ impl<'a> Look<'a> {
                 ),
             );
         }
+        if item.hold.is_some() && pr.base != item.base {
+            return none(Status::Unknown, format!("GitHub reports base {}", pr.base));
+        }
         if !pr.base.is_empty() && pr.base != item.base {
             return none(
                 Status::NotOurs,
@@ -716,6 +734,21 @@ impl<'a> Look<'a> {
                 Status::Unreadable,
                 format!("no {} branch to compare with", item.base),
             );
+        };
+        if let Some(h) = &item.hold
+            && pr.mergeable == "CONFLICTING"
+        {
+            return Judged::wait(
+                Status::Lit,
+                format!("held (lit): {}; conflicts with {}", h.reason, target.name),
+            );
+        }
+        let none = |status, why| {
+            if pr.mergeable == "MERGEABLE" {
+                Judged::wait(status, why)
+            } else {
+                none(status, why)
+            }
         };
         // Only the PR's own commits, not the base's history.
         let own = format!("{}..{head}", target.git_ref);
@@ -1564,10 +1597,7 @@ fn merge(
         // The judge found the tier wait over: lift it here (not as your
         // approval, the fold knows the merger's release).
         let mut events = vec![];
-        let tier_wait = it
-            .hold
-            .as_ref()
-            .is_some_and(|h| h.kind == HoldKind::Lit && h.reason.starts_with(TIER_WAIT));
+        let tier_wait = it.hold.as_ref().is_some_and(|h| h.waits_for_approvals());
         if tier_wait && it.pr_head.as_deref() == Some(head) {
             events.push(Event::new(
                 ACTOR,

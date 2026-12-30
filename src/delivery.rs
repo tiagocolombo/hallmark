@@ -115,6 +115,16 @@ pub fn resolve_ref(wt: &Path, base: &str) -> Option<Target> {
 /// The PR `item` was stacked on, `lower`'s, merged: the item goes on the
 /// configured base from now on. False when that was recorded already.
 pub fn retarget(repo: &Repo, actor: &str, item: &Item, lower: &Item) -> Result<bool> {
+    retarget_with_observation(repo, actor, item, lower, None)
+}
+
+fn retarget_with_observation(
+    repo: &Repo,
+    actor: &str,
+    item: &Item,
+    lower: &Item,
+    observed: Option<&crate::gh::GhMerge>,
+) -> Result<bool> {
     let to = &repo.config.base;
     // The branch may be swept by now.
     let below = git::rev(&repo.main_root, &format!("refs/heads/{}", lower.branch))
@@ -127,7 +137,27 @@ pub fn retarget(repo: &Repo, actor: &str, item: &Item, lower: &Item) -> Result<b
             base: to.clone(),
             below: below.clone(),
         };
-        Ok((vec![Event::new(actor, Some(it.id), body)], true))
+        let mut events = vec![Event::new(actor, Some(it.id), body)];
+        // Retargeted clears the old base's observation. Record a confirmed
+        // conflict on the new base in the same transaction.
+        if observed.is_some_and(|pr| pr.base == *to && pr.mergeable == "CONFLICTING")
+            && it.state == State::Closed
+            && it.delivered.is_none()
+            && it.hold.is_some()
+            && it.hold == item.hold
+            && it.pr_url == item.pr_url
+            && let Some(url) = &it.pr_url
+        {
+            events.push(Event::new(
+                actor,
+                Some(it.id),
+                Body::PrConflict {
+                    pr_url: url.clone(),
+                    conflicts: true,
+                },
+            ));
+        }
+        Ok((events, true))
     })?;
     Ok(moved)
 }
@@ -1306,13 +1336,23 @@ fn read_pr(
         && item.base != pr.base
         && let Some(lower) = (repo.index()?.items(true)?.into_iter())
             .find(|i| i.branch == item.base && i.delivered.as_deref() == Some("merged"))
-        && retarget(repo, ACTOR, item, &lower)?
+        && retarget_with_observation(repo, ACTOR, item, &lower, Some(&pr))?
     {
-        watch.last.remove(&id.to_string());
-        watch.save(path);
+        if item.hold.is_none() {
+            watch.last.remove(&id.to_string());
+            watch.save(path);
+        }
         let what = format!("{id} moved onto {}: {} merged", pr.base, lower.id);
         repo.hall.live(&what);
         return Ok(Progress::worked(what));
+    }
+    // Held: whatever the PR needs waits until the hold is released. Only a
+    // conflict is noted, next to the hold.
+    if pr.state == "OPEN" && item.hold.is_some() {
+        if pr.base != item.base {
+            return Ok(Progress::Idle);
+        }
+        return note_conflict(repo, item, &url, &pr.mergeable);
     }
     match pr.state.as_str() {
         "MERGED" | "CLOSED" => {
@@ -1459,6 +1499,53 @@ fn read_pr(
         }
         _ => Ok(Progress::Idle),
     }
+}
+
+/// Records that a held item's PR started or stopped conflicting, on GitHub's
+/// word and only when that changed. `UNKNOWN` says nothing either way. The
+/// hold stays.
+fn note_conflict(repo: &Repo, item: &Item, url: &str, mergeable: &str) -> Result<Progress> {
+    let conflicts = match mergeable {
+        "CONFLICTING" => true,
+        "MERGEABLE" => false,
+        _ => return Ok(Progress::Idle),
+    };
+    if item.pr_conflicts == conflicts {
+        return Ok(Progress::Idle);
+    }
+    let id = item.id;
+    // Under the journal's lock: the hold may have been released since.
+    let (_, noted) = repo.hall.transact(id, |it, _| {
+        if it.state != State::Closed
+            || it.hold.is_none()
+            || it.hold != item.hold
+            || it.base != item.base
+            || it.pr_url.as_deref() != Some(url)
+            || it.delivered.is_some()
+            || it.pr_conflicts == conflicts
+        {
+            return Ok((vec![], false));
+        }
+        let body = Body::PrConflict {
+            pr_url: url.to_string(),
+            conflicts,
+        };
+        Ok((vec![Event::new(ACTOR, Some(id), body)], true))
+    })?;
+    if !noted {
+        return Ok(Progress::Idle);
+    }
+    let what = format!(
+        "{id} is held, and {url} {} with {}",
+        if conflicts {
+            "conflicts"
+        } else {
+            "no longer conflicts"
+        },
+        item.base
+    );
+    repo.hall.live(&what);
+    Ok(Progress::worked(what))
 }
 
 /// Record that the office can't fix this item's red CI (someone else pushed,
@@ -1690,9 +1777,11 @@ pub(crate) fn reopen_by(
     let id = item.id;
     let base = item.base.clone();
     let (_, reopened) = repo.hall.transact(id, |it, _| {
+        // Held since it was read: a reopen would lift the hold.
         if it.state != State::Closed
             || it.delivered.is_some()
             || it.merged.is_some()
+            || it.hold != item.hold
             || (it.pending_merge.is_some() && it.hold.is_none())
         {
             return Ok((vec![], false));
@@ -1703,11 +1792,10 @@ pub(crate) fn reopen_by(
         // move does); this event only records why the wait ended, by the
         // merger (not as your approval, the fold knows), before it asks
         // again at the new head (ADR 0063).
-        if actor == crate::merger::ACTOR
-            && it.hold.as_ref().is_some_and(|h| {
-                h.kind == HoldKind::Lit && h.reason.starts_with(crate::merger::TIER_WAIT)
-            })
-        {
+        if let Some(h) = &it.hold {
+            if actor != crate::merger::ACTOR || !h.waits_for_approvals() {
+                return Ok((vec![], false));
+            }
             events.push(Event::new(
                 actor,
                 Some(id),

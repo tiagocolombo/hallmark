@@ -399,4 +399,27 @@ mod tests {
         assert!(plan(&st, &es, &at(20, 0), &c).sends.is_empty());
         assert_eq!(remind_secs(&Notify::default()), Some(7200));
     }
+
+    #[test]
+    fn second_handed_back_answer_in_same_session_notifies_immediately() {
+        let c = cfg();
+        let mut st = NotifyState::default();
+        let mut q1 = entry("session_waiting", 1, Some("Q-1"));
+        q1.session = Some("codex".into());
+        let mut q2 = entry("session_waiting", 1, Some("Q-2"));
+        q2.session = Some("codex".into());
+        assert_ne!(key(&q1), key(&q2));
+
+        let p1 = plan(&st, std::slice::from_ref(&q1), &at(10, 0), &c);
+        assert_eq!(p1.sends.len(), 1);
+        sent(&mut st, &p1, std::slice::from_ref(&q1), &at(10, 0));
+
+        // Five minutes later (before the 2h reminder), Q-2 is handed back in
+        // the same session: it must send its own notification immediately.
+        let both = [q1, q2];
+        let p2 = plan(&st, &both, &at(10, 5), &c);
+        assert_eq!(p2.sends.len(), 1);
+        assert_eq!(p2.sends[0].entry, 1);
+        assert!(!p2.sends[0].reminder);
+    }
 }

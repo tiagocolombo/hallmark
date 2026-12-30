@@ -1051,7 +1051,15 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
     let env = Env::initialized();
     // No real CLI is started by the check below.
     let missing = env.root.join("no-codex-here").display().to_string();
-    let web = start_with(&env, &[("HALL_CODEX", &missing)]);
+    let web = start_with(
+        &env,
+        &[
+            ("HALL_CODEX", &missing),
+            ("HALL_ANTIGRAVITY", &missing),
+            ("HALL_OPENCODE", &missing),
+            ("HALL_GEMINI", &missing),
+        ],
+    );
 
     // `hall config list` includes defaults, and `config get` / `engines roles` work via /api/run
     // while `engines key set` is refused from the web app (ADR 0104).
@@ -1070,6 +1078,11 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
         &["engines", "key", "set", "openai", "--value", "sk-test"][..],
         &["engines", "key", "set", "openai", "--stdin"],
         &["engines", "key", "unset", "openai"],
+        &["setup", "mcp"],
+        &["setup", "git-hooks"],
+        &["setup", "claude", "--statusline"],
+        &["setup", "codex", "--force"],
+        &["setup", "gemini", "--interactive"],
     ] {
         let (code, r) = web.run(&path(&env), args);
         assert_eq!(code, 400, "{args:?}: {r}");
@@ -1088,9 +1101,20 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
         let (code, r) = web.run(&path(&env), args);
         assert_eq!(code, 200, "{args:?}: {r}");
     }
-    let (code, check) = web.run(&path(&env), &["engines", "check", "codex"]);
-    assert_eq!(code, 200, "{check}");
-    assert_eq!(check["reply"]["checks"][0]["name"], "codex", "{check}");
+    for engine in ["claude", "antigravity", "codex", "gemini", "opencode"] {
+        let (code, setup) = web.run(&path(&env), &["setup", engine]);
+        assert_eq!(code, 200, "{setup}");
+        if engine == "claude" {
+            assert!(setup["reply"]["error"]["message"].is_string(), "{setup}");
+        } else {
+            assert_eq!(setup["reply"]["target"], engine, "{setup}");
+        }
+        let (code, check) = web.run(&path(&env), &["engines", "check", engine]);
+        assert_eq!(code, 200, "{check}");
+        let c = &check["reply"]["checks"][0];
+        assert_eq!(c["name"], engine, "{check}");
+        assert_eq!(c["integration"]["ok"], engine != "claude", "{check}");
+    }
 
     // Notifications go to the user's file until the repo has a [notify].
     assert_eq!(cfg.json["notify_file"], cfg.json["user_file"]);
@@ -1102,6 +1126,12 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
     std::fs::write(&file, before).unwrap();
 
     let js = include_str!("../src/web/assets/settings.js");
+    let app = include_str!("../src/web/assets/app.js");
+    let web = &app[app.find("const WEB =").unwrap()..app.find("function readToken(").unwrap()];
+    let actions =
+        &app[app.find("function actions(").unwrap()..app.find("const copyable =").unwrap()];
+    let predicates =
+        &app[app.find("function split(cmd)").unwrap()..app.find("function toast(").unwrap()];
     // No per-setting Save buttons remain.
     for removed in ["data-save=", "data-limit-save=", "data-role-save="] {
         assert!(!js.contains(removed), "settings.js still has `{removed}`");
@@ -1138,7 +1168,6 @@ const calls = [];
 let nextError = null;
 global.S = {{ repo: 'r', running: 0, hash: null }};
 global.esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
-global.cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 global.usd = (n) => '$' + Number(n || 0).toFixed(2);
 global.ago = () => 'just now';
 global.clock = () => '12:00';
@@ -1146,8 +1175,9 @@ global.copyable = (c) => `<code>${{c}}</code>`;
 global.head = (a, b) => `${{a}}:${{b}}`;
 global.failure = () => '';
 global.toast = () => {{}};
-global.actions = () => '';
-global.runnable = () => false;
+{actions}
+{web}
+{predicates}
 global.command = (a) => a.join(' ');
 global.route = () => ['settings', 'limits'];
 global.patch = () => {{}};
@@ -1299,11 +1329,84 @@ global.hall = async (args) => {{
   // 7. Engines are checked on opening their step and on "Check again" only.
   resetSetup('r');
   const checksRun = () => calls.filter((a) => a[0] === 'engines' && a[1] === 'check');
-  await settings('limits');
-  await tick();
+  for (const [step] of [...SETUP_STEPS, ...MORE]) {{
+    if (step === 'engines') continue;
+    const from = calls.length;
+    await settings(step);
+    await tick();
+    const expected = ['config list'];
+    if (step === 'roles') expected.push('engines roles');
+    if (step === 'system') expected.push('daemon status', 'extensions');
+    assert.deepEqual(calls.slice(from).map(a => a.join(' ')), expected, step);
+  }}
+  await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ doctor: '' }} }}) }} }});
+  assert.deepEqual(calls.at(-1), ['doctor']);
   assert.equal(checksRun().length, 0);
+  // A fix that worked checks again; one that failed leaves the checks.
+  const integrationCard = (state, detail) => ({{ name: 'codex', title: 'OpenAI Codex', state: 'ready', detail: '', steps: [], integration: {{ ok: state === 'ok', parts: ['hooks', 'plugin', 'mcp'].map((name) => ({{ name, state, detail }})) }} }});
+  const originalHall = global.hall;
+  let repaired = false;
+  global.hall = async (args) => {{
+    const result = await originalHall(args);
+    if (args[0] === 'engines' && args[1] === 'check') {{
+      result.reply.checks = [integrationCard(repaired ? 'ok' : 'missing', '')];
+    }}
+    return result;
+  }};
   await settings('engines');
   await tick();
+  assert.deepEqual(checksRun(), [['engines', 'check']]);
+  assert.equal(checkOf('codex').integration.ok, false);
+  // Keep a stale Codex check and another engine's setup in flight across repair.
+  let releaseCheck, releaseSetup;
+  const checkingHall = global.hall;
+  global.hall = async (args) => {{
+    const result = await checkingHall(args);
+    if (args.join(' ') === 'engines check codex') await new Promise(resolve => releaseCheck = resolve);
+    if (args.join(' ') === 'setup gemini') await new Promise(resolve => releaseSetup = resolve);
+    return result;
+  }};
+  SU.checks.push({{ ...integrationCard('missing', ''), name: 'gemini' }});
+  SU.checkErr = 'previous check failed';
+  SU.setupErr.codex = 'previous setup failed';
+  const pendingSetup = setupEngine('gemini');
+  const stale = checkEngines('codex');
+  await tick();
+  await settings('system');
+  calls.length = 0;
+  global.run = async (cmd) => {{ calls.push(['run', cmd]); return {{ reply: {{}} }}; }};
+  const allowed = ['claude', 'antigravity', 'codex', 'gemini', 'opencode'].map(e => 'hall setup ' + e);
+  const refused = ['hall setup', 'hall setup other', 'hall setup codex --dry-run'];
+  SU.doctor = {{reply: {{healthy: false, checks: [...allowed, ...refused].map(fix => ({{fix}})),
+    next: ['hall setup codex', 'hall reindex']}}}};
+  const system = await systemStep();
+  const buttons = [...system.matchAll(/data-fix="([^"]+)">Fix it/g)].map(m => m[1]);
+  assert.deepEqual(buttons, allowed);
+  assert.match(system, /data-run="hall reindex" title="hall reindex"/);
+  assert.doesNotMatch(system, /data-run="hall setup codex"/);
+  calls.length = 0;
+  const fix = () => fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fix: buttons[2] }} }}) }} }});
+  await fix();
+  assert.deepEqual(took(), [['run', 'hall setup codex'], ['doctor']]);
+  repaired = true;
+  assert.equal(SU.checks, null);
+  assert.equal(SU.checkErr, null);
+  assert.equal(SU.setupErr.codex, undefined);
+  assert.deepEqual(SU.doctor, {{ reply: {{}} }});
+  releaseCheck();
+  await stale;
+  assert.equal(SU.checks, null, 'stale check restored missing hooks');
+  releaseSetup();
+  await pendingSetup;
+  assert.equal(SU.checks, null, 'named refresh populated an invalidated cache');
+  global.hall = checkingHall;
+  global.run = async () => ({{ error: {{ message: 'no' }} }});
+  await fix();
+  assert.deepEqual(took(), []);
+  await settings('engines');
+  await tick();
+  assert.equal(checkOf('codex').integration.ok, true);
+  global.hall = originalHall;
   await settings('engines');
   await tick();
   assert.deepEqual(checksRun(), [['engines', 'check']]);
@@ -1320,6 +1423,23 @@ global.hall = async (args) => {{
   assert(roleCard(reviewer).includes('(default)'));
   SU.entries = [{{ key: 'roles.review.effort', value: 'high', source: 'repo' }}];
   assert(roleCard(reviewer).includes('Automatic'));
+
+  // 8b. A card says what the engine has of Hallmark; its button sets it up
+  // and asks again, and a failure is shown on the card.
+  SU.checks = [integrationCard('outdated', 'calls a different hall binary')];
+  for (const w of ['Hooks', 'Plugin and skills', 'MCP tools', 'calls a different hall binary', 'data-setup-engine="codex"']) assert(engineCard(SU.checks[0]).includes(w), w);
+  let ran = [];
+  SU.checking.add('codex');
+  assert.match(integrationRows(SU.checks[0]), /data-setup-engine="codex" disabled/);
+  SU.checking.delete('codex');
+  global.hall = async (args) => {{ ran.push(args.join(' ')); return {{ reply: {{ checks: [integrationCard('ok', '')] }} }}; }};
+  await setupEngine('codex');
+  assert.deepEqual(ran.filter((x) => /^(setup|engines check)/.test(x)), ['setup codex', 'engines check codex']);
+  assert(SU.checks[0].integration.ok);
+  global.hall = async () => ({{ error: {{ message: 'config.toml is not valid TOML' }} }});
+  await setupEngine('codex');
+  assert(engineCard(SU.checks[0]).includes('config.toml is not valid TOML'));
+  assert(!SU.setting.has('codex'));
 
   // 9. The notifications step names the file hall writes to.
   global.hall = async (args) => ({{ reply: args[0] === 'config' ? {{ entries: [], repo_file: '/r/.hallmark.toml', notify_file: '/u/config.toml' }} : {{}} }});

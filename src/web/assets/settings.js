@@ -88,8 +88,8 @@ const JOBS = [
 const SU = { repo: null, queue: Promise.resolve(), fresh: new Set() };
 function resetSetup(repo) {
   Object.assign(SU, {
-    repo, checks: null, at: 0, checking: new Set(), checkErr: null, entries: [], routes: [],
-    err: {}, saved: null, pick: {}, mode: {}, q: '',
+    repo, doctor: null, checks: null, at: 0, checking: new Set(), checkErr: null, entries: [], routes: [],
+    err: {}, setupErr: {}, setting: new Set(), saved: null, pick: {}, mode: {}, q: '',
   });
 }
 
@@ -332,10 +332,12 @@ const ABOUT = {
 async function checkEngines(name) {
   const repo = SU.repo;
   const key = name || '*';
-  if (SU.checking.has(key)) return;
+  // A named result can only update existing cards after a full check.
+  if ((name && !SU.checks) || SU.checking.has(key)) return;
   SU.checking.add(key);
+  const checking = SU.checking;
   const r = await hall(['engines', 'check', ...(name ? [name] : [])]);
-  if (repo !== SU.repo) return;
+  if (repo !== SU.repo || checking !== SU.checking) return;
   SU.checking.delete(key);
   const e = errorOf(r);
   if (e) {
@@ -343,10 +345,45 @@ async function checkEngines(name) {
   } else {
     SU.checkErr = null;
     const got = (r.reply && r.reply.checks) || [];
-    SU.checks = name ? (SU.checks || []).map((c) => got.find((g) => g.name === c.name) || c) : got;
+    SU.checks = name ? SU.checks.map((c) => got.find((g) => g.name === c.name) || c) : got;
     SU.at = Date.now();
   }
   if (route()[0] === 'settings') await draw(true);
+}
+
+// Puts Hallmark in an engine (`hall setup <engine>`), then asks again what
+// it has. Only its button calls this.
+async function setupEngine(name) {
+  const repo = SU.repo;
+  if (SU.setting.has(name) || SU.checking.has(name) || SU.checking.has('*')) return;
+  SU.setting.add(name);
+  delete SU.setupErr[name];
+  await draw(true);
+  const e = errorOf(await hall(['setup', name]));
+  if (repo !== SU.repo) return;
+  if (e) SU.setupErr[name] = e.message;
+  else await checkEngines(name);
+  SU.setting.delete(name);
+  if (route()[0] === 'settings') await draw(true);
+}
+
+const PARTS = { hooks: 'Hooks', plugin: 'Plugin and skills', mcp: 'MCP tools' };
+const PART_STATE = { ok: ['ok', 'Ready'], missing: ['', 'Not set up'], outdated: ['you', 'Out of date'], disabled: ['you', 'Disabled'], broken: ['you', 'Can’t read'] };
+
+function integrationRows(c) {
+  const i = c.integration;
+  if (!i) return '';
+  const busy = SU.setting.has(c.name);
+  const disabled = busy || SU.checking.has(c.name) || SU.checking.has('*');
+  const err = SU.setupErr[c.name];
+  return `<div data-key="integration-${esc(c.name)}"><b>Hallmark in ${esc(c.title)}</b>
+    <div class="small muted">So your own sessions there follow this project’s rules and are recorded.</div>
+    ${i.parts.map((p) => {
+      const [tone, words] = PART_STATE[p.state] || ['', p.state];
+      return `<div class="row small"><span class="grow">${esc(PARTS[p.name] || p.name)}${['ok', 'missing'].includes(p.state) ? '' : `: ${esc(p.detail)}`}</span><span class="pill ${tone}">${esc(words)}</span></div>`;
+    }).join('')}
+    ${err ? `<div class="set-err" role="alert">Not set up: ${esc(err)}</div>` : ''}
+    <div class="row"><button type="button" class="btn sm ${i.ok ? '' : 'primary'}" data-setup-engine="${esc(c.name)}" ${disabled ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Setting up…' : i.ok ? 'Set up again' : 'Set up Hallmark'}</button></div></div>`;
 }
 
 function engineCard(c) {
@@ -361,7 +398,8 @@ function engineCard(c) {
     ${(c.steps || []).length ? `<ol class="todo">${c.steps.map((s) => `<li><div>${esc(s.does)}</div>${s.kind === 'configure'
       ? `<div><button type="button" class="btn sm primary" data-use-engine="${esc(c.name)}" data-path="${esc(c.path)}">Use it</button></div>` : copyable(s.command)}</li>`).join('')}
       ${c.steps.some((s) => s.kind !== 'configure') ? '<li>Come back here and check again.</li>' : ''}</ol>` : ''}
-    <div class="row"><button type="button" class="btn sm" data-check="${esc(c.name)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check again'}</button></div></section>`;
+    ${integrationRows(c)}
+    <div class="row"><button type="button" class="btn sm" data-check="${esc(c.name)}" ${busy || SU.setting.has(c.name) ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check again'}</button></div></section>`;
 }
 
 function enginesStep() {
@@ -378,7 +416,7 @@ function enginesStep() {
   return `<section class="card" data-key="engines-sum"><div class="row"><span class="dot ${ready ? 'ok' : 'warn'}"></span>
       <b class="grow">${ready ? `${ready} ready. One is enough; a second lets another AI review the work, or step in when the first runs out.` : 'None is ready yet. Set up at least one below.'}</b>
       <span class="small muted">checked ${esc(ago(new Date(SU.at).toISOString()))}</span>
-      <button type="button" class="btn sm" data-check="" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check all again'}</button></div>
+      <button type="button" class="btn sm" data-check="" ${busy || SU.setting.size ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check all again'}</button></div>
       ${SU.checkErr ? `<div class="set-err" role="alert">${esc(SU.checkErr)}</div>` : ''}</section>
     <div class="engines">${cli.map(engineCard).join('')}</div>
     <details class="card" data-key="engines-api"><summary><b>API keys, paid by use</b> <span class="small muted">optional · ${keys} set</span></summary>
@@ -543,10 +581,14 @@ function allBody() {
 }
 
 async function systemStep() {
-  const [daemon, doctor, ext] = await Promise.all([hall(['daemon', 'status']), hall(['doctor']), hall(['extensions'])]);
+  const [daemon, ext] = await Promise.all([hall(['daemon', 'status']), hall(['extensions'])]);
+  const doctor = SU.doctor || {};
   const dm = daemon.reply || {};
   const paused = dm.state && dm.state.paused;
   const checks = (doctor.reply && doctor.reply.checks) || [];
+  // Keep setup on the Fix it path so it refreshes both System and Engines.
+  const repairs = new Set(checks.map(c => c.fix).filter(cmd => cmd?.startsWith('hall setup ') && runnable(cmd)));
+  const next = (doctor.reply?.next || []).filter(a => !repairs.has(typeof a === 'string' ? a : a.command));
   const exts = (ext.reply && ext.reply.extensions) || [];
   return `<section class="card"><h2>Daemon</h2><p class="small muted" style="margin:0">The background program that reviews, fixes and ships.</p>
       <div class="row"><span class="dot ${dm.running ? (paused ? 'warn' : 'ok') : 'stop'}"></span><b>${dm.running ? (paused ? 'Paused' : 'Running') : 'Stopped'}</b>
@@ -555,13 +597,13 @@ async function systemStep() {
       <div class="row">${dm.running ? '<button type="button" class="btn" data-run="hall daemon stop">Stop</button>' : '<button type="button" class="btn primary" data-run="hall daemon start">Start</button>'}
         ${paused ? '<button type="button" class="btn" data-run="hall daemon resume">Lift the pause</button>' : ''}
         ${dm.at_login ? '<button type="button" class="btn" data-run="hall daemon stop --at-login">Don\'t start at login</button>' : '<button type="button" class="btn" data-run="hall daemon start --at-login">Start at login</button>'}</div></section>
-    <section class="card"><div class="row"><h2 class="grow">Health checks</h2><button type="button" class="btn sm" data-refresh>Check again</button></div>
+    <section class="card"><div class="row"><h2 class="grow">Health checks</h2><button type="button" class="btn sm" data-doctor>${SU.doctor ? 'Check again' : 'Run checks'}</button></div>
       ${failure(doctor, 'hall doctor')}
       ${checks.map((c) => `<div class="small" style="display:grid;grid-template-columns:16px minmax(0,1fr);gap:4px 6px;overflow-wrap:anywhere">
         <span style="color:var(${c.ok ? '--ok' : '--stop'})">${c.ok ? '✓' : '✗'}</span>
         <div><b>${esc(c.name)}</b> <span class="muted">${esc(c.detail)}</span>
-        ${c.fix ? `<div class="row" style="margin-top:4px">${runnable(c.fix) ? `<button type="button" class="btn sm" data-run="${esc(c.fix)}">Fix it</button>` : ''}<code>${esc(c.fix)}</code></div>` : ''}</div></div>`).join('')}
-      ${doctor.reply && doctor.reply.healthy === false ? `<div class="row">${actions(doctor.reply.next, { sm: true })}</div>` : ''}</section>
+        ${c.fix ? `<div class="row" style="margin-top:4px">${runnable(c.fix) ? `<button type="button" class="btn sm" data-fix="${esc(c.fix)}">Fix it</button>` : ''}<code>${esc(c.fix)}</code></div>` : ''}</div></div>`).join('')}
+      ${doctor.reply && doctor.reply.healthy === false ? `<div class="row">${actions(next, { sm: true })}</div>` : ''}</section>
     <section class="card"><h2>Extensions</h2>${exts.map((x) => `<div class="small"><b>${esc(x.name)}</b> · ${esc(x.credit)}</div>
       <div class="row">${(x.roles || []).map((r) => `<label class="check small"><input type="checkbox" ${r.on ? 'checked' : ''}
         data-toggle="${esc(command(['extensions', r.on ? 'disable' : 'enable', x.id, '--role', r.role]))}">${esc(r.role)}</label>`).join('')}</div>`).join('') || '<div class="empty">None.</div>'}</section>
@@ -610,10 +652,36 @@ document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button');
   if (!b || !$('#main').contains(b)) return;
   const d = b.dataset;
-  if ('check' in d) {
+  if ('doctor' in d) {
+    const repo = SU.repo;
+    const result = await hall(['doctor']);
+    if (SU.repo === repo) {
+      SU.doctor = result;
+      await draw(true);
+    }
+  } else if ('fix' in d) {
+    const repo = SU.repo;
+    const fixed = await run(d.fix, { button: b, noRefresh: true });
+    if (!fixed || errorOf(fixed) || SU.repo !== repo) return;
+    if (d.fix.startsWith('hall setup ')) {
+      // Discard in-flight results too. Recheck when Engines next opens.
+      SU.checking = new Set();
+      SU.checks = null;
+      SU.checkErr = null;
+      delete SU.setupErr[d.fix.slice('hall setup '.length)];
+    }
+    // The checks on screen are from before the fix.
+    const result = await hall(['doctor']);
+    if (SU.repo === repo) {
+      SU.doctor = result;
+      await draw(true);
+    }
+  } else if ('check' in d) {
     const going = checkEngines(d.check);
     await draw(true);
     await going;
+  } else if ('setupEngine' in d) {
+    await setupEngine(d.setupEngine);
   } else if ('useEngine' in d) {
     if (await saveAll(`engine-${d.useEngine}`, [['set', '--user', `tools.${d.useEngine}`, '--', d.path]])) await checkEngines(d.useEngine);
   } else if ('reset' in d) {

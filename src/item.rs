@@ -250,6 +250,10 @@ pub struct Item {
     /// Set while the loop waits for you (budget, repeated run failures).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
+    /// GitHub says the held item's open PR conflicts with its base. Cleared
+    /// with the hold: from then on the merge queue looks for itself.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pr_conflicts: bool,
     /// Set by the watchman; cleared by the next event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck_since: Option<Timestamp>,
@@ -390,6 +394,15 @@ impl Item {
     pub fn tip(&self) -> &str {
         self.branch_ref.as_deref().unwrap_or(&self.branch)
     }
+
+    /// What to add after the original hold reason in the queue, status and inbox.
+    pub fn conflict_notice(&self) -> String {
+        if self.pr_conflicts {
+            format!(" · its PR conflicts with its base, {}", self.base)
+        } else {
+            String::new()
+        }
+    }
 }
 
 fn own_default() -> bool {
@@ -521,6 +534,14 @@ pub struct Hold {
     pub kind: HoldKind,
     pub reason: String,
     pub since: Timestamp,
+}
+
+impl Hold {
+    /// The merger's wait for people's approvals (ADR 0063). The merger judges
+    /// it again every pass, and lifts it itself.
+    pub fn waits_for_approvals(&self) -> bool {
+        self.kind == HoldKind::Lit && self.reason.starts_with(crate::merger::TIER_WAIT)
+    }
 }
 
 #[cfg(test)]

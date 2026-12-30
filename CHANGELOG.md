@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.86](https://github.com/tiagocolombo/hallmark/compare/v0.3.85...v0.3.86) - 2026-12-30
+
+### Added
+
+- Add hooks, skills, MCP, and setup parity for all engines ([#332](https://github.com/tiagocolombo/hallmark/pull/332))
+
+## [0.3.85](https://github.com/tiagocolombo/hallmark/compare/v0.3.84...v0.3.85) - 2026-12-30
+
+### Fixed
+
+- Check all configured engines in hall doctor ([#314](https://github.com/tiagocolombo/hallmark/pull/314))
+
+## [0.3.84](https://github.com/tiagocolombo/hallmark/compare/v0.3.83...v0.3.84) - 2026-12-30
+
+### Fixed
+
+- Re-check held PRs for conflicts with their base ([#324](https://github.com/tiagocolombo/hallmark/pull/324))
+
 ## [0.3.83](https://github.com/tiagocolombo/hallmark/compare/v0.3.82...v0.3.83) - 2026-12-30
 
 ### Fixed

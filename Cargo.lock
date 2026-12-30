@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "hallmark"
-version = "0.3.83"
+version = "0.3.86"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -892,6 +892,7 @@ dependencies = [
  "fs4",
  "getrandom 0.4.4",
  "globset",
+ "httpdate",
  "insta",
  "jiff",
  "libc",

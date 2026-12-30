@@ -42,6 +42,27 @@ const ALLOWED_GIT_READ: &[&str] = &[
     "blame",
 ];
 
+/// The generic `api` engine accepts a provider/model prefix.
+pub(crate) fn provider_name(model: &str, config: &crate::config::Config) -> String {
+    model
+        .split_once('/')
+        .map(|(prefix, _)| prefix.trim().to_ascii_lowercase())
+        .filter(|prefix| lookup_provider(prefix, config).is_some())
+        .unwrap_or_else(|| "openai".into())
+}
+
+/// Whether a run refuses to start without an API key: the provider names one
+/// and isn't served over this machine's loopback.
+pub(crate) fn needs_key(provider: &ApiProvider) -> bool {
+    let loopback = provider.base_url.parse::<ureq::http::Uri>().is_ok_and(|u| {
+        u.scheme_str() == Some("http")
+            && u.host().is_some_and(|h| {
+                h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "[::1]"
+            })
+    });
+    provider.api_key_env.is_some() && !loopback
+}
+
 pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
     let start = Instant::now();
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
@@ -68,28 +89,23 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
     // provider `google`, model `gemini-2.5-pro`), while preserving
     // `vendor/model` paths for OpenRouter.
     let mut explicit_model = req.model.clone().filter(|m| !m.trim().is_empty());
+    let mut config_stub = crate::config::Config::default();
+    config_stub.engines.providers = req.providers.clone();
     let provider_key = if engine_name.eq_ignore_ascii_case("api") {
-        if let Some((pref, rest)) = explicit_model.as_deref().and_then(|m| m.split_once('/')) {
-            let lower_pref = pref.trim().to_ascii_lowercase();
-            let mut probe_cfg = crate::config::Config::default();
-            probe_cfg.engines.providers = req.providers.clone();
-            if lookup_provider(&lower_pref, &probe_cfg).is_some() {
-                if lower_pref != "openrouter" && !rest.trim().is_empty() {
-                    explicit_model = Some(rest.trim().to_string());
-                }
-                lower_pref
-            } else {
-                "openai".to_string()
-            }
-        } else {
-            "openai".to_string()
+        let model = explicit_model.as_deref().unwrap_or_default();
+        let name = provider_name(model, &config_stub);
+        if let Some((prefix, rest)) = model.split_once('/')
+            && prefix.trim().eq_ignore_ascii_case(&name)
+            && name != "openrouter"
+            && !rest.trim().is_empty()
+        {
+            explicit_model = Some(rest.trim().to_string());
         }
+        name
     } else {
         engine_name.to_string()
     };
 
-    let mut config_stub = crate::config::Config::default();
-    config_stub.engines.providers = req.providers.clone();
     let Some(provider) = lookup_provider(&provider_key, &config_stub) else {
         return failed_with_stream(
             req,
@@ -110,10 +126,7 @@ pub fn run(req: &RunRequest, engine_name: &str) -> RunOutcome {
         .unwrap_or_else(|| "gpt-5".into());
 
     let api_key = keys::resolve(&provider_key, &provider).map(|(k, _)| k);
-    let needs_key = provider.api_key_env.is_some()
-        && !provider.base_url.starts_with("http://127.0.0.1")
-        && !provider.base_url.starts_with("http://localhost");
-    if needs_key && api_key.is_none() {
+    if needs_key(&provider) && api_key.is_none() {
         let env_hint = provider.api_key_env.as_deref().unwrap_or("API key");
         return failed_with_stream(
             req,

@@ -14,6 +14,14 @@ use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{self, Body, Event};
 use crate::item::{Item, ItemId};
 
+#[cfg(test)]
+type SessionProbe = std::cell::Cell<Option<std::sync::mpsc::Sender<&'static str>>>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SESSION_PROBE: SessionProbe = const { std::cell::Cell::new(None) };
+}
+
 /// The layout of the journal directory.
 #[derive(Debug, Clone)]
 pub struct Hall {
@@ -312,7 +320,26 @@ impl Hall {
 
     // --- sessions ---------------------------------------------------------
 
+    /// Lock a stable sibling because saving replaces the JSON file.
+    pub(crate) fn lock_session(&self, id: &str) -> Result<File> {
+        let file = open_journal(&self.session_path(id).with_extension("lock"))?;
+        #[cfg(test)]
+        if let Some(tx) = SESSION_PROBE.take() {
+            assert!(matches!(
+                FileExt::try_lock(&file),
+                Err(fs4::TryLockError::WouldBlock)
+            ));
+            tx.send("contended").unwrap();
+        }
+        FileExt::lock(&file)?;
+        Ok(file)
+    }
+
     pub fn session(&self, id: &str) -> SessionState {
+        #[cfg(test)]
+        if let Some(tx) = SESSION_PROBE.take() {
+            tx.send("read").unwrap();
+        }
         let p = self.session_path(id);
         fs::read_to_string(p)
             .ok()
@@ -396,6 +423,17 @@ pub struct SessionState {
     /// (`kind:item:qid`), so each is announced once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<String>,
+    /// The prompt recorded this turn, for a tool that repeats it with every
+    /// event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<String>,
+    /// The shell command under way and its directory, for a tool whose
+    /// PostToolUse doesn't name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<(String, PathBuf)>,
+    /// Antigravity can start several shell steps before any of them finish.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub steps: std::collections::BTreeMap<String, (String, PathBuf)>,
 }
 
 /// A ready item waiting for the assayer.

@@ -37,7 +37,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    /// Set up this repository: .hallmark.toml, journal, CLAUDE.md section.
+    /// Set up .hallmark.toml, the journal and repository instructions.
     Init(InitArgs),
     /// Check the install and name the fix for each problem.
     Doctor(DoctorArgs),
@@ -184,7 +184,7 @@ pub struct InitArgs {
     /// The base branch (detected when omitted).
     #[arg(long)]
     pub base: Option<String>,
-    /// Don't add the Hallmark section to CLAUDE.md or AGENTS.md.
+    /// Don't add the Hallmark section to CLAUDE.md, AGENTS.md or GEMINI.md.
     #[arg(long)]
     pub no_claude_md: bool,
     /// Write the defaults without asking. On a terminal, a repo that has no
@@ -576,13 +576,17 @@ pub struct SchemaArgs {
 pub struct HookArgs {
     #[arg(value_enum)]
     pub event: HookEvent,
+    /// The coding tool that calls, so its input and output are read right.
+    /// Without it, the input's shape tells.
+    #[arg(long, value_enum)]
+    pub engine: Option<crate::harness::Harness>,
 }
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
     /// Only this part. Without one, `hall setup` does everything: the
-    /// Claude Code plugin and status line, this repo, the daemon at login,
-    /// a phone topic, then `hall doctor`. Safe to repeat; re-run it after
+    /// Claude Code plugin and status line, Hallmark in the other engines on
+    /// this machine, this repo, the daemon at login, a phone topic, then `hall doctor`. Safe to repeat; re-run it after
     /// upgrading hall.
     #[arg(value_enum)]
     pub target: Option<SetupTarget>,
@@ -1338,11 +1342,13 @@ pub enum ExtensionsAction {
 pub enum SetupTarget {
     /// Install the Hallmark plugin for Claude Code (user level).
     Claude,
-    /// Install Hallmark hooks for Antigravity CLI (.agents/hooks.json).
+    /// Install the Hallmark plugin for Antigravity (user level).
     Antigravity,
-    /// Configure Hallmark MCP for OpenAI Codex CLI (.mcp.json).
+    /// Add Hallmark's MCP server, skills, instructions and hooks to Codex.
     Codex,
-    /// Configure Hallmark MCP for OpenCode CLI (.mcp.json).
+    /// Install the Hallmark extension for Gemini CLI (user level).
+    Gemini,
+    /// Add Hallmark's MCP server, skills, instructions and hooks to OpenCode.
     #[value(name = "opencode")]
     OpenCode,
     /// Register `hall mcp` in .mcp.json for any MCP-capable harness.
@@ -1481,8 +1487,8 @@ fn parse_args(args: &[String]) -> Result<Cli> {
 /// runs what a person does: the item flow, answers, the readers, settings,
 /// budgets, the Library, the daemon and updates. Never the agents' and
 /// hooks' commands, nothing that needs a terminal (`watch`, `trace
-/// --follow`, `new --open`, `setup`), and `update` only from its usual
-/// source. Anything else is `USAGE`.
+/// --follow`, `new --open`, `setup` but for one engine), and `update` only
+/// from its usual source. Anything else is `USAGE`.
 pub fn allowed_on_web(args: &[String]) -> Result<()> {
     let cli = parse_args(args)?;
     let named = |flag: &str| {
@@ -1535,6 +1541,19 @@ pub fn allowed_on_web(args: &[String]) -> Result<()> {
                     }
             )
         ),
+        Some(Cmd::Setup(a)) => {
+            let engine = matches!(
+                a.target,
+                Some(
+                    SetupTarget::Claude
+                        | SetupTarget::Antigravity
+                        | SetupTarget::Codex
+                        | SetupTarget::Gemini
+                        | SetupTarget::OpenCode
+                )
+            );
+            engine && !(a.statusline || a.force || a.interactive)
+        }
         Some(Cmd::Plan(a)) => matches!(
             a.action,
             Some(PlanAction::Prioritize { .. })
@@ -1613,7 +1632,7 @@ fn dispatch(cmd: Option<Cmd>, cwd: &std::path::Path, mode: Mode) -> Result<Respo
         Some(Cmd::Reindex(a)) => status::reindex(cwd, a.force),
         Some(Cmd::Help(a)) => meta::help(a, mode),
         Some(Cmd::Schema(a)) => meta::schema(a),
-        Some(Cmd::Hook(a)) => crate::hooks::run(a.event, cwd),
+        Some(Cmd::Hook(a)) => crate::hooks::run(a.event, a.engine, cwd),
         Some(Cmd::Setup(a)) => setup::setup(cwd, a, mode),
         Some(Cmd::Config(a)) => config::config(cwd, a),
         Some(Cmd::Update(a)) => update::update(cwd, a),

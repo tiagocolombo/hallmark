@@ -1,6 +1,6 @@
 [package]
 name = "hallmark"
-version = "0.3.83"
+version = "0.3.86"
 edition = "2024"
 rust-version = "1.89"
 description = "A local, agent-first development loop: agents build, an independent reviewer approves, every step is recorded."
@@ -33,6 +33,7 @@ everystate = { version = "0.4", default-features = false }
 fs4 = "1.1.1"
 getrandom = "0.4.4"
 globset = "0.4.22"
+httpdate = "1"
 jiff = { version = "0.2.46", features = ["serde"] }
 notify = "8.2.2"
 notify-rust = "4.19.0"

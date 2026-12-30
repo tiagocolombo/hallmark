@@ -7,9 +7,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::DoctorArgs;
+use crate::config::Tool;
 use crate::error::Result;
+use crate::integrations::{self, Integration};
 use crate::output::{Render, Response};
-use crate::repo::{Repo, user_dir};
+use crate::repo::Repo;
 use crate::{gh, git, paths};
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -17,6 +19,9 @@ pub struct DoctorOut {
     /// True when every check passed.
     pub healthy: bool,
     pub checks: Vec<Check>,
+    /// Hallmark's hooks, plugin and MCP server in Claude Code and in each
+    /// other engine on this machine.
+    pub integrations: Vec<Integration>,
     /// OpenFactory-style 4-station, 9-row factory readiness audit (`--factory`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factory: Option<FactoryAudit>,
@@ -153,14 +158,32 @@ fn left_outside(worktrees: &[git::Worktree], dir: &Path, repo_name: &str) -> Opt
     ))
 }
 
-fn claude_version(claude: &str) -> Option<String> {
-    let out = crate::process::command(claude)
-        .arg("--version")
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+fn engine_check(
+    config: &crate::config::Config,
+    probe: &crate::runner::routing::EngineProbe,
+    status: crate::runner::routing::EngineStatus,
+) -> Check {
+    let name = probe.label(config);
+    let (mut detail, fix) = crate::engine::check::doctor::probe(probe, config);
+    let mut fixes: Vec<_> = fix.into_iter().collect();
+    if let Some(until) = status.until {
+        detail.push_str(&format!(" Hallmark rate-limited until {until}."));
+        fixes.push(format!("retry {name} after {until}"));
+    }
+    if !status.exhausted_roles.is_empty() {
+        let roles = status.exhausted_roles.join(", ");
+        detail.push_str(&format!(" Last engine chain exhausted for {roles}."));
+        fixes.push(format!("check {roles} fallbacks and retry"));
+    }
+    if fixes.is_empty() {
+        detail.push_str(" No reported credit or rate limits.");
+    }
+    check(
+        &name,
+        fixes.is_empty(),
+        detail,
+        Some(&fixes.join(", then ")),
+    )
 }
 
 /// Formal specs check (ADR 0097): reports the configured TLA+ runner
@@ -320,6 +343,14 @@ fn extensions_check(repo: &Repo) -> Option<Check> {
 }
 
 pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
+    doctor_with_repo_probes(cwd, a, true)
+}
+
+pub(crate) fn doctor_with_repo_probes(
+    cwd: &Path,
+    a: DoctorArgs,
+    allow_repo_probes: bool,
+) -> Result<Response> {
     let mut checks = Vec::new();
 
     // Being behind isn't unhealthy: the detail says what's newer.
@@ -353,66 +384,59 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
             Some("install gh, or `hall config set --user tools.gh /path/to/gh`"),
         )),
     }
-    let claude = crate::config::Tool::Claude.command();
-    let claude_ok = match claude_version(&claude) {
-        Some(v) => {
-            checks.push(check("claude", true, v, None));
-            true
-        }
-        None => {
-            checks.push(check(
-                "claude",
-                false,
-                "Claude Code not found",
-                Some(
-                    "install Claude Code, or `hall config set --user tools.claude /path/to/claude`",
-                ),
-            ));
-            false
-        }
-    };
+    let repo = Repo::discover(cwd);
+    // A clone can supply executable paths and endpoints that receive user keys.
+    // Until local initialization (and outside `hall setup`'s automatic first-time
+    // init, or from an untrusted linked worktree), only probe the default Claude CLI.
+    let trusted = repo.as_ref().ok().filter(|r| {
+        allow_repo_probes
+            && r.initialized()
+            && r.config_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .is_none_or(|d| d == r.main_root)
+    });
+    let default = crate::config::Config::default();
+    let config = trusted.map_or(&default, |r| &r.config);
+    for (probe, status) in crate::runner::routing::configured_engines(trusted) {
+        checks.push(engine_check(config, &probe, status));
+    }
 
-    let plugin_dir = user_dir()
-        .join("claude-plugin")
-        .join("plugins")
-        .join("hallmark");
-    let hooks = plugin_dir.join("hooks").join("hooks.json");
-    let installed = claude_ok
-        && crate::process::command(&claude)
-            .args(["plugin", "list", "--json"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("hallmark@hallmark"))
-            .unwrap_or(false);
-    checks.push(check(
-        "plugin",
-        installed,
-        if installed {
-            "hallmark (user)".to_string()
-        } else {
-            "not installed".to_string()
-        },
-        Some("hall setup claude"),
-    ));
-    let exe = std::env::current_exe().map(|p| paths::normalize(&p)).ok();
-    let hooks_ok = match (std::fs::read_to_string(&hooks), &exe) {
-        (Ok(h), Some(e)) => h == crate::plugin::hooks_json(e),
-        _ => false,
-    };
-    checks.push(check(
-        "hooks",
-        hooks_ok,
-        if hooks_ok {
-            "SessionStart UserPromptSubmit PreToolUse PostToolUse Stop Notification → this hall"
-                .to_string()
-        } else if hooks.is_file() {
-            "installed, but they call a different hall binary".to_string()
-        } else {
-            "not installed".to_string()
-        },
-        Some("hall setup claude"),
-    ));
+    let exe = paths::normalize(&std::env::current_exe()?);
+    let installed = crate::engine::check::doctor::plugin_installed();
+    let mine = integrations::status(Tool::Claude, &exe, installed);
+    for p in &mine.parts {
+        let detail = match (p.name.as_str(), p.state.as_str()) {
+            ("plugin", "ok") => "hallmark (user)",
+            ("hooks", "ok") => {
+                "SessionStart UserPromptSubmit PreToolUse PostToolUse Stop Notification → this hall"
+            }
+            ("mcp", "ok") => "hall mcp → this hall",
+            _ => p.detail.as_str(),
+        };
+        checks.push(check(&p.name, p.state == "ok", detail, mine.fix.as_deref()));
+    }
+    let mut all = vec![mine];
+    for tool in integrations::OTHERS {
+        if !integrations::present(tool) {
+            continue;
+        }
+        let i = integrations::status(tool, &exe, true);
+        let detail: Vec<String> = i
+            .parts
+            .iter()
+            .map(|p| format!("{} {}", p.name, p.detail))
+            .collect();
+        checks.push(check(
+            &format!("{} integration", i.engine),
+            i.ok,
+            detail.join(", "),
+            i.fix.as_deref(),
+        ));
+        all.push(i);
+    }
 
-    match Repo::discover(cwd) {
+    match repo {
         Err(_) => checks.push(check(
             "repo",
             true,
@@ -468,7 +492,6 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
         }
     }
     // You type `hall`; hooks and the daemon use the absolute path.
-    let exe = crate::paths::normalize(&std::env::current_exe()?);
     let on_path = crate::gh::which("hall").map(|p| crate::paths::normalize(&p));
     checks.push(check(
         "path",
@@ -507,7 +530,12 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
     };
 
     let healthy = checks.iter().all(|c| c.ok) && factory.as_ref().is_none_or(|f| f.ready);
-    let mut next: Vec<String> = checks.iter().filter_map(|c| c.fix.clone()).collect();
+    let mut next: Vec<String> = Vec::new();
+    for fix in checks.iter().filter_map(|c| c.fix.as_ref()) {
+        if !next.contains(fix) {
+            next.push(fix.clone());
+        }
+    }
     if let Some(f) = &factory {
         for r in &f.rows {
             if let Some(fix) = &r.fix
@@ -524,6 +552,7 @@ pub fn doctor(cwd: &Path, a: DoctorArgs) -> Result<Response> {
         DoctorOut {
             healthy,
             checks,
+            integrations: all,
             factory,
         },
         next,
@@ -840,6 +869,30 @@ fn verify_fresh_copy(repo: &Repo) -> std::result::Result<String, String> {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn doctor_engine_text_includes_condition_and_fix_once_per_engine() {
+        let config =
+            Config::parse("[engines.custom.mine]\ncommand = 'missing-adapter-for-test'").unwrap();
+        let row = engine_check(
+            &config,
+            &crate::runner::routing::EngineProbe::Cli("mine".into()),
+            crate::runner::routing::EngineStatus {
+                until: Some("2099-01-01T00:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        );
+        let text = DoctorOut {
+            healthy: false,
+            checks: vec![row],
+            integrations: Vec::new(),
+            factory: None,
+        }
+        .render();
+        assert_eq!(text.matches("✗ mine:").count(), 1);
+        assert!(text.contains("rate-limited until 2099-01-01"));
+        assert!(text.contains("engines.custom.mine.command"));
+    }
 
     #[test]
     fn a_review_timeout_raised_for_slow_gates_is_flagged() {

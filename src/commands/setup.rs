@@ -11,7 +11,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cli::{SetupArgs, SetupTarget};
+use crate::config::Tool;
 use crate::error::{ErrorCode, HallError, Result};
+use crate::integrations::{self, write_atomic};
 use crate::output::{Mode, Render, Response};
 use crate::paths;
 use crate::plugin::{self, MARKETPLACE, PLUGIN};
@@ -130,196 +132,62 @@ pub fn setup(cwd: &Path, a: SetupArgs, mode: Mode) -> Result<Response> {
             }
             claude(&a)
         }
-        Some(SetupTarget::Antigravity) => antigravity(cwd, &a),
-        Some(SetupTarget::Codex) => mcp_harness(cwd, &a, "codex", crate::config::Tool::Codex),
-        Some(SetupTarget::OpenCode) => {
-            mcp_harness(cwd, &a, "opencode", crate::config::Tool::OpenCode)
-        }
+        Some(SetupTarget::Antigravity) => engine(cwd, &a, Tool::Antigravity),
+        Some(SetupTarget::Codex) => engine(cwd, &a, Tool::Codex),
+        Some(SetupTarget::Gemini) => engine(cwd, &a, Tool::Gemini),
+        Some(SetupTarget::OpenCode) => engine(cwd, &a, Tool::OpenCode),
         Some(SetupTarget::Mcp) => mcp_setup(cwd, &a),
         Some(SetupTarget::GitHooks) => git_hooks_setup(cwd, &a),
         None => all(cwd, &a, mode),
     }
 }
 
-fn antigravity(cwd: &Path, a: &SetupArgs) -> Result<Response> {
+/// `hall setup <engine>` for every engine but Claude Code: its hooks, the
+/// plugin or skills, instructions and MCP server (ADR 0108).
+fn engine(cwd: &Path, a: &SetupArgs, tool: Tool) -> Result<Response> {
     let exe = paths::normalize(&std::env::current_exe()?);
-    let exe_str = paths::display(&exe);
-    let agy_bin = crate::config::Tool::Antigravity.command();
-    let mut steps = Vec::new();
-    match crate::engine::probe_cli(&agy_bin) {
-        Some(v) => steps.push(step(format!("{agy_bin} --version"), "done", Some(v))),
-        None => steps.push(step(
-            format!("{agy_bin} --version"),
-            "skipped",
-            Some("not found on PATH; set `[tools] antigravity` or install `agy`".into()),
-        )),
-    }
-
-    // Merge Hallmark entries into `.agents/hooks.json` in the repo root (or user
-    // config dir outside a repo), preserving any existing non-Hallmark hooks.
-    let base_dir = crate::repo::Repo::discover(cwd)
-        .map(|r| r.main_root.join(".agents"))
-        .unwrap_or_else(|_| user_dir().join("antigravity"));
-    let hooks_path = base_dir.join("hooks.json");
-    let cmd_prefix = if exe_str.contains(' ') {
-        format!("\"{exe_str}\"")
-    } else {
-        exe_str.clone()
-    };
-    let hooks_body = merge_antigravity_hooks(&hooks_path, &cmd_prefix)?;
-    let shown = format!("write {}", paths::display(&hooks_path));
-    if a.dry_run {
-        steps.push(step(shown, "planned", None));
-    } else {
-        std::fs::create_dir_all(&base_dir)?;
-        std::fs::write(&hooks_path, serde_json::to_string_pretty(&hooks_body)?)?;
-        steps.push(step(shown, "done", None));
-    }
-
-    let out = SetupOut {
-        target: "antigravity".into(),
-        marketplace_dir: paths::display(&base_dir),
-        hall: exe_str,
-        dry_run: a.dry_run,
-        plugin_files: vec!["hooks.json".into()],
-        statusline: None,
-        settings: Vec::new(),
-        steps,
-    };
-    Ok(Response::new(
-        out,
-        vec![
-            "hall engines".into(),
-            "hall setup mcp".into(),
-            "hall doctor".into(),
-        ],
-    ))
-}
-
-fn is_hall_hook_command(cmd: &str, sub: &str) -> bool {
-    let suffix = format!(" hook {sub}");
-    let Some(bin) = cmd.trim().strip_suffix(&suffix) else {
-        return false;
-    };
-    let bin = bin.trim().trim_matches('"');
-    let name = bin.rsplit(['/', '\\']).next().unwrap_or(bin);
-    name == "hall" || name.eq_ignore_ascii_case("hall.exe")
-}
-
-/// Merges Hallmark's Antigravity hook entries into `path`, preserving existing
-/// top-level keys, other hook events, and non-Hallmark hook entries. Repeating
-/// it updates any existing Hallmark entry in place without creating duplicates.
-fn merge_antigravity_hooks(path: &Path, cmd_prefix: &str) -> Result<Value> {
-    let mut doc: Value = match std::fs::read_to_string(path) {
-        Ok(text) if !text.trim().is_empty() => {
-            let v: Value = serde_json::from_str(&text).map_err(|e| {
-                HallError::internal(format!(
-                    "{} is not valid JSON ({e}); it was left unchanged",
-                    paths::display(path)
-                ))
-            })?;
-            if !v.is_object() {
-                return Err(HallError::internal(format!(
-                    "{} is not a JSON object; it was left unchanged",
-                    paths::display(path)
-                )));
-            }
-            v
-        }
-        Ok(_) => serde_json::json!({}),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(e) => return Err(e.into()),
-    };
-
-    if !doc.get("hooks").is_some_and(Value::is_object) {
-        doc["hooks"] = serde_json::json!({});
-    }
-    let hooks = doc["hooks"].as_object_mut().expect("object");
-    const EVENTS: [(&str, &str); 4] = [
-        ("SessionStart", "session-start"),
-        ("PreToolUse", "pre-tool-use"),
-        ("PostToolUse", "post-tool-use"),
-        ("Stop", "stop"),
-    ];
-    for (event, sub) in EVENTS {
-        let desired_cmd = format!("{cmd_prefix} hook {sub}");
-        let entry = hooks
-            .entry(event.to_string())
-            .or_insert_with(|| serde_json::json!([]));
-        if !entry.is_array() {
-            *entry = serde_json::json!([]);
-        }
-        let arr = entry.as_array_mut().expect("array");
-        let mut updated = false;
-        arr.retain_mut(|item| {
-            let is_hall = item
-                .get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|c| is_hall_hook_command(c, sub));
-            if !is_hall {
-                return true;
-            }
-            if !updated {
-                item["command"] = Value::String(desired_cmd.clone());
-                updated = true;
-                true
-            } else {
-                false
-            }
-        });
-        if !updated {
-            arr.push(serde_json::json!({"command": desired_cmd}));
-        }
-    }
-    Ok(doc)
-}
-
-fn mcp_harness(
-    cwd: &Path,
-    a: &SetupArgs,
-    name: &str,
-    tool: crate::config::Tool,
-) -> Result<Response> {
-    let exe = paths::normalize(&std::env::current_exe()?);
-    let exe_str = paths::display(&exe);
+    let root = integrations::root(tool);
     let bin = tool.command();
-    let mut steps = Vec::new();
-    match crate::engine::probe_cli(&bin) {
-        Some(v) => steps.push(step(format!("{bin} --version"), "done", Some(v))),
-        None => steps.push(step(
-            format!("{bin} --version"),
+    let mut steps = vec![match crate::engine::check::locate(&bin) {
+        Some(p) => step(format!("find {bin}"), "done", Some(paths::display(&p))),
+        None => step(
+            format!("find {bin}"),
             "skipped",
-            Some(format!("not found on PATH; set `[tools] {name}`")),
-        )),
+            Some(format!(
+                "not on PATH; install it, or `hall config set --user tools.{} <path>`",
+                tool.name()
+            )),
+        ),
+    }];
+    let mut plugin_files = Vec::new();
+    for (path, status) in integrations::install(tool, &exe, cwd, a.dry_run)? {
+        plugin_files.push(paths::display(path.strip_prefix(&root).unwrap_or(&path)));
+        steps.push(step(
+            format!("write {}", paths::display(&path)),
+            status,
+            (status == "skipped").then(|| "up to date".into()),
+        ));
     }
-    let mcp_path = crate::repo::Repo::discover(cwd)
-        .map(|r| r.main_root.join(".mcp.json"))
-        .unwrap_or_else(|_| user_dir().join("mcp.json"));
-    write_mcp_file(&mcp_path, &exe_str, a.dry_run, &mut steps)?;
-
+    let mut next = Vec::new();
+    if a.dry_run {
+        next.push(format!("hall setup {}", tool.name()));
+    } else if tool == Tool::Codex {
+        next.push("run /hooks in Codex once, to trust Hallmark's hooks".into());
+    } else {
+        next.push(format!("restart {bin} to load it"));
+    }
+    next.extend(["hall engines check".into(), "hall doctor".into()]);
     let out = SetupOut {
-        target: name.into(),
-        marketplace_dir: paths::display(mcp_path.parent().unwrap_or(&mcp_path)),
-        hall: exe_str,
+        target: tool.name().into(),
+        marketplace_dir: paths::display(&root),
+        hall: paths::display(&exe),
         dry_run: a.dry_run,
-        plugin_files: vec![
-            mcp_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| ".mcp.json".into()),
-        ],
+        plugin_files,
         statusline: None,
         settings: Vec::new(),
         steps,
     };
-    Ok(Response::new(
-        out,
-        vec![
-            "hall setup git-hooks".into(),
-            "hall engines".into(),
-            "hall doctor".into(),
-        ],
-    ))
+    Ok(Response::new(out, next))
 }
 
 fn mcp_setup(cwd: &Path, a: &SetupArgs) -> Result<Response> {
@@ -347,29 +215,34 @@ fn mcp_setup(cwd: &Path, a: &SetupArgs) -> Result<Response> {
 }
 
 fn write_mcp_file(path: &Path, exe: &str, dry_run: bool, steps: &mut Vec<Step>) -> Result<()> {
-    let mut doc: Value = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(|v: &Value| v.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !doc.get("mcpServers").is_some_and(Value::is_object) {
-        doc["mcpServers"] = serde_json::json!({});
-    }
-    doc["mcpServers"]["hallmark"] = serde_json::json!({
-        "command": exe,
-        "args": ["mcp"]
-    });
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(integrations::lock()?)
+    };
+    let after = planned_mcp(path, exe)?;
     let shown = format!("register hallmark MCP server in {}", paths::display(path));
     if dry_run {
         steps.push(step(shown, "planned", None));
     } else {
-        if let Some(p) = path.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        std::fs::write(path, serde_json::to_string_pretty(&doc)?)?;
+        write_atomic(path, &after)?;
         steps.push(step(shown, "done", None));
     }
     Ok(())
+}
+
+fn planned_mcp(path: &Path, exe: &str) -> Result<String> {
+    let before = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    integrations::merge_mcp(&before, exe).map_err(|e| {
+        HallError::internal(format!(
+            "{} {e}; it was left unchanged",
+            paths::display(path)
+        ))
+    })
 }
 
 fn git_hooks_setup(cwd: &Path, a: &SetupArgs) -> Result<Response> {
@@ -412,6 +285,11 @@ fn claude(a: &SetupArgs) -> Result<Response> {
     let dir = user_dir().join("claude-plugin");
     let claude = claude_bin();
     let dir_s = dir.to_string_lossy().to_string();
+    let _lock = if a.dry_run {
+        None
+    } else {
+        Some(integrations::lock()?)
+    };
 
     // Decide about the status line first, so a refusal changes nothing.
     let statusline = if a.statusline {
@@ -427,6 +305,7 @@ fn claude(a: &SetupArgs) -> Result<Response> {
         .iter()
         .map(|(rel, _)| format!("plugins/{PLUGIN}/{rel}"))
         .collect();
+    plugin_files.push(format!("plugins/{PLUGIN}/.mcp.json"));
     plugin_files.push(".claude-plugin/marketplace.json".into());
 
     let mut steps = vec![step(
@@ -434,13 +313,17 @@ fn claude(a: &SetupArgs) -> Result<Response> {
         if a.dry_run { "planned" } else { "done" },
         None,
     )];
+    // Only here: the workers' own copy of the plugin starts no server.
+    let mcp_file = dir.join("plugins").join(PLUGIN).join(".mcp.json");
+    for rel in &plugin_files {
+        integrations::check_path(&dir, &dir.join(rel))?;
+    }
+    let mcp = planned_mcp(&mcp_file, &exe.to_string_lossy())?;
     if !a.dry_run {
-        // Start clean, so files a newer plugin dropped don't linger.
-        let plugin_dir = dir.join("plugins").join(PLUGIN);
-        if plugin_dir.exists() {
-            std::fs::remove_dir_all(&plugin_dir)?;
-        }
         plugin::extract(&dir, &exe)?;
+        write_atomic(&mcp_file, &mcp)?;
+        // Files a newer plugin dropped don't linger.
+        prune_skills(&dir, &plugin_files)?;
     }
 
     // (arguments, required). `add` and `install` report "already" when there
@@ -576,6 +459,24 @@ fn claude(a: &SetupArgs) -> Result<Response> {
         .map(String::from),
     );
     Ok(Response::new(out, next))
+}
+
+/// Only obsolete skill entry points inside our plugin belong to us.
+fn prune_skills(root: &Path, keep: &[String]) -> Result<()> {
+    let skills = root.join("plugins").join(PLUGIN).join("skills");
+    for entry in std::fs::read_dir(skills)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let file = entry.path().join("SKILL.md");
+        if !keep.contains(&paths::display(file.strip_prefix(root).unwrap_or(&file)))
+            && file.symlink_metadata().is_ok_and(|m| m.is_file())
+        {
+            std::fs::remove_file(file)?;
+        }
+    }
+    Ok(())
 }
 
 fn args(a: &[&str]) -> Vec<String> {
@@ -741,7 +642,7 @@ fn merge_status_line(text: &str, command: &str) -> Option<String> {
 
 /// The whitespace before a key on its line, or "" if the key isn't first on
 /// its line.
-fn line_indent(text: &str, at: usize) -> &str {
+pub(crate) fn line_indent(text: &str, at: usize) -> &str {
     let start = text[..at].rfind('\n').map(|p| p + 1).unwrap_or(0);
     let ind = &text[start..at];
     if ind.chars().all(|c| c == ' ' || c == '\t') {
@@ -751,15 +652,15 @@ fn line_indent(text: &str, at: usize) -> &str {
     }
 }
 
-struct Members {
+pub(crate) struct Members {
     /// (key, key start, value start, value end), as byte offsets.
-    members: Vec<(String, usize, usize, usize)>,
+    pub(crate) members: Vec<(String, usize, usize, usize)>,
     open: usize,
     close: usize,
 }
 
 /// The members of the top-level JSON object in `s`, assumed valid JSON.
-fn scan_object(s: &str) -> Option<Members> {
+pub(crate) fn scan_object(s: &str) -> Option<Members> {
     let b = s.as_bytes();
     let open = skip_ws(b, 0);
     if b.get(open) != Some(&b'{') {
@@ -859,20 +760,6 @@ fn skip_value(b: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-/// Writes through a temporary file and a rename, so Claude Code never reads
-/// a half-written settings file.
-fn write_atomic(path: &Path, text: &str) -> Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".hall-tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
 // ── hall setup: everything ──────────────────────────────────────────────────
 
 /// `hall setup`: the plugin and status line, this repo, the daemon at
@@ -885,10 +772,12 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
     use super::wizard::{self, Ask, Phone};
     use crate::cli::{DaemonAction, DaemonArgs, InitArgs, NotifyAction, NotifyArgs};
     let user_file = crate::config::UserConfig::path();
+    let repo_before = crate::repo::Repo::discover(cwd).ok();
+    let already_initialized = repo_before.as_ref().is_some_and(|r| r.initialized());
     let first = wizard::first_run(
         user_file.is_file(),
-        crate::repo::Repo::discover(cwd)
-            .ok()
+        repo_before
+            .as_ref()
             .map(|r| r.main_root.join(crate::config::FILE_NAME).is_file()),
     );
     let can_ask = wizard::can_ask(mode);
@@ -1017,6 +906,27 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
         Err(e) => steps.push(step("hall setup claude".into(), "failed", Some(e.message))),
     }
 
+    // 2a. The other engines on this machine.
+    for tool in integrations::OTHERS {
+        let command = format!("hall setup {}", tool.name());
+        if !integrations::present(tool) {
+            steps.push(step(command, "skipped", Some("not on this machine".into())));
+            continue;
+        }
+        steps.push(match integrations::install(tool, &exe, cwd, a.dry_run) {
+            Ok(files) => {
+                let detail = match files.iter().filter(|(_, s)| *s != "skipped").count() {
+                    0 => "up to date".to_string(),
+                    n if a.dry_run => format!("{n} files to write"),
+                    n => format!("wrote {n} files; restart it to load them"),
+                };
+                let status = if a.dry_run { "planned" } else { "done" };
+                step(command, status, Some(detail))
+            }
+            Err(e) => step(command, "failed", Some(e.message)),
+        });
+    }
+
     // 3. This repository.
     match crate::repo::Repo::discover(cwd) {
         Err(_) => steps.push(step(
@@ -1042,10 +952,7 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
                 let detail = if created.is_empty() {
                     "already set up".to_string()
                 } else {
-                    next.push(format!(
-                        "git add {} && git commit -m \"Adopt Hallmark\"",
-                        created.join(" ")
-                    ));
+                    next.push(super::init::adoption_command(&created));
                     format!("wrote {}", created.join(", "))
                 };
                 steps.push(step("hall init".into(), "done", Some(detail)));
@@ -1189,7 +1096,11 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
 
     // 6. Check everything.
     if !a.dry_run {
-        match super::doctor::doctor(cwd, crate::cli::DoctorArgs::default()) {
+        match super::doctor::doctor_with_repo_probes(
+            cwd,
+            crate::cli::DoctorArgs::default(),
+            already_initialized,
+        ) {
             Ok(r) => {
                 let failing: Vec<String> = r.value["checks"]
                     .as_array()
@@ -1377,44 +1288,5 @@ mod tests {
             statusline_command(Path::new("/usr/bin/hall")),
             "/usr/bin/hall statusline"
         );
-    }
-
-    #[test]
-    fn merge_antigravity_hooks_preserves_custom_entries_and_is_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hooks.json");
-        std::fs::write(
-            &path,
-            r#"{
-                "version": 1,
-                "hooks": {
-                    "PreToolUse": [
-                        {"command": "/usr/local/bin/my-audit-hook"},
-                        {"command": "/old/bin/hall hook pre-tool-use"}
-                    ],
-                    "CustomEvent": [
-                        {"command": "echo hi"}
-                    ]
-                }
-            }"#,
-        )
-        .unwrap();
-
-        let merged = merge_antigravity_hooks(&path, "/new/bin/hall").unwrap();
-        assert_eq!(merged["version"], 1);
-        assert_eq!(merged["hooks"]["CustomEvent"][0]["command"], "echo hi");
-        let pre = merged["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre.len(), 2, "{pre:?}");
-        assert_eq!(pre[0]["command"], "/usr/local/bin/my-audit-hook");
-        assert_eq!(pre[1]["command"], "/new/bin/hall hook pre-tool-use");
-        assert_eq!(
-            merged["hooks"]["SessionStart"][0]["command"],
-            "/new/bin/hall hook session-start"
-        );
-
-        // Second run is idempotent and does not duplicate Hallmark entries.
-        std::fs::write(&path, serde_json::to_string_pretty(&merged).unwrap()).unwrap();
-        let again = merge_antigravity_hooks(&path, "/new/bin/hall").unwrap();
-        assert_eq!(again, merged);
     }
 }

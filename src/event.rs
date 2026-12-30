@@ -20,7 +20,7 @@ pub struct Event {
     pub actor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
-    /// The Claude Code session, when one was involved.
+    /// The coding session, when one was involved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(flatten)]
@@ -371,7 +371,7 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         defaulted: bool,
     },
-    /// The answer was sent to the asking session (`claude -p --resume`).
+    /// The asking engine received the answer.
     AnswerDelivered {
         qid: String,
     },
@@ -379,10 +379,16 @@ pub enum Body {
     /// resume that session.
     QuestionSession {
         qid: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<crate::harness::Harness>,
     },
-    /// Claude Code's Notification hook: a session needs you.
+    /// A session needs you: a coding tool's notification, or an answer
+    /// Hallmark couldn't take to it.
     Notification {
         message: String,
+        /// The session's tool, when it isn't Claude Code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<crate::harness::Harness>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notification_type: Option<String>,
     },
@@ -561,6 +567,12 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         submitting: bool,
     },
+    /// GitHub says a held item's open PR conflicts with its base, or that it
+    /// no longer does. Written only when that changes; the hold stays.
+    PrConflict {
+        pr_url: String,
+        conflicts: bool,
+    },
     /// The merger merged the shipped PR at its hallmarked head (ADR 0048).
     /// The Delivery office's watch then records `delivered`.
     PrMerged {
@@ -729,6 +741,7 @@ impl Body {
             Body::Restored { .. } => "restored",
             Body::CiFixDeclined { .. } => "ci_fix_declined",
             Body::PrMergeRequested { .. } => "pr_merge_requested",
+            Body::PrConflict { .. } => "pr_conflict",
             Body::PrMerged { .. } => "pr_merged",
             Body::MergedLocally { .. } => "merged_locally",
             Body::Retargeted { .. } => "retargeted",
@@ -902,7 +915,7 @@ impl Body {
                 };
                 format!("answer {qid}{how} · \"{}\"", c(answer, 60))
             }
-            Body::QuestionSession { qid } => format!("question {qid} linked to its session"),
+            Body::QuestionSession { qid, .. } => format!("question {qid} linked to its session"),
             Body::Notification { message, .. } => {
                 format!("session waiting · {}", c(message, 60))
             }
@@ -1068,6 +1081,14 @@ impl Body {
                 format!("CI fix declined · {pr_url} · {reason}")
             }
             Body::PrMergeRequested { sha, .. } => format!("merging {}", short(sha)),
+            Body::PrConflict { pr_url, conflicts } => format!(
+                "{} with its base · {pr_url}",
+                if *conflicts {
+                    "conflicts"
+                } else {
+                    "no longer conflicts"
+                }
+            ),
             Body::PrMerged { pr_url, sha } => format!("merged {} · {pr_url}", short(sha)),
             Body::MergedLocally { sha, base } => format!("merged into {base} · {}", short(sha)),
             Body::Retargeted { base, .. } => {
@@ -1257,6 +1278,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         parent: *parent,
         follow_up: follow_up.clone(),
         hold: None,
+        pr_conflicts: false,
         stuck_since: None,
         reviewed_sha: None,
         escalation: None,
@@ -1316,6 +1338,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 item.state = to;
                 // Any move settles a hold: the item is somewhere new.
                 item.hold = None;
+                item.pr_conflicts = false;
                 // And a rebase or feedback request: asked for again if needed.
                 item.rebase = None;
                 item.feedback = None;
@@ -1425,6 +1448,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                     item.check_failures = 0;
                 }
                 item.hold = None;
+                item.pr_conflicts = false;
             }
             Body::PrChecks {
                 passed,
@@ -1509,7 +1533,11 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 item.pending_merge = None;
                 item.merged = Some(sha.clone());
             }
-            Body::Retargeted { base, .. } => item.base = base.clone(),
+            Body::PrConflict { conflicts, .. } => item.pr_conflicts = *conflicts,
+            Body::Retargeted { base, .. } => {
+                item.base = base.clone();
+                item.pr_conflicts = false;
+            }
             Body::MergedLocally { sha, .. } => {
                 item.merged = Some(sha.clone());
                 item.delivered = Some("merged".into());
@@ -1517,6 +1545,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             }
             Body::Delivered { outcome, .. } => {
                 item.pending_merge = None;
+                item.pr_conflicts = false;
                 item.delivered = Some(outcome.clone());
                 item.delivered_at = Some(e.t);
             }

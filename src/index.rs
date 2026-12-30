@@ -17,7 +17,7 @@ use crate::findings::PriorStatus;
 use crate::item::{Item, ItemId, State};
 use crate::journal::{self, Hall};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, offset INTEGER NOT NULL);
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS questions (
   answer TEXT, answered_at TEXT, answered_by TEXT
 );
 CREATE TABLE IF NOT EXISTS notifications (
-  item TEXT, session TEXT, t TEXT NOT NULL, message TEXT, kind TEXT, resolved_at TEXT
+  item TEXT, session TEXT, t TEXT NOT NULL, message TEXT, kind TEXT, engine TEXT, resolved_at TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS folds (
@@ -687,39 +687,59 @@ impl Index {
                 notice: false,
             });
         }
-        // One entry per waiting session: its latest unresolved notification.
+        // One entry per waiting session: its latest unresolved notification,
+        // and one for each answer left for you to pass on.
         let mut stmt = self.conn.prepare(
-            "SELECT item, session, MAX(t), message, kind FROM notifications
-             WHERE resolved_at IS NULL GROUP BY session",
+            "SELECT item, session, MAX(t), message, kind, engine FROM notifications
+             WHERE resolved_at IS NULL
+             GROUP BY session, CASE WHEN kind = ?1 THEN message END",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([crate::resume::HANDED_BACK], |r| {
             Ok((
                 r.get::<_, Option<String>>(0)?,
                 r.get::<_, Option<String>>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?;
         for row in rows {
-            let (item, session, t, message, kind) = row?;
+            let (item, session, t, message, kind, engine) = row?;
+            // Only Claude Code's sessions have a command that opens them.
+            let other = engine
+                .and_then(|h| serde_json::from_value::<crate::harness::Harness>(h.into()).ok())
+                .filter(|h| *h != crate::harness::Harness::Claude);
+            let tool = other.unwrap_or(crate::harness::Harness::Claude).label();
             let item = item.and_then(|s| s.parse().ok());
+            let qid = (kind.as_deref() == Some(crate::resume::HANDED_BACK))
+                .then(|| {
+                    message
+                        .as_deref()?
+                        .split_once(' ')
+                        .map(|(q, _)| q.to_string())
+                })
+                .flatten();
             out.push(InboxEntry {
                 kind: "session_waiting".into(),
                 item,
-                qid: None,
-                text: message.unwrap_or_else(|| "A Claude Code session is waiting for you".into()),
+                qid,
+                text: message.unwrap_or_else(|| format!("A {tool} session is waiting for you")),
                 options: vec![],
                 default: None,
                 answer_with: vec![match &session {
-                    Some(s) => format!("claude --resume {s}"),
-                    None => "open the waiting Claude Code session".into(),
+                    Some(s) if other.is_none() => format!("claude --resume {s}"),
+                    Some(s) => format!("return to your {tool} session {s}"),
+                    None => format!("open the waiting {tool} session"),
                 }],
                 session,
                 since: parse_time(&t),
                 // Your own Claude Code session tells you itself; only an
                 // answer the loop couldn't deliver to it escalates.
-                notice: kind.as_deref() != Some(crate::resume::GAVE_UP),
+                notice: !matches!(
+                    kind.as_deref(),
+                    Some(crate::resume::GAVE_UP | crate::resume::HANDED_BACK)
+                ),
             });
         }
         // A shipped PR whose CI failed, until a follow-up item takes it on.
@@ -738,7 +758,7 @@ impl Index {
                 kind: h.kind.as_str().into(),
                 item: Some(item.id),
                 qid: None,
-                text: format!("{}: {}", item.title, h.reason),
+                text: format!("{}: {}{}", item.title, h.reason, item.conflict_notice()),
                 options: vec![],
                 default: None,
                 session: None,
@@ -1360,7 +1380,7 @@ fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Ev
                 params![qid, answer, t, e.actor],
             )?;
         }
-        Body::QuestionSession { qid } => {
+        Body::QuestionSession { qid, .. } => {
             tx.execute(
                 "UPDATE questions SET session = ?2 WHERE qid = ?1",
                 params![qid, e.session],
@@ -1368,11 +1388,15 @@ fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Ev
         }
         Body::Notification {
             message,
+            engine,
             notification_type,
         } => {
+            let engine = engine.and_then(|h| serde_json::to_value(h).ok());
+            let engine = engine.as_ref().and_then(|v| v.as_str());
             tx.execute(
-                "INSERT INTO notifications(item, session, t, message, kind) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![item, e.session, t, message, notification_type],
+                "INSERT INTO notifications(item, session, t, message, kind, engine)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![item, e.session, t, message, notification_type, engine],
             )?;
         }
         Body::Verdict {
@@ -1436,11 +1460,13 @@ fn index_event(tx: &rusqlite::Transaction<'_>, file_item: Option<ItemId>, e: &Ev
                 )?;
             }
         }
-        // You answered the session: whatever it was waiting for is settled.
+        // You answered the session: whatever it was waiting for is settled,
+        // except handed-back answers, which you dismiss once passed on.
         Body::Prompt { .. } | Body::SessionStarted { .. } if e.session.is_some() => {
             tx.execute(
-                "UPDATE notifications SET resolved_at = ?2 WHERE session = ?1 AND resolved_at IS NULL",
-                params![e.session, t],
+                "UPDATE notifications SET resolved_at = ?2
+                 WHERE session = ?1 AND resolved_at IS NULL AND COALESCE(kind, '') != ?3",
+                params![e.session, t, crate::resume::HANDED_BACK],
             )?;
         }
         _ => {}

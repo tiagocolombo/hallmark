@@ -134,6 +134,7 @@ mod tests {
             planning_usd: None,
             after: Vec::new(),
             hold: None,
+            pr_conflicts: false,
             stuck_since: None,
             reviewed_sha: None,
             escalation: None,

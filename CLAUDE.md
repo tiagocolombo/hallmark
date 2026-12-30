@@ -98,6 +98,9 @@ src/
   usage.rs       claude -p results and transcript usage, pricing
   gate.rs        shell parsing for the push and commit gates
   hooks.rs       `hall hook <event>` handlers
+  harness.rs     each coding tool's hook input and output (ADR 0108)
+  integrations.rs  Hallmark's files in each engine: setup writes them,
+                 doctor and the web app compare them (ADR 0108)
   plugin.rs      the embedded Claude Code plugin, for `hall setup claude`
   process.rs     every child process starts here: no console window on
                  Windows when hall has none (ADR 0054)

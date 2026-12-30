@@ -22,6 +22,7 @@ use jiff::Timestamp;
 
 use crate::error::Result;
 use crate::event::{Body, Event};
+use crate::harness::Harness;
 use crate::index::{Index, QuestionRow};
 use crate::item::{ItemId, State};
 use crate::repo::Repo;
@@ -33,6 +34,10 @@ pub const RESUME_TIMEOUT_SECS: u64 = 1200;
 
 /// The `notification_type` that marks a resume Hallmark gave up on.
 pub const GAVE_UP: &str = "resume_failed";
+
+/// The `notification_type` of an answer no run may take to its session: you
+/// pass it on. Unlike [`GAVE_UP`], it settles only the question it names.
+pub const HANDED_BACK: &str = "answer_handed_back";
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
@@ -134,6 +139,7 @@ fn append_once(repo: &Repo, item: Option<ItemId>, qid: &str, body: Body) -> Resu
 pub struct Pending {
     pub q: QuestionRow,
     pub session: String,
+    pub engine: Harness,
     pub answer: String,
     pub defaulted: bool,
     /// Resume failures in a row for this question.
@@ -176,6 +182,20 @@ pub fn pending(repo: &Repo, ix: &Index) -> Result<Vec<Pending>> {
     Ok(out)
 }
 
+/// Older journals and explicit --session arguments refer to Claude.
+pub fn origin(q: &QuestionRow, events: &[Event]) -> Harness {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match &e.body {
+            Body::QuestionSession { qid, engine } if qid == &q.qid && e.session == q.session => {
+                Some(engine.unwrap_or(Harness::Claude))
+            }
+            _ => None,
+        })
+        .unwrap_or(Harness::Claude)
+}
+
 /// Reads one question's state from its journal: the answer, whether it was
 /// delivered or given up on, and resume failures since it was answered.
 pub fn pending_from(q: &QuestionRow, events: &[Event]) -> Option<Pending> {
@@ -193,6 +213,13 @@ pub fn pending_from(q: &QuestionRow, events: &[Event]) -> Option<Pending> {
                 failures = 0;
             }
             Body::AnswerDelivered { qid } if *qid == q.qid => return None,
+            Body::Notification {
+                message,
+                notification_type: Some(t),
+                ..
+            } if t == HANDED_BACK && message.starts_with(&format!("{} ", q.qid)) => {
+                return None;
+            }
             // Given up: the session is filed as waiting for you.
             Body::Notification {
                 notification_type: Some(t),
@@ -217,6 +244,7 @@ pub fn pending_from(q: &QuestionRow, events: &[Event]) -> Option<Pending> {
     let (answer, defaulted) = answer?;
     Some(Pending {
         q: q.clone(),
+        engine: origin(q, events),
         session,
         answer,
         defaulted,
@@ -269,27 +297,91 @@ fn gated_words(
     Some((w, events))
 }
 
-/// The resume run: in the item's worktree when it still exists, else the
-/// main checkout. Claude Code finds a session by its ID from any directory
-/// (checked 2026-10-09), and the worktree is where the item's work is.
-pub fn request(repo: &Repo, p: &Pending) -> Result<RunRequest> {
-    let cwd =
-        p.q.item
-            .and_then(|id| repo.hall.load_item(id).ok())
-            .map(|i| PathBuf::from(i.worktree))
+/// How an answered question's answer reaches its engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    /// The daemon resumes the asking session natively (Claude Code, Antigravity).
+    Resume,
+    /// The daemon starts a new run with the item's request and the answer
+    /// (Gemini CLI, OpenCode on an item).
+    Restart(PathBuf),
+    /// No run starts: the answer is left in the inbox for you to pass on
+    /// (Codex, or Gemini CLI / OpenCode without a valid item worktree).
+    HandBack,
+}
+
+/// How an answer for `engine` on `item` will be delivered. Codex's sandbox
+/// can't commit or submit what such a run would do (ADR 0099), and without
+/// an item, a tool that can't resume a session would start knowing only the
+/// answer.
+pub fn delivery(repo: &Repo, engine: Harness, item: Option<&crate::item::Item>) -> Delivery {
+    match engine {
+        Harness::Claude | Harness::Antigravity => Delivery::Resume,
+        Harness::Codex => Delivery::HandBack,
+        Harness::Gemini | Harness::OpenCode => item
+            .and_then(|i| restart_dir(repo, i))
+            .map_or(Delivery::HandBack, Delivery::Restart),
+    }
+}
+
+fn restart_dir(repo: &Repo, item: &crate::item::Item) -> Option<PathBuf> {
+    let cwd = crate::paths::normalize(item.worktree.as_ref());
+    if !cwd.is_dir() || cwd == repo.main_root {
+        return None;
+    }
+    let place = crate::git::place(&cwd).ok()?;
+    (place.common_dir == repo.common_dir
+        && place.toplevel == cwd
+        && crate::git::current_branch(&cwd).as_deref() == Some(item.branch.as_str()))
+    .then_some(cwd)
+}
+
+/// Only native session resumes may fall back to the main checkout.
+/// Return None when the answer must be handed back to the user.
+pub fn request(repo: &Repo, p: &Pending) -> Result<Option<RunRequest>> {
+    let item = p.q.item.and_then(|id| repo.hall.load_item(id).ok());
+    let mode = delivery(repo, p.engine, item.as_ref());
+    if mode == Delivery::HandBack {
+        return Ok(None);
+    }
+    let native = mode == Delivery::Resume;
+    let mut message = prompt(p);
+    // Adapters without session resume start clean with the work order (ADR 0086).
+    let cwd = if let Delivery::Restart(cwd) = mode {
+        let Some(item) = item else {
+            return Ok(None);
+        };
+        let id = item.id;
+        let events = repo.hall.read_item(id)?;
+        let request = crate::event::request_with_criteria(&events).unwrap_or_default();
+        message = format!(
+            "Continue {id} ({}) in its worktree on {}. Read hall log {id} --kind all for prior work and answers.\n{request}\n\n{message}",
+            item.title, item.branch
+        );
+        cwd
+    } else {
+        item.map(|i| PathBuf::from(i.worktree))
             .filter(|w| w.is_dir())
-            .unwrap_or_else(|| repo.main_root.clone());
+            .unwrap_or_else(|| repo.main_root.clone())
+    };
     let confined = runner::confinement(repo);
-    Ok(RunRequest {
+    Ok(Some(RunRequest {
         role: "resume".into(),
+        engine: match p.engine {
+            Harness::Claude => None,
+            Harness::Antigravity => Some("antigravity".into()),
+            Harness::Gemini => Some("gemini".into()),
+            Harness::Codex => Some("codex".into()),
+            Harness::OpenCode => Some("opencode".into()),
+        },
         room: "workshop".into(),
         prompt: match words(repo, p) {
-            Some(w) => w.after(prompt(p)),
-            None => prompt(p),
+            Some(w) => w.after(message),
+            None => message,
         },
         timeout_secs: RESUME_TIMEOUT_SECS,
         cwd,
-        resume: Some(p.session.clone()),
+        resume: native.then(|| p.session.clone()),
         plugin_dir: Some(crate::plugin::runtime_dir()?),
         env: vec![
             ("HALL_ACTOR".into(), "agent".into()),
@@ -299,7 +391,7 @@ pub fn request(repo: &Repo, p: &Pending) -> Result<RunRequest> {
         extra_args: confined.args,
         env_remove: confined.env_remove,
         ..Default::default()
-    })
+    }))
 }
 
 fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
@@ -307,8 +399,31 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     let Some(p) = pending(repo, ix)?.into_iter().next() else {
         return Ok(None);
     };
+    let Some(req) = request(repo, &p)? else {
+        let tool = p.engine.label();
+        record(
+            repo,
+            p.q.item,
+            Some(&p.session),
+            Body::Notification {
+                message: format!(
+                    "{} is answered: {} (\"{}\"). Hallmark doesn't start a {tool} run for it: \
+                     pass the answer to your {tool} session.",
+                    p.q.qid,
+                    p.answer,
+                    crate::output::clip(&p.q.text, 60),
+                ),
+                engine: Some(p.engine),
+                notification_type: Some(HANDED_BACK.into()),
+            },
+        )?;
+        return Ok(Some(Progress::worked(format!(
+            "answer left for you to pass on: {} {}",
+            label(p.q.item),
+            p.q.qid
+        ))));
+    };
     let said = gated_words(repo, &p);
-    let req = request(repo, &p)?;
     let what = format!(
         "{} {} → session {}",
         label(p.q.item),
@@ -361,6 +476,7 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
                         p.answer,
                         failure.describe()
                     ),
+                    engine: (p.engine != Harness::Claude).then_some(p.engine),
                     notification_type: Some(GAVE_UP.into()),
                 },
             )?;
@@ -461,6 +577,7 @@ mod tests {
         // Given up for this session.
         let gave_up = ev(Body::Notification {
             message: "x".into(),
+            engine: None,
             notification_type: Some(GAVE_UP.into()),
         })
         .with_session(Some("s-1".into()));
