@@ -35,13 +35,17 @@ Twice in one day the daemon stayed off until a person noticed.
     by the end of the update's wait, the updater launches a detached
     `hall daemon run --restart` and records its pid in `daemon/replacement`
     under `state.lock`. This waiter can outlive the updater.
-  - Only once the old loop drops `restart` does the waiter temporarily set
-    `wanted` to false so the loop finishes its runs and exits. The separate
-    pid file keeps the request alive across legacy state writes. The waiter
-    takes the instance lock, claims the marker under `state.lock` and sets
-    `wanted` back to true. A person's stop removes the marker under the
-    same lock and cancels the restart. A slow loop that keeps `restart`
-    performs its own handoff with its original worker and repo options.
+  - Only once the old loop drops `restart` does the waiter put its own pid in
+    the state. Every loop ends, after its runs, when the state names another
+    pid. The separate pid file keeps the request alive across legacy state
+    writes. The waiter then takes the instance lock and claims the marker
+    under `state.lock`.
+  - The waiter never changes `wanted`: false always means that a person
+    stopped the daemon. A stop from this hall also removes the marker; one
+    from an older hall can't, so the waiter removes it when it sees `wanted`
+    false. Either way it puts the old pid back and exits.
+  - A slow loop that keeps `restart` performs its own handoff with its
+    original worker and repo options.
 - **Only the person's own hall touches the login service.** A `hall` whose
   home isn't the default one, that runs with another `HOME`, or that is a
   build inside a linked worktree doesn't write, load, remove or read it. The

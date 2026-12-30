@@ -204,43 +204,58 @@ impl Ctl {
     }
 }
 
+/// The waiter `hall update` left behind waits for the old loop to end, long
+/// after the updater exited. True when this process is to take its place;
+/// false when the person stopped the daemon or the old loop restarts itself.
+///
+/// A loop that dropped the request predates it, and is ended by putting our
+/// pid in the state: it finishes its runs, then exits. `wanted` stays as it
+/// is, so false always means that a person stopped the daemon, also with a
+/// hall that knows nothing of this waiter (ADR 0110).
+fn wait_for_old_loop() -> Result<bool> {
+    let me = std::process::id();
+    let mut old: Option<u32> = None;
+    loop {
+        let (ours, running) = state::update(|s| -> Result<_> {
+            let running = state::instance_running();
+            // A slow modern loop still owns its restart (including its repo
+            // and worker options).
+            let restarts_itself =
+                old.is_none() && s.restart.is_some() && (s.stopped_at.is_some() || !running);
+            if state::awaiting_replacement() && (!s.wanted || restarts_itself) {
+                state::cancel_replacement()?;
+            }
+            let ours = state::awaiting_replacement();
+            if !ours {
+                // Hand the state back, so the old loop records its exit.
+                if let Some(pid) = old.filter(|_| s.pid == me) {
+                    s.pid = pid;
+                }
+            } else if old.is_none() && s.restart.is_none() {
+                old = Some(std::mem::replace(&mut s.pid, me));
+            }
+            Ok((ours, running))
+        })??;
+        if !ours || !running {
+            return Ok(ours);
+        }
+        super::nap(CHECK);
+    }
+}
+
 /// Runs passes until `hall daemon stop`. Returns the final state.
 pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     let raised = raise_open_files();
     // Synchronize with the updater publishing the waiting child's pid.
-    // A legacy loop may still be draining long after the updater exits.
-    if opts.restart && state::update(|_| state::awaiting_replacement())? {
-        // A slow modern loop still owns its restart (including its repo
-        // and worker options). Only drain a loop that dropped the request.
-        while state::update(|s| -> Result<bool> {
-            if !state::awaiting_replacement() {
-                return Ok(false);
-            }
-            if s.restart.is_none() {
-                s.wanted = false;
-                return Ok(false);
-            }
-            if s.stopped_at.is_some() || !state::instance_running() {
-                state::cancel_replacement()?;
-                return Ok(false);
-            }
-            Ok(true)
-        })?? {
-            super::nap(CHECK);
-        }
-        while state::awaiting_replacement() && state::instance_running() {
-            super::nap(Duration::from_millis(200));
-        }
-        if !state::awaiting_replacement() {
-            return Ok(DaemonState::default());
-        }
+    if opts.restart && state::update(|_| state::awaiting_replacement())? && !wait_for_old_loop()? {
+        return Ok(DaemonState::default());
     }
     let lock = acquire()?;
     let pid = std::process::id();
     let started = Timestamp::now();
     let called_off = state::update(|s| -> Result<_> {
         // Whoever starts the loop takes the request, so it starts only one.
-        if opts.restart && !(state::awaiting_replacement() || (s.restart.is_some() && s.wanted)) {
+        if opts.restart && !(s.wanted && (state::awaiting_replacement() || s.restart.is_some())) {
             return Ok(Some(s.clone()));
         }
         state::cancel_replacement()?;
