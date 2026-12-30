@@ -227,7 +227,8 @@ fn a_resumed_rebase_stays_ours_until_a_person_changes_it() {
         assert!(hallmark::git::rebase_in_progress(&wt));
 
         if touched {
-            std::fs::write(wt.join("retry.rs"), "fn retry() { by_hand(); }\n").unwrap();
+            // Not the file in conflict, which is still as the run left it.
+            std::fs::write(wt.join("README.md"), "by hand\n").unwrap();
         }
         let script = env.script(json!([{
             "role": "fixer",
@@ -241,8 +242,8 @@ fn a_resumed_rebase_stays_ours_until_a_person_changes_it() {
         assert_eq!(hallmark::git::rebase_in_progress(&wt), touched);
         assert_eq!(env.fake_calls().len(), 1 + usize::from(!touched));
         if touched {
-            let kept = std::fs::read_to_string(wt.join("retry.rs")).unwrap();
-            assert_eq!(kept, "fn retry() { by_hand(); }\n");
+            let kept = std::fs::read_to_string(wt.join("README.md")).unwrap();
+            assert_eq!(kept, "by hand\n");
         } else {
             assert_eq!(state(&env, &id), "checks");
         }
