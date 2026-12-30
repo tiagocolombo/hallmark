@@ -33,6 +33,7 @@ everystate = { version = "0.4", default-features = false }
 fs4 = "1.1.1"
 getrandom = "0.4.4"
 globset = "0.4.22"
+httpdate = "1"
 jiff = { version = "0.2.46", features = ["serde"] }
 notify = "8.2.2"
 notify-rust = "4.19.0"

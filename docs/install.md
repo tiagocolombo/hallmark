@@ -105,7 +105,30 @@ That one command does every step and reports each one; it is safe to repeat:
    them (see [Configuration](configuration.md#gates-that-need-a-toolchain-shell)).
 7. **A phone topic**: a private, random ntfy topic, if you have no phone
    channel yet, with how to subscribe.
-8. **`hall doctor`**, whose fixes go in `next`.
+8. **`hall doctor`**, whose fixes go in `next`. Text and JSON show Claude
+   and each engine selected by a role, vendor, budget or fallback once,
+   plus every declared custom CLI and API provider. Repository-defined
+   engines are probed only once the repository is initialized (`hall init`);
+   in an uninitialized checkout, `hall doctor` checks only Claude, and when
+   `hall setup` initializes a repository for the first time, its built-in
+   `hall doctor` step also checks only Claude so a newly cloned
+   `.hallmark.toml` cannot run custom commands or send keys before you
+   review it. Run `hall doctor` afterwards to probe the repository's
+   configured engines.
+
+   Doctor checks CLI versions and sign-in status (saved credentials for
+   Gemini and OpenCode). A CLI that answers but whose sign-in can't be told
+   passes and says so. Custom commands must support `--version` without
+   running a model. For direct APIs, doctor requests the model list (for
+   OpenRouter, the key's status) with the configured environment or stored
+   key. A key is required where a run would require it: the provider names
+   `api_key_env` and isn't on loopback. No prompt is sent or tokens spent.
+
+   A failed engine makes `healthy` false. Doctor reports suspensions, depleted
+   credits and rate limits returned by these checks, along with active
+   Hallmark cooldowns and role chains whose engines are all still limited.
+   It leaves the cooldown file unchanged. A pass means no limit was reported. Some
+   services only disclose a balance or enforce a quota during generation.
 
 **The first time, on a terminal, `hall setup` asks first.** When you have no
 user config yet, or the repo has no `.hallmark.toml`, the wizard offers to go

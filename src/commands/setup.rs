@@ -885,10 +885,12 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
     use super::wizard::{self, Ask, Phone};
     use crate::cli::{DaemonAction, DaemonArgs, InitArgs, NotifyAction, NotifyArgs};
     let user_file = crate::config::UserConfig::path();
+    let repo_before = crate::repo::Repo::discover(cwd).ok();
+    let already_initialized = repo_before.as_ref().is_some_and(|r| r.initialized());
     let first = wizard::first_run(
         user_file.is_file(),
-        crate::repo::Repo::discover(cwd)
-            .ok()
+        repo_before
+            .as_ref()
             .map(|r| r.main_root.join(crate::config::FILE_NAME).is_file()),
     );
     let can_ask = wizard::can_ask(mode);
@@ -1189,7 +1191,11 @@ fn all(cwd: &Path, a: &SetupArgs, mode: Mode) -> Result<Response> {
 
     // 6. Check everything.
     if !a.dry_run {
-        match super::doctor::doctor(cwd, crate::cli::DoctorArgs::default()) {
+        match super::doctor::doctor_with_repo_probes(
+            cwd,
+            crate::cli::DoctorArgs::default(),
+            already_initialized,
+        ) {
             Ok(r) => {
                 let failing: Vec<String> = r.value["checks"]
                     .as_array()

@@ -64,6 +64,94 @@ pub(crate) fn retry_all(hall: &crate::journal::Hall) {
     update(hall, |s| s.limits.clear());
 }
 
+#[derive(Default)]
+pub(crate) struct EngineStatus {
+    pub until: Option<Timestamp>,
+    pub exhausted_roles: Vec<&'static str>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum EngineProbe {
+    Cli(String),
+    Api(String),
+}
+
+fn is_cli(name: &str, config: &crate::config::Config) -> bool {
+    crate::engine::BUILTIN_CLI_ENGINES.contains(&name)
+        || config
+            .engines
+            .custom
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(name))
+}
+
+impl EngineProbe {
+    pub fn label(&self, config: &crate::config::Config) -> String {
+        match self {
+            Self::Api(name) if is_cli(name, config) => format!("api:{name}"),
+            Self::Api(name) | Self::Cli(name) => name.clone(),
+        }
+    }
+}
+
+/// Doctor reads one snapshot, including fallbacks that aren't active yet.
+pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<EngineProbe, EngineStatus> {
+    use crate::config::Role;
+    use EngineProbe::{Api, Cli};
+    let mut engines = BTreeMap::from([(Cli("claude".into()), EngineStatus::default())]);
+    let Some(repo) = repo else {
+        return engines;
+    };
+    let config = &repo.config;
+    let state = read_state(&repo.hall);
+    for name in config.engines.custom.keys() {
+        engines.entry(Cli(name.to_ascii_lowercase())).or_default();
+    }
+    for name in config.engines.providers.keys() {
+        engines.entry(Api(name.to_ascii_lowercase())).or_default();
+    }
+    for role in [
+        Role::Intake,
+        Role::Builder,
+        Role::Reviewer,
+        Role::Fixer,
+        Role::Librarian,
+    ] {
+        let r = crate::engine::resolve_role(config, role);
+        let chain = targets_for(
+            config,
+            &r.engine,
+            &r.model,
+            &r.fallbacks,
+            r.fallback_model.as_deref(),
+        );
+        // The record stays until the role next succeeds; it holds only while
+        // every engine in the chain is still limited, as in `role_states`.
+        let exhausted = state.exhausted.contains(role.as_str())
+            && chain.iter().all(|t| state.limits.contains_key(&t.engine));
+        for target in chain {
+            let probe = if is_cli(&target.engine, config) {
+                Cli(target.engine.clone())
+            } else if target.engine == "api" {
+                Api(crate::engine::api::provider_name(&target.model, config))
+            } else {
+                Api(target.engine.clone())
+            };
+            let status = engines.entry(probe).or_default();
+            status.until = status.until.max(state.limits.get(&target.engine).copied());
+            if exhausted && !status.exhausted_roles.contains(&role.as_str()) {
+                status.exhausted_roles.push(role.as_str());
+            }
+        }
+    }
+    for (probe, status) in &mut engines {
+        status.until = status
+            .until
+            .max(state.limits.get(&probe.label(config)).copied());
+    }
+    engines
+}
+
 /// Active routing state for one role, computed from config and live rate limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RoleState {
@@ -771,5 +859,29 @@ mod tests {
                 .iter()
                 .all(|r| r.status == "exhausted" && r.until == Some(until))
         );
+    }
+
+    #[test]
+    fn configured_engines_isolates_cooldown_between_cli_and_same_named_api() {
+        let (_tmp, mut repo) = init_repo();
+        repo.config = crate::config::Config::parse(
+            r#"[roles.fix]
+engine = "gemini"
+[roles.review]
+model = "api:gemini/model"
+[engines.providers.gemini]
+base_url = "http://127.0.0.1:1"
+"#,
+        )
+        .unwrap();
+        let until = crate::worker::now() + SignedDuration::from_mins(30);
+        update(&repo.hall, |s| {
+            s.limits.insert("gemini".into(), until);
+        });
+        let engines = configured_engines(Some(&repo));
+        let cli = &engines[&EngineProbe::Cli("gemini".into())];
+        let api = &engines[&EngineProbe::Api("gemini".into())];
+        assert_eq!(cli.until, Some(until));
+        assert_eq!(api.until, None);
     }
 }

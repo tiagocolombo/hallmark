@@ -387,7 +387,7 @@ $ echo $?
 | --- | --- |
 | `hall` | The terminal app on a TTY, or Welcome in `hall web` before the first project (ADR 0100); JSON status otherwise. |
 | `hall init [--defaults] [--capture] [--base] [--no-claude-md]` | Creates the journal directory. Writes `.hallmark.toml` from detected gates, a stub `.hallmark/review.md`, and the CLAUDE.md section. Registers the repo. On a terminal, a repo without `.hallmark.toml` is first asked about every setting, or to skip (ADR 0055); `--defaults` doesn't ask. |
-| `hall doctor` | Checks git, gh, claude, the plugin, the hooks and the repo. Each failed check names its fix. |
+| `hall doctor` | Checks git, gh, the plugin, the hooks, the repo, Claude and every configured engine (CLI, custom adapter and API provider; API providers over the network, without a model run). Each failed check names its fix. |
 | `hall setup claude [--dry-run]` | Installs the Claude Code plugin at user level. |
 | `hall new [<request>] [--title] [--issue <n>] [--open] [--branch]` | Creates an item, its branch and its worktree. `--open` starts Claude there. |
 | `hall adopt [--title] [--pr] [--base]` | Turns the current branch and worktree, or an open PR (`--pr`, Hallmark's or not), into an item that updates that PR. On the branch of a shipped item whose PR is still open, reopens the item (`closed → development`). `--base` stacks it on another branch (ADR 0029). |

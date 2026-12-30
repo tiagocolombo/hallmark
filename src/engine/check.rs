@@ -19,6 +19,8 @@ use wait_timeout::ChildExt;
 use super::{BUILTIN_API_PROVIDERS, keys, lookup_provider};
 use crate::config::{Config, Tool};
 
+pub(crate) mod doctor;
+
 /// How long a CLI may take to answer one question.
 const LIMIT: Duration = Duration::from_secs(12);
 /// Shortens [`LIMIT`] for tests, in milliseconds.
@@ -108,7 +110,7 @@ pub fn check(config: &Config, only: Option<&str>) -> Vec<EngineCheck> {
         let clis: Vec<_> = CLIS
             .into_iter()
             .filter(|t| wanted(t.name()))
-            .map(|t| s.spawn(move || check_cli(t)))
+            .map(|t| s.spawn(move || check_cli(t, true)))
             .collect();
         clis.into_iter().filter_map(|h| h.join().ok()).collect()
     });
@@ -272,7 +274,7 @@ fn sign_in_step(tool: Tool) -> SetupStep {
     step("sign_in", does, command)
 }
 
-fn check_cli(tool: Tool) -> EngineCheck {
+fn check_cli(tool: Tool, list_models: bool) -> EngineCheck {
     let bin = tool.command();
     let mut c = EngineCheck {
         name: tool.name().into(),
@@ -354,7 +356,21 @@ fn check_cli(tool: Tool) -> EngineCheck {
         c.steps = vec![sign_in_step(tool)];
         return c;
     }
-    (c.state, c.detail) = match signed_in(tool, &path) {
+    let answer = match tool {
+        Tool::Claude => ask(&path, &["auth", "status"]),
+        Tool::Antigravity => ask(&path, &["login", "--status"]),
+        Tool::Codex => ask(&path, &["login", "status"]),
+        _ => None,
+    };
+    if !list_models
+        && let Some((reason, fix)) = answer.as_ref().and_then(|a| doctor::blocked(&a.out))
+    {
+        c.state = EngineState::Unknown;
+        c.detail = reason;
+        c.steps = vec![step("account", &fix, &fix)];
+        return c;
+    }
+    (c.state, c.detail) = match signed_in(tool, answer.as_ref()) {
         Some(true) => (EngineState::Ready, "Installed and signed in.".into()),
         Some(false) => (
             EngineState::SignedOut,
@@ -368,25 +384,25 @@ fn check_cli(tool: Tool) -> EngineCheck {
     if c.state != EngineState::Ready {
         c.steps = vec![sign_in_step(tool)];
     }
-    if c.state != EngineState::SignedOut {
+    if list_models && c.state != EngineState::SignedOut {
         c.models = models(tool, &path);
     }
     c
 }
 
 /// Whether someone is signed in; None when it can't be told.
-fn signed_in(tool: Tool, path: &Path) -> Option<bool> {
+fn signed_in(tool: Tool, answer: Option<&Answer>) -> Option<bool> {
     match tool {
         // Prints `{"loggedIn": true, …}`, whatever it exits with.
         Tool::Claude => {
-            let a = ask(path, &["auth", "status"])?;
+            let a = answer?;
             serde_json::from_str::<Value>(a.out.trim())
                 .ok()?
                 .get("loggedIn")?
                 .as_bool()
         }
-        Tool::Antigravity => {
-            let a = ask(path, &["login", "--status"])?;
+        Tool::Antigravity | Tool::Codex => {
+            let a = answer?;
             // It also fails for reasons that say nothing about the sign-in: no
             // network, or an `agy` without the flag.
             let out = a.out.to_lowercase();
@@ -397,15 +413,6 @@ fn signed_in(tool: Tool, path: &Path) -> Option<bool> {
                 (_, true) => Some(false),
                 (true, false) => Some(true),
                 (false, false) => None,
-            }
-        }
-        Tool::Codex => {
-            let a = ask(path, &["login", "status"])?;
-            let out = a.out.to_lowercase();
-            match a.ok {
-                true => Some(!out.contains("not logged in")),
-                false if out.contains("not logged in") => Some(false),
-                false => None,
             }
         }
         // Neither has a status command: a saved sign-in or a key says yes,
@@ -548,13 +555,17 @@ fn usual_places(tool: Tool) -> Vec<PathBuf> {
     out
 }
 
+fn time_limit() -> Duration {
+    std::env::var(LIMIT_ENV)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(LIMIT, Duration::from_millis)
+}
+
 /// Runs `<path> <args>` with no input and reads what it prints. None when it
 /// can't start, or is still going at the limit; then it is killed.
 fn ask(path: &Path, args: &[&str]) -> Option<Answer> {
-    let limit = std::env::var(LIMIT_ENV)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map_or(LIMIT, Duration::from_millis);
+    let limit = time_limit();
     let mut child = crate::process::command(path)
         .args(args)
         .stdin(Stdio::null())
