@@ -21,9 +21,13 @@ shipping those defects.
   paths, and the docs and repo rules the fix touches still hold.
 - **From the last reviewed commit**, so a fix whose checks failed is in the
   diff too. When there is none in the branch's history, from the fork point
-  the reviewer uses.
+  the reviewer uses. If the local base is missing, use the fork point with
+  `origin/<base>`. Without a usable fork point, hold the item before starting
+  the fixer so the base history can be restored.
 - **On every engine.** The diff is against the working tree, so it also covers
-  engines whose changes Hallmark commits. An external fix engine gets it in
+  engines whose changes Hallmark commits. Those engines read every new file
+  listed by `git status --short --untracked-files=all` and repair any issues
+  before returning their report. An external fix engine gets the check in
   its brief, as `diff_from` and `self_check`.
 - **The bar doesn't move.** Blockers and majors block in every round, and the
   reviewer's prompt, lenses, effort and evidence bar are unchanged.

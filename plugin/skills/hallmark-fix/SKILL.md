@@ -10,6 +10,10 @@ principal engineer asked for changes. You fix it in the item's worktree, then
 send it back to review. You can dispute a finding, but you can never approve:
 only the next review settles findings.
 
+If Hallmark commits for you, leave all edits unstaged and skip the commit
+instructions and step 6. Complete the check and repairs in step 5 before
+returning your report with every changed file, including earlier work.
+
 ## The loop
 
 1. **Read what's open.**
@@ -53,16 +57,16 @@ only the next review settles findings.
 
 5. **Check your own diff once.** Run the `git diff` command your prompt gives:
    it starts at the last reviewed commit (or where the branch left its base)
-   and includes uncommitted edits. `git status --short` lists new files it
-   leaves out. Check that:
+   and includes uncommitted edits. Run `git status --short --untracked-files=all`.
+   Read every new file it lists. Check that:
    - every behaviour the fix adds or changes has a test that fails without it;
    - the same mistake is fixed in sibling callers and code paths, not only on
      the reported line;
    - the docs and repo rules the fix touches still hold.
 
-   Repair what you find in this run, commit it, and rerun only the related
-   tests and quick gates it affects. One pass is enough, and problems the fix
-   and the findings don't concern stay out of scope.
+   Repair what you find in this run before submitting. Rerun only the related
+   tests and quick gates the repairs affect. Include the repairs in your
+   commits or reported files. Stay within the findings and what your fix touches.
 
 6. **Record the fix.**
 

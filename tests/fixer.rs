@@ -316,7 +316,9 @@ fn assert_self_check(text: &str, from: &str) {
     assert!(text.contains(&format!("`git diff {from}`")), "{text}");
     for s in [
         "Check your whole diff once, in this run, before you submit",
-        "`git status --short` lists new files",
+        "`git status --short --untracked-files=all`",
+        "Read every new file it lists",
+        "Repair what you find in this run before submitting.",
         "has a test that fails without it",
         "the same mistake is fixed in sibling callers and code paths",
         "the docs and repo rules the fix touches still hold",
@@ -327,6 +329,8 @@ fn assert_self_check(text: &str, from: &str) {
 
 /// Runs one fixer pass that commits a change, and returns its prompt.
 fn fix_prompt(env: &Env) -> String {
+    set_config(env, "roles.fix.max_usd", "3.75");
+    set_config(env, "roles.fix.timeout", r#""17m""#);
     let script = env.script(json!([{
         "role": "fixer",
         "files": {"retry.rs": "fn retry() { lock(); deliver(); /* more */ }\n"},
@@ -337,6 +341,8 @@ fn fix_prompt(env: &Env) -> String {
     assert_eq!(step["progress"], "worked", "{step}");
     let calls = env.fake_calls();
     assert_eq!(calls.len(), 1, "the self-check adds no model run");
+    assert_eq!(calls[0]["max_budget_usd"], 3.75);
+    assert_eq!(calls[0]["timeout_secs"], 1020);
     calls[0]["prompt"].as_str().unwrap().to_string()
 }
 
@@ -398,10 +404,41 @@ fn without_a_reviewed_commit_the_fixer_checks_from_the_fork_point() {
 }
 
 #[test]
+fn fixer_uses_the_remote_fork_when_the_local_base_is_missing() {
+    let env = Env::initialized();
+    let fork = git(&env.repo, &["rev-parse", "main"]);
+    failing_checks_item(&env, "Retry webhooks");
+    commit_file(&env.repo, "other.rs", "fn other() {}\n");
+    git(
+        &env.repo,
+        &["update-ref", "refs/remotes/origin/main", "main"],
+    );
+    git(&env.repo, &["branch", "-m", "renamed"]);
+    assert_self_check(&fix_prompt(&env), &fork);
+}
+
+#[test]
+fn fixer_holds_without_a_fork_point_before_spending_a_run() {
+    let env = Env::initialized();
+    let (id, _, _) = failing_checks_item(&env, "Retry webhooks");
+    git(&env.repo, &["branch", "-m", "renamed"]);
+    let step = fixer_pass(&env, &env.script(json!([])));
+    assert!(env.fake_calls().is_empty(), "{step}");
+    let held = events(&env, &id, "held");
+    let reason = held[0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("fork point") && reason.contains("restore main"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn engines_that_hallmark_commits_for_get_the_self_check_too() {
     for engine in ["codex", "antigravity"] {
         let env = Env::initialized();
         set_config(&env, "roles.fix.engine", &format!(r#""{engine}""#));
+        set_config(&env, "roles.fix.max_usd", "3.75");
+        set_config(&env, "roles.fix.timeout", r#""17m""#);
         let (id, _, reviewed) = fixing_item(&env, "Scoped fix");
         let script = env.script(json!([{
             "role": "fixer", "files": {"retry.rs": "fn retry() { lock(); deliver(); }\n"},
@@ -412,13 +449,31 @@ fn engines_that_hallmark_commits_for_get_the_self_check_too() {
         assert_eq!(state(&env, &id), "checks", "{engine}: {step}");
         let calls = env.fake_calls();
         assert_eq!(calls.len(), 1, "{engine}");
+        assert_eq!(calls[0]["max_budget_usd"], 3.75);
+        assert_eq!(calls[0]["timeout_secs"], 1020);
         let prompt = calls[0]["prompt"].as_str().unwrap();
         assert_self_check(prompt, &reviewed);
-        // The step itself asks for no commit: Hallmark makes it.
-        let check = &prompt[prompt.find("3. Check your whole diff").unwrap()
-            ..prompt.find("4. Record the fix").unwrap()];
-        assert!(check.contains("uncommitted edits included"), "{check}");
-        assert!(!check.contains("commit it"), "{check}");
+        assert!(prompt.contains("uncommitted edits included"), "{prompt}");
+        assert!(
+            prompt.contains("before returning your fix report"),
+            "{prompt}"
+        );
+        let system = calls[0]["system_prompt"].as_str().unwrap();
+        for text in [system, prompt] {
+            for conflict in [
+                "Commit each fix",
+                "Record the fix",
+                "hall fixed --",
+                "hall fixed F",
+                "hall fixed <",
+                "commit it",
+                "git commit",
+                "commit them",
+                "commit your changes",
+            ] {
+                assert!(!text.contains(conflict), "{conflict} in {text}");
+            }
+        }
     }
 }
 

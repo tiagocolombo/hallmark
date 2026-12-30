@@ -1,6 +1,6 @@
 # 0095. The fixer runs the related tests; the checks run them all
 
-Status: Accepted, 2026-12-27.
+Status: Accepted, 2026-12-27. Amended by [0114](0114-the-fixer-checks-its-own-diff.md).
 
 ## Context
 

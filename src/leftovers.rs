@@ -425,7 +425,7 @@ pub fn section(ours: &[String]) -> String {
     format!(
         "\n## Uncommitted changes to finish\n\n\
          Earlier work on this item is uncommitted in the worktree: {}. Read its diff first, \
-         then finish and commit it. Undo only what is wrong.\n",
+         then finish it. Undo only what is wrong.\n",
         ours.join(", ")
     )
 }

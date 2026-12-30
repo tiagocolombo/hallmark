@@ -697,16 +697,23 @@ non-`claude` fixer engine are not confined.
 **The fixer.** `agents/fixer.md`:
 
 - runs in the item's worktree;
-- commits, and records which findings each commit fixes;
+- commits and records its fixes, or returns the files and claims for Hallmark
+  to commit and record on Codex and Antigravity;
 - runs the tests related to its fix and the quick gates; the checks after it
   run every gate in full, once per round (ADR 0095);
-- checks its whole diff since the last review once, in the same run, before it
-  submits: tests for what changed, the same mistake elsewhere, docs and rules
-  (ADR 0114);
+- checks its whole diff once, including uncommitted edits and new files.
+  It checks for tests that fail without each changed behaviour, the same
+  mistake in sibling callers and code paths, and agreement with docs and repo
+  rules. It repairs what it finds in the same run before submitting (ADR 0114);
 - can dispute a finding with a reason, including one that asks for evidence
   only a merge can give;
 - submits what it fixed even when other findings stay open (ADR 0107);
 - can never approve.
+
+The diff starts at the last reviewed commit still in the branch's history.
+If that commit is missing, Hallmark uses the fork point with the base,
+including a remote base when the local one is unavailable. If neither start
+is available, Hallmark holds the item before starting the fixer.
 
 **The Builder** (ADR 0084, off unless `builder = true`, which `hall project
 new` writes). `agents/builder.md`:
