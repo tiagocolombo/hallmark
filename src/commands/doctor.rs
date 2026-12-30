@@ -427,7 +427,12 @@ pub(crate) fn doctor_with_repo_probes(
             .iter()
             .map(|p| format!("{} {}", p.name, p.detail))
             .collect();
-        checks.push(check(&i.engine, i.ok, detail.join(", "), i.fix.as_deref()));
+        checks.push(check(
+            &format!("{} integration", i.engine),
+            i.ok,
+            detail.join(", "),
+            i.fix.as_deref(),
+        ));
         all.push(i);
     }
 
@@ -880,6 +885,7 @@ mod tests {
         let text = DoctorOut {
             healthy: false,
             checks: vec![row],
+            integrations: Vec::new(),
             factory: None,
         }
         .render();

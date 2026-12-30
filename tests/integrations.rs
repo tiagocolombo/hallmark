@@ -1257,15 +1257,16 @@ fn doctor_integration_contracts() {
                 .unwrap();
             }
             let report = env.hall(&env.repo, &["doctor"]).json;
-            let find = |key: &str, field: &str| {
+            let find = |key: &str, field: &str, value: &str| {
                 report[key]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|row| row[field] == engine)
+                    .find(|row| row[field] == value)
                     .unwrap()
                     .clone()
             };
+            let check_name = format!("{engine} integration");
             let other = if state == "missing" {
                 "not installed"
             } else {
@@ -1282,20 +1283,20 @@ fn doctor_integration_contracts() {
                 {"name":"plugin","state":if state=="missing"{"missing"}else{"ok"},"detail":other},
                 {"name":"mcp","state":if state=="missing"{"missing"}else{"ok"},"detail":other}
             ]});
-            let mut row = json!({"name":engine,"ok":ok,"detail":detail});
+            let mut row = json!({"name":check_name,"ok":ok,"detail":detail});
             if !ok {
                 let fix = format!("hall setup {engine}");
                 integration["fix"] = json!(fix);
                 row["fix"] = json!(fix);
                 assert!(report["next"].as_array().unwrap().contains(&json!(fix)));
             }
-            assert_eq!(find("integrations", "engine"), integration);
-            let check = find("checks", "name");
+            assert_eq!(find("integrations", "engine", engine), integration);
+            let check = find("checks", "name", &check_name);
             assert_eq!(check, row);
             let rendered = DoctorOut {
                 healthy: ok,
                 checks: vec![Check {
-                    name: engine.into(),
+                    name: check_name.clone(),
                     ok,
                     detail: check["detail"].as_str().unwrap().into(),
                     fix: check["fix"].as_str().map(String::from),
@@ -1305,9 +1306,9 @@ fn doctor_integration_contracts() {
             }
             .render();
             let expected = if ok {
-                format!("✓ {engine}: {detail}\n")
+                format!("✓ {check_name}: {detail}\n")
             } else {
-                format!("✗ {engine}: {detail}  →  hall setup {engine}\n")
+                format!("✗ {check_name}: {detail}  →  hall setup {engine}\n")
             };
             assert_eq!(rendered, expected);
         }

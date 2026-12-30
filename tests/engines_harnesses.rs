@@ -266,6 +266,9 @@ command = "{}"
         ),
     )
     .unwrap();
+    // Install the local plugin files so the "plugin" check depends only on
+    // whether the stubbed Claude CLI reports hallmark@hallmark as installed.
+    let _ = env.hall(&env.repo, &["setup", "claude"]);
     let run = |auth, login| {
         let out = env
             .std_cmd(&env.repo)
