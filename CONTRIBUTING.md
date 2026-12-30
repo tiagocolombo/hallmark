@@ -81,10 +81,16 @@ results and transcripts) and the scripted fake runner
 (`HALL_RUNNER=fake:<script>`; see `Env::script` and `Env::hall_fake` in
 `tests/common`). No test may call a real model.
 
-`tests/bench.rs` runs `hall bench` this way in the full CI suite, taking an idea
-to an applied plan. When a change to planning breaks it, fix the flow or the
-script in `tests/fixtures/bench/`; the scenario's checks are in
-`src/bench/scenarios.json`.
+CI runs `hall bench` this way too, in a step of its own after the Linux tests
+that gets one minute, and in `tests/bench.rs`. It takes an idea to an accepted
+story: planning, the foundation, the build, the review and the local merge. When
+a change to any of them breaks it, its report names the step. Fix the flow, or
+the runs' answers in `tests/fixtures/bench/`; the scenario's checks, and what
+its Builder runs write, are in `src/bench/scenarios.json`. To run it yourself:
+
+```sh
+HALL_RUNNER=fake:tests/fixtures/bench/idea-to-story.json cargo run -- bench
+```
 
 ### The journal is append-only
 

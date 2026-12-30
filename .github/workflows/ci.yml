@@ -138,10 +138,11 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
 
   # Tests drive `hall` against temporary git repos; no Claude or network needed.
+  # Every change runs this job: when only the version moved, for its last step.
   linux:
     name: test (ubuntu-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'version' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -153,11 +154,21 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: ${{ needs.changes.outputs.run != 'docs' }}
+      - if: ${{ !contains(fromJSON('["docs", "version"]'), needs.changes.outputs.run) }}
         run: cargo test --all-targets --no-fail-fast
       # The tests that read docs/.
       - if: ${{ needs.changes.outputs.run == 'docs' }}
         run: 'cargo test --test suite docs::'
+      # No tests, so nothing else builds the `hall` that the benchmark runs.
+      - if: ${{ needs.changes.outputs.run == 'version' }}
+        run: cargo build
+      # The factory benchmark (ADR 0087), on every change. The fake runner
+      # calls no model, and a failed check fails the step.
+      - name: hall bench
+        timeout-minutes: 1
+        env:
+          HALL_RUNNER: fake:tests/fixtures/bench/idea-to-story.json
+        run: target/debug/hall bench
 
   # Start with the Windows groups, separating the Unix-only tests from
   # the remainder. Part 4 automatically includes new suite modules.

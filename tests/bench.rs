@@ -93,18 +93,18 @@ fn changed(before: &BTreeMap<PathBuf, Option<Vec<u8>>>, dir: &Path) -> Vec<PathB
 }
 
 #[test]
-fn an_idea_becomes_an_applied_plan_and_the_report_is_scored() {
+fn an_idea_becomes_an_accepted_story_and_the_report_is_scored() {
     let env = Env::initialized();
     let r = run(&env, &script());
     assert_eq!(r.code, 0, "{}", r.stdout);
     assert_eq!(r.json["scenario"], "idea-to-story");
     assert_eq!(r.json["passed"], true);
     assert!(r.json.get("stopped").is_none(), "{}", r.stdout);
-    assert_eq!(r.json["checks"].as_array().unwrap().len(), 6);
+    assert_eq!(r.json["checks"].as_array().unwrap().len(), 8);
     assert_eq!(failed(&r), Vec::<&str>::new(), "{}", r.stdout);
-    // The script's two runs, from the journal.
+    // Every one of the script's runs, from the journal.
     let cost = r.json["cost_usd"].as_f64().unwrap();
-    assert!((cost - 0.05).abs() < 1e-9, "{cost}");
+    assert!((cost - 0.61).abs() < 1e-9, "{cost}");
     assert_eq!(r.json["stepped_in"], 0);
     let wall = r.json["wall_ms"].as_u64().unwrap();
     assert!(wall > 0 && wall < 60_000, "{wall}");
@@ -119,9 +119,11 @@ fn an_idea_becomes_an_applied_plan_and_the_report_is_scored() {
                 {"name": "every item has acceptance criteria", "passed": true},
                 {"name": "a story lets the family add a recipe", "passed": true},
                 {"name": "a story shares a recipe by link", "passed": true},
-                {"name": "the link needs no account", "passed": true}
+                {"name": "the link needs no account", "passed": true},
+                {"name": "the foundation is merged", "passed": true},
+                {"name": "a story is accepted", "passed": true}
             ],
-            "cost_usd": 0.05, "wall_ms": wall, "stepped_in": 0,
+            "cost_usd": cost, "wall_ms": wall, "stepped_in": 0,
             "next": ["hall bench --scenario idea-to-story", "hall help --json"]
         })
     );
@@ -201,9 +203,11 @@ fn a_failed_check_is_named_and_the_command_fails() {
                 {"name": "a story shares a recipe by link", "passed": false,
                  "why": "no item says any of: by link | a link | share link | shared link | the link"},
                 {"name": "the link needs no account", "passed": false,
-                 "why": "no item says any of: no account | without an account | without signing in | without logging in | not signed in | signed out"}
+                 "why": "no item says any of: no account | without an account | without signing in | without logging in | not signed in | signed out"},
+                {"name": "the foundation is merged", "passed": true},
+                {"name": "a story is accepted", "passed": true}
             ],
-            "cost_usd": 0.05, "wall_ms": r.json["wall_ms"].as_u64().unwrap(), "stepped_in": 0,
+            "cost_usd": r.json["cost_usd"].as_f64().unwrap(), "wall_ms": r.json["wall_ms"].as_u64().unwrap(), "stepped_in": 0,
             "next": ["hall bench --scenario idea-to-story", "hall help --json"]
         })
     );
@@ -214,14 +218,14 @@ fn a_run_that_stops_early_names_the_step() {
     let env = Env::initialized();
     let mut s = script();
     // The Product Manager's run is paid for, and the Lead's has no answer.
-    s["steps"].as_array_mut().unwrap().pop();
+    s["steps"].as_array_mut().unwrap().truncate(1);
     let r = run(&env, &s);
     assert_eq!(r.code, 6, "{}", r.stdout);
     assert_eq!(r.json["passed"], false);
     assert_eq!(r.json["stopped"]["step"], "plan");
     assert!(!r.json["stopped"]["why"].as_str().unwrap().is_empty());
     // Nothing was made, so no check passes, and the report is still whole.
-    assert_eq!(failed(&r).len(), 6, "{}", r.stdout);
+    assert_eq!(failed(&r).len(), 8, "{}", r.stdout);
     assert!(r.json["wall_ms"].as_u64().unwrap() > 0);
     let cost = r.json["cost_usd"].as_f64().unwrap();
     assert!((cost - 0.02).abs() < 1e-9, "{cost}");
@@ -259,7 +263,7 @@ fn a_question_counts_as_stepping_in() {
 }
 
 #[test]
-fn an_unanswered_question_fails_even_when_every_check_passes() {
+fn an_unanswered_question_fails_even_when_every_check_on_the_plan_passes() {
     let env = Env::initialized();
     let mut s = script();
     let stories = s["steps"][0]["structured"]["stories"]
@@ -272,10 +276,12 @@ fn an_unanswered_question_fails_even_when_every_check_passes() {
     held["question"] = json!("Which paper size?");
     stories.push(held);
     let r = run(&env, &s);
-    assert_eq!(r.json["checks"].as_array().unwrap().len(), 6);
-    for check in r.json["checks"].as_array().unwrap() {
-        assert_eq!(check["passed"], true, "{}", r.stdout);
-    }
+    // The plan's six pass; what comes after the plan never started.
+    assert_eq!(r.json["checks"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        failed(&r),
+        ["the foundation is merged", "a story is accepted"]
+    );
     assert_eq!(r.json["stopped"]["step"], "apply");
     assert_eq!(r.json["passed"], false);
     assert_eq!(r.code, 6, "{}", r.stdout);
@@ -422,4 +428,222 @@ fn a_scenario_is_chosen_by_name() {
     assert_eq!(r.code, 2, "{}", r.stdout);
     let message = r.json["error"]["message"].as_str().unwrap();
     assert!(message.contains("idea-to-story"), "{message}");
+}
+
+/// Takes the last `n` steps of `role` out of the script.
+fn without(script: &mut Value, role: &str, n: usize) {
+    let steps = script["steps"].as_array_mut().unwrap();
+    for _ in 0..n {
+        let i = steps.iter().rposition(|s| s["role"] == role).unwrap();
+        steps.remove(i);
+    }
+}
+
+/// A run that fails twice holds its item for a person, who isn't there.
+#[test]
+fn a_stop_after_the_plan_names_the_item_and_the_step() {
+    for (role, n, step) in [
+        ("architect", 1, "foundation build"),
+        ("reviewer", 2, "foundation review"),
+        ("builder", 1, "story build"),
+        ("reviewer", 1, "story review"),
+    ] {
+        let env = Env::initialized();
+        let mut s = script();
+        without(&mut s, role, n);
+        let r = run(&env, &s);
+        assert_eq!(r.code, 6, "{}", r.stdout);
+        assert_eq!(r.json["stopped"]["step"], step, "{}", r.stdout);
+        let why = r.json["stopped"]["why"].as_str().unwrap();
+        assert!(why.contains("no step left for role"), "{why}");
+        assert_eq!(r.json["stepped_in"], 1, "{}", r.stdout);
+        let failed = failed(&r);
+        assert!(failed.contains(&"a story is accepted"), "{failed:?}");
+        assert_eq!(
+            failed.contains(&"the foundation is merged"),
+            step.starts_with("foundation")
+        );
+    }
+}
+
+#[test]
+fn a_failed_build_is_tried_again_and_counts_towards_cost() {
+    let env = Env::initialized();
+    let mut s = script();
+    let broken = json!({"role": "builder", "fail": "error", "cost_usd": 0.07});
+    s["steps"].as_array_mut().unwrap().insert(3, broken);
+    let r = run(&env, &s);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json["stepped_in"], 0);
+    let cost = r.json["cost_usd"].as_f64().unwrap();
+    assert!((cost - (0.61 + 0.07)).abs() < 1e-9, "{cost}");
+}
+
+/// A `claude` that leaves a file behind and answers with a paid run that
+/// has no plan in it.
+#[cfg(unix)]
+fn paid_claude(env: &Env) -> PathBuf {
+    claude_answering(env, Value::Null)
+}
+
+/// [`paid_claude`], whose every run gives `structured` as its answer.
+#[cfg(unix)]
+fn claude_answering(env: &Env, structured: Value) -> PathBuf {
+    let mut answer = json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": "no plan",
+        "session_id": "s", "num_turns": 1, "duration_ms": 5, "total_cost_usd": 0.4,
+        "modelUsage": {"claude-haiku-5-5": {
+            "inputTokens": 10, "outputTokens": 10, "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0, "costUSD": 0.4, "costBasis": "list"
+        }}
+    });
+    if !structured.is_null() {
+        answer["structured_output"] = structured;
+    }
+    std::fs::write(env.root.join("paid-claude.json"), answer.to_string()).unwrap();
+    let bin = env.root.join("paid-claude");
+    executable(
+        &bin,
+        "#!/bin/sh\ncat > /dev/null\necho ran >> \"$0.ran\"\ncat \"$0.json\"\n",
+    );
+    bin
+}
+
+#[cfg(unix)]
+fn executable(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `hall bench --engine claude` as a person runs it, on that `claude`.
+#[cfg(unix)]
+fn on_claude(env: &Env, bin: &Path) -> Command {
+    let mut c = command(env, None);
+    c.args(["--engine", "claude"])
+        .env("HALL_CLAUDE", bin)
+        .env_remove("CI");
+    c
+}
+
+#[cfg(unix)]
+#[test]
+fn real_claude_runs_only_when_asked_and_under_the_review_budget() {
+    let env = Env::initialized();
+    let bin = paid_claude(&env);
+    let ran = || std::fs::read_to_string(env.root.join("paid-claude.ran")).unwrap_or_default();
+    let config = env.repo.join(".hallmark.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let capped = format!("{text}\n[budget.review]\ndaily = \"$0.3\"\n");
+    std::fs::write(&config, capped).unwrap();
+
+    // Without the option, nothing real starts.
+    let r = reply(command(&env, None).env("HALL_CLAUDE", &bin));
+    assert_eq!(r.code, 2, "{}", r.stdout);
+    assert_eq!(ran(), "");
+
+    let r = reply(&mut on_claude(&env, &bin));
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["stopped"]["step"], "plan", "{}", r.stdout);
+    let runs = ran().lines().count();
+    assert!(runs > 0);
+    let spent = runs as f64 * 0.4;
+    let cost = r.json["cost_usd"].as_f64().unwrap();
+    assert!((cost - spent).abs() < 1e-9, "{cost}");
+
+    // It is in the person's own journal, in the reviewer's room.
+    let journal = env.repo_journal();
+    let usage: Vec<&Value> = journal.iter().filter(|e| e["event"] == "usage").collect();
+    let booked: f64 = usage.iter().map(|u| u["cost_usd"].as_f64().unwrap()).sum();
+    assert!((booked - spent).abs() < 1e-9, "{booked}");
+    for u in usage {
+        assert_eq!(u["role"], "bench");
+        assert_eq!(u["room"], "assay");
+    }
+
+    // That spent the review budget, so the next one starts no run.
+    let r = reply(&mut on_claude(&env, &bin));
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["stopped"]["step"], "create", "{}", r.stdout);
+    let why = r.json["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("daily cap"), "{why}");
+    assert_eq!(ran().lines().count(), runs);
+    assert_eq!(r.json["cost_usd"], 0.0);
+}
+
+/// Making the project runs the Product Manager and then the Lead, in one
+/// command: the cap that the first one reaches stops the second.
+#[cfg(unix)]
+#[test]
+fn a_cap_reached_within_a_command_stops_its_next_run() {
+    let env = Env::initialized();
+    let bin = claude_answering(&env, script()["steps"][0]["structured"].clone());
+    let ran = || {
+        let ran = std::fs::read_to_string(env.root.join("paid-claude.ran")).unwrap();
+        ran.lines().count()
+    };
+    let config = env.repo.join(".hallmark.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let capped = |usd: &str| {
+        let text = format!("{text}\n[budget.review]\ndaily = \"${usd}\"\n");
+        std::fs::write(&config, text).unwrap();
+    };
+    capped("0.3");
+    let r = reply(&mut on_claude(&env, &bin));
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["stopped"]["step"], "plan", "{}", r.stdout);
+    let why = r.json["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("$0.40 of $0.30"), "{why}");
+    assert_eq!(ran(), 1);
+    let journal = env.repo_journal();
+    let usage: Vec<&Value> = journal.iter().filter(|e| e["event"] == "usage").collect();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0]["cost_usd"], 0.4);
+
+    // With room for it, the Lead does run after that answer.
+    capped("5");
+    reply(&mut on_claude(&env, &bin));
+    assert!(ran() > 2);
+}
+
+/// `[tools] claude` is in the person's settings, which the bench's own home
+/// doesn't have.
+#[cfg(unix)]
+#[test]
+fn the_configured_claude_is_the_one_that_runs() {
+    let env = Env::initialized();
+    let bin = paid_claude(&env);
+    let config = format!("[tools]\nclaude = '{}'\n", bin.display());
+    std::fs::write(env.home.join("config.toml"), config).unwrap();
+    // Another one is first on PATH, so that no real one can ever answer.
+    let dir = env.root.join("bin");
+    std::fs::create_dir(&dir).unwrap();
+    executable(&dir.join("claude"), "#!/bin/sh\ntouch \"$0.ran\"\n");
+    let path = std::env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(dir.clone()).chain(std::env::split_paths(&path));
+    let r = reply(
+        on_claude(&env, &bin)
+            .env_remove("HALL_CLAUDE")
+            .env("PATH", std::env::join_paths(dirs).unwrap()),
+    );
+    assert_eq!(r.json["stopped"]["step"], "plan", "{}", r.stdout);
+    assert!(env.root.join("paid-claude.ran").exists(), "{}", r.stdout);
+    assert!(!dir.join("claude.ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_and_the_loops_own_runs_never_start_real_claude() {
+    let env = Env::initialized();
+    let bin = paid_claude(&env);
+    let fake = format!("fake:{}", fixture().display());
+    for (k, v, code) in [
+        ("CI", "true", 5),
+        ("HALL_HEADLESS", "1", 5),
+        ("HALL_RUNNER", fake.as_str(), 2),
+    ] {
+        let r = reply(on_claude(&env, &bin).env(k, v));
+        assert_eq!(r.code, code, "{k}: {}", r.stdout);
+        assert!(!env.root.join("paid-claude.ran").exists(), "{k}");
+    }
 }

@@ -28,6 +28,39 @@
         {
           "name": "the link needs no account",
           "check": { "keeps": ["no account", "without an account", "without signing in", "without logging in", "not signed in", "signed out"] }
+        },
+        {
+          "name": "the foundation is merged",
+          "check": "foundation_merged"
+        },
+        {
+          "name": "a story is accepted",
+          "check": "story_accepted"
+        }
+      ],
+      "builds": [
+        {
+          "files": {
+            ".hallmark.toml": "base = \"main\"\nbuilder = true\ngates = ['git grep -q -F -f tests/pages.test.txt -- index.html && echo ok 1 - pages']\n\n[budget]\nper_item = \"2M\"\n\n[sandbox]\ndomains = []\n",
+            "index.html": "<!doctype html>\n<title>Recipe box</title>\n<h1>Our recipes</h1>\n",
+            "tests/pages.test.txt": "Our recipes\n"
+          },
+          "run": [
+            "git add -A",
+            "git commit -qm \"feat: set up the page\"",
+            "{hall} propose-ready --summary \"The project starts\" --tested \"its test finds the page\""
+          ]
+        },
+        {
+          "files": {
+            "index.html": "<!doctype html>\n<title>Recipe box</title>\n<h1>Our recipes</h1>\n<form>Add a recipe <input name=\"title\"></form>\n",
+            "tests/pages.test.txt": "Add a recipe\n"
+          },
+          "run": [
+            "git add -A",
+            "git commit -qm \"feat: add a recipe\"",
+            "{hall} propose-ready --summary \"Add a recipe\" --tested \"its test finds the form\""
+          ]
         }
       ]
     }

@@ -304,10 +304,14 @@ pub(crate) struct Project(pub(crate) PathBuf);
 
 impl Project {
     pub(crate) fn empty(kind: &str) -> Result<Project> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // Two threads can read the same microsecond.
+        static MADE: AtomicU32 = AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!(
-            "hallmark-{kind}-{}-{}",
+            "hallmark-{kind}-{}-{}-{}",
             std::process::id(),
-            jiff::Timestamp::now().as_microsecond()
+            jiff::Timestamp::now().as_microsecond(),
+            MADE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&root)?;
         Ok(Project(crate::paths::normalize(&root)))

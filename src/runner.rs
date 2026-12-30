@@ -1549,6 +1549,7 @@ pub fn run_metered(
         }
         return Ok(Metered::Blocked(stop));
     }
+    let payer = crate::bench::Payer::from_env()?;
     // Each run streams into a file of its own in the item's `runs/`
     // (ADR 0041); a run with no item streams nowhere.
     let dir = match item {
@@ -1571,6 +1572,9 @@ pub fn run_metered(
             None => crate::usage::stream_usage(&o.raw, &req.room, &req.role),
         };
         for u in spent {
+            if let Some(p) = &payer {
+                p.book(&u)?;
+            }
             record(repo, item, actor, Body::Usage(u))?;
         }
         Ok(())
@@ -1591,7 +1595,13 @@ pub fn run_metered(
         _ => String::new(),
     };
     let mut attempts = 0;
+    let mut unpaid = None;
     let outcome = routing::run(repo, item, req, |candidate| {
+        if let Some(Err(stop)) = payer.as_ref().map(crate::bench::Payer::check) {
+            let e = HallError::new(ErrorCode::BudgetExceeded, stop.reason.clone());
+            unpaid = Some(stop);
+            return Err(e);
+        }
         let mut run = candidate.clone();
         if let Some(it) = fixing.as_ref().filter(|_| attempts > 0) {
             let left = crate::leftovers::sort(repo, it)?.ours;
@@ -1630,7 +1640,11 @@ pub fn run_metered(
             crate::leftovers::prune(repo, it)?;
         }
         Ok(result)
-    })?;
+    });
+    if let Some(stop) = unpaid {
+        return Ok(Metered::Blocked(stop));
+    }
+    let outcome = outcome?;
     let Some(failure) = outcome.failure.clone() else {
         repo.hall.live(&format!(
             "{} {} run finished in {}s",

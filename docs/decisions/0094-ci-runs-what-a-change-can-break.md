@@ -1,6 +1,8 @@
 # 0094. CI runs what a change can break
 
-Status: Accepted, 2026-12-27. Amended by [0106](0106-macos-ci.md).
+Status: Accepted, 2026-12-27. Amended by [0106](0106-macos-ci.md), and by
+[0087](0087-measured-quality.md): the benchmark runs on every change, so a
+version-only one also builds `hall` on Linux and runs it.
 
 ## Context
 
