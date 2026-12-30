@@ -1402,6 +1402,7 @@ fn uncommitted_changes_are_finished_before_the_rebase() {
         prompt.contains("uncommitted in the worktree: README.md"),
         "{prompt}"
     );
+    assert!(prompt.contains("Commit the finished changes"), "{prompt}");
     assert_eq!(git(&wt, &["show", "HEAD:README.md"]).trim(), "by hand");
     assert_eq!(state(&env, &id), "development");
     let step = pass(&env, &gh, "delivery", resolving_run());

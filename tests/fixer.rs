@@ -346,22 +346,14 @@ fn fix_prompt(env: &Env) -> String {
     calls[0]["prompt"].as_str().unwrap().to_string()
 }
 
-#[test]
-fn the_fixer_checks_its_diff_from_the_last_reviewed_commit() {
+fn failed_fix_checks(env: &Env, id: &str, sha: &str) {
     use hallmark::event::{Body, CheckRun};
-    let env = Env::initialized();
-    let (id, wt, reviewed) = fixing_item(&env, "Retry webhooks");
-    // A fix that no review saw: its checks failed.
-    commit_file(&wt, "retry.rs", "fn retry() { lock(); deliver(); }\n");
-    let r = env.hall(&wt, &["fixed", "F1"]);
-    assert_eq!(r.code, 0, "{}", r.stdout);
-    let unreviewed = r.json["sha"].as_str().unwrap().to_string();
     append(
-        &env,
-        &id,
+        env,
+        id,
         "assayer",
         Body::Checks {
-            sha: unreviewed.clone(),
+            sha: sha.into(),
             round: 2,
             passed: false,
             runs: vec![CheckRun {
@@ -373,6 +365,18 @@ fn the_fixer_checks_its_diff_from_the_last_reviewed_commit() {
             }],
         },
     );
+}
+
+#[test]
+fn the_fixer_checks_its_diff_from_the_last_reviewed_commit() {
+    let env = Env::initialized();
+    let (id, wt, reviewed) = fixing_item(&env, "Retry webhooks");
+    // A fix that no review saw: its checks failed.
+    commit_file(&wt, "retry.rs", "fn retry() { lock(); deliver(); }\n");
+    let r = env.hall(&wt, &["fixed", "F1"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let unreviewed = r.json["sha"].as_str().unwrap();
+    failed_fix_checks(&env, &id, unreviewed);
     let prompt = fix_prompt(&env);
     assert_self_check(&prompt, &reviewed);
     assert!(!prompt.contains(&format!("git diff {unreviewed}")));
@@ -474,6 +478,35 @@ fn engines_that_hallmark_commits_for_get_the_self_check_too() {
                 assert!(!text.contains(conflict), "{conflict} in {text}");
             }
         }
+    }
+}
+
+#[test]
+fn mediated_fixers_leave_submission_to_hallmark_when_all_findings_are_pending() {
+    for engine in ["codex", "antigravity"] {
+        let env = Env::initialized();
+        set_config(&env, "roles.fix.engine", &format!(r#""{engine}""#));
+        let (id, wt, _) = fixing_item(&env, "Retry webhooks");
+        commit_file(&wt, "retry.rs", "fn retry() { lock(); deliver(); }\n");
+        let r = env.hall(&wt, &["fixed", "F1", "F2", "F3"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        failed_fix_checks(&env, &id, r.json["sha"].as_str().unwrap());
+        let script = env.script(json!([{
+            "role": "fixer", "files": {"retry.rs": "fn retry() { lock(); deliver_once(); }\n"},
+            "structured": {"complete": true, "files": ["retry.rs"],
+                "summary": "Fix failing check.", "fixed": [], "disputed": []}
+        }]));
+        let step = fixer_pass(&env, &script);
+        assert_eq!(state(&env, &id), "checks", "{engine}: {step}");
+        let calls = env.fake_calls();
+        let prompt = calls[0]["prompt"].as_str().unwrap();
+        assert!(prompt.contains("`cargo test` exited 101"), "{prompt}");
+        assert!(
+            prompt.contains("pending review once checks pass: F1, F2, F3"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("commit, and resubmit"), "{prompt}");
+        assert!(!prompt.contains("hall fixed --item"), "{prompt}");
     }
 }
 
