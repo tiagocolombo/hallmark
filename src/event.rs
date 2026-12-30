@@ -558,6 +558,15 @@ pub enum Body {
         pr_url: String,
         reason: String,
     },
+    /// Intent to submit an asynchronous merge (`submitting: true`), an
+    /// accepted request (`uuid: Some(_)`), or a PR moved to the merge queue
+    /// (`uuid: None, submitting: false`).
+    PrMergeRequested {
+        sha: String,
+        uuid: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        submitting: bool,
+    },
     /// GitHub says a held item's open PR conflicts with its base, or that it
     /// no longer does. Written only when that changes; the hold stays.
     PrConflict {
@@ -731,6 +740,7 @@ impl Body {
             Body::CiFixRequested { .. } => "ci_fix_requested",
             Body::Restored { .. } => "restored",
             Body::CiFixDeclined { .. } => "ci_fix_declined",
+            Body::PrMergeRequested { .. } => "pr_merge_requested",
             Body::PrConflict { .. } => "pr_conflict",
             Body::PrMerged { .. } => "pr_merged",
             Body::MergedLocally { .. } => "merged_locally",
@@ -1070,6 +1080,7 @@ impl Body {
             Body::CiFixDeclined { pr_url, reason } => {
                 format!("CI fix declined · {pr_url} · {reason}")
             }
+            Body::PrMergeRequested { sha, .. } => format!("merging {}", short(sha)),
             Body::PrConflict { pr_url, conflicts } => format!(
                 "{} with its base · {pr_url}",
                 if *conflicts {
@@ -1282,6 +1293,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
         delivered_at: None,
         accepted: None,
         merged: None,
+        pending_merge: None,
         merge_approved: None,
         reverted: None,
         needs_person: None,
@@ -1401,6 +1413,9 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
             }
             Body::Hallmarked { sha, .. } => item.hallmark_sha = Some(sha.clone()),
             Body::Held { kind, reason } => {
+                if *kind == HoldKind::MergeFailed {
+                    item.pending_merge = None;
+                }
                 item.hold = Some(Hold {
                     kind: *kind,
                     reason: reason.clone(),
@@ -1426,6 +1441,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                     .is_some_and(|h| h.kind == HoldKind::MergeFailed)
                 {
                     item.merged = None;
+                    item.pending_merge = None;
                 }
                 // Lifting a `checks` hold allows another set of rounds.
                 if item.hold.as_ref().map(|h| h.kind) == Some(HoldKind::Checks) {
@@ -1460,6 +1476,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                     item.pr_url = pr_url.clone();
                 }
                 item.pr_head = Some(sha.clone());
+                item.pending_merge = None;
             }
             Body::Reopened {
                 pr_url,
@@ -1475,6 +1492,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 item.delivered = None;
                 item.delivered_at = None;
                 item.merged = None;
+                item.pending_merge = None;
                 item.merge_approved = None;
                 item.worktree = worktree.clone();
                 item.pr_url = Some(pr_url.clone());
@@ -1500,8 +1518,22 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 })
             }
             Body::CiFixDeclined { reason, .. } => item.ci_declined = Some(reason.clone()),
+            Body::PrMergeRequested {
+                sha,
+                uuid,
+                submitting,
+            } if item.pr_head.as_ref() == Some(sha) => {
+                item.pending_merge = Some(crate::item::PendingMerge {
+                    since: item.pending_merge.as_ref().map_or(e.t, |p| p.since),
+                    uuid: uuid.clone(),
+                    submitting: *submitting,
+                });
+            }
+            Body::PrMerged { sha, .. } => {
+                item.pending_merge = None;
+                item.merged = Some(sha.clone());
+            }
             Body::PrConflict { conflicts, .. } => item.pr_conflicts = *conflicts,
-            Body::PrMerged { sha, .. } => item.merged = Some(sha.clone()),
             Body::Retargeted { base, .. } => {
                 item.base = base.clone();
                 item.pr_conflicts = false;
@@ -1512,6 +1544,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 item.delivered_at = Some(e.t);
             }
             Body::Delivered { outcome, .. } => {
+                item.pending_merge = None;
                 item.pr_conflicts = false;
                 item.delivered = Some(outcome.clone());
                 item.delivered_at = Some(e.t);

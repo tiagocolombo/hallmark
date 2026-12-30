@@ -403,6 +403,126 @@ pub struct TipChecks {
     pub total: usize,
 }
 
+/// Result of a bounded `gh` subprocess call.
+pub struct TimedOutput {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+}
+
+fn run_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<TimedOutput> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use wait_timeout::ChildExt;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn()?;
+    let reader = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = reader(
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn Read + Send>),
+    );
+    let err = reader(
+        child
+            .stderr
+            .take()
+            .map(|o| Box::new(o) as Box<dyn Read + Send>),
+    );
+    let (success, timed_out) = match child.wait_timeout(timeout)? {
+        Some(status) => (status.success(), false),
+        None => {
+            #[cfg(unix)]
+            {
+                let pid = child.id() as libc::pid_t;
+                // SAFETY: child was spawned in its own process group (`process_group(0)`),
+                // so signalling `-pid` terminates the child and any grandchildren it spawned.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            (false, true)
+        }
+    };
+    let (stdout, stderr) = if timed_out {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            out.join().unwrap_or_default(),
+            err.join().unwrap_or_default(),
+        )
+    };
+    Ok(TimedOutput {
+        success,
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
+
+/// Start a head-guarded merge, or read the result of an earlier request.
+/// Keep both streams: even a 409 can carry the pending request's UUID.
+pub fn merge_async(
+    dir: &Path,
+    pr: &str,
+    head: &str,
+    method: &str,
+    uuid: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<TimedOutput> {
+    let Some((host, owner, name, n)) = pr_target(pr) else {
+        return Err(HallError::new(
+            ErrorCode::GhUnavailable,
+            format!("{pr} is not a valid GitHub PR URL"),
+        ));
+    };
+    let path = format!("repos/{owner}/{name}/pulls/{n}/merge-async");
+    let mut cmd = crate::process::command(gh()?);
+    cmd.current_dir(dir).args([
+        "api",
+        "--hostname",
+        &host,
+        "-H",
+        "X-GitHub-Api-Version: 2026-03-10",
+    ]);
+    if let Some(uuid) = uuid {
+        cmd.arg(format!("{path}/{uuid}"));
+    } else {
+        cmd.args([
+            "-X",
+            "PUT",
+            &path,
+            "-f",
+            &format!("sha={head}"),
+            "-f",
+            &format!("merge_method={method}"),
+        ]);
+    }
+    run_with_timeout(&mut cmd, timeout)
+}
+
 /// The check runs on a commit of the repo `pr` belongs to.
 pub fn commit_failures(dir: &Path, pr: &str, sha: &str) -> Result<TipChecks> {
     let Some((owner, name)) = owner_repo(pr) else {
@@ -517,11 +637,49 @@ pub fn pr_merge(dir: &Path, pr: &str) -> Result<GhMerge> {
     })
 }
 
+/// `gh pr view <pr> --json state,mergeable,headRefOid,baseRefName`, bounded by `timeout`.
+pub fn pr_merge_with_timeout(
+    dir: &Path,
+    pr: &str,
+    timeout: std::time::Duration,
+) -> Result<GhMerge> {
+    let mut cmd = crate::process::command(gh()?);
+    cmd.current_dir(dir).args([
+        "pr",
+        "view",
+        pr,
+        "--json",
+        "state,mergeable,headRefOid,baseRefName",
+    ]);
+    let out = run_with_timeout(&mut cmd, timeout)?;
+    if out.timed_out {
+        return Err(HallError::new(
+            ErrorCode::GhUnavailable,
+            format!("gh pr view {pr} timed out"),
+        )
+        .next(["gh auth status", "hall doctor"]));
+    }
+    if !out.success {
+        return Err(HallError::new(
+            ErrorCode::GhUnavailable,
+            format!(
+                "gh pr view {pr} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        )
+        .next(["gh auth status", "hall doctor"]));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| {
+        HallError::new(
+            ErrorCode::GhUnavailable,
+            format!("unreadable gh output: {e}"),
+        )
+    })
+}
+
 /// What the merger reads of a PR in one call (ADR 0048).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GhQueue {
-    #[serde(default, rename = "baseRefName")]
-    pub base: String,
     /// OPEN, CLOSED or MERGED.
     #[serde(default)]
     pub state: String,
@@ -530,6 +688,8 @@ pub struct GhQueue {
     pub mergeable: String,
     #[serde(default, rename = "headRefOid")]
     pub head_oid: String,
+    #[serde(default, rename = "baseRefName")]
+    pub base: String,
     #[serde(default)]
     pub body: String,
     #[serde(default)]
@@ -781,14 +941,75 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
+/// `https://github.com/o/r/pull/12` → (host, o, r, 12), with validated host and path segments.
+fn pr_target(url: &str) -> Option<(String, String, String, u64)> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !matches!(scheme, "https" | "http") {
+        return None;
+    }
+    let mut parts = rest.split('/');
+    let host = parts.next()?;
+    if !valid_host(host) {
+        return None;
+    }
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    if !valid_segment(owner) || !valid_segment(name) {
+        return None;
+    }
+    if parts.next()? != "pull" {
+        return None;
+    }
+    let num = parts
+        .next()?
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse::<u64>()
+        .ok()?;
+    Some((host.to_string(), owner.to_string(), name.to_string(), num))
+}
+
+fn valid_host(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('-') || host.starts_with('.') || host.ends_with('.') {
+        return false;
+    }
+    let (name, port) = match host.split_once(':') {
+        Some((n, p)) => (n, Some(p)),
+        None => (host, None),
+    };
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.contains("..")
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        return false;
+    }
+    if let Some(p) = port
+        && (p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    true
+}
+
+fn valid_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.starts_with('-')
+        && seg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
 /// `https://github.com/o/r/pull/12` → (o, r).
 fn owner_repo(url: &str) -> Option<(String, String)> {
-    let rest = url.split("://").nth(1)?;
-    let mut parts = rest.split('/');
-    let _host = parts.next()?;
-    let owner = parts.next()?.to_string();
-    let name = parts.next()?.to_string();
-    (parts.next()? == "pull").then_some((owner, name))
+    let (_, owner, name, _) = pr_target(url)?;
+    Some((owner, name))
 }
 
 /// "logged in", "not logged in", or None when gh is missing.
@@ -986,6 +1207,38 @@ mod tests {
             super::owner_repo("https://github.com/acme/app/issues/12"),
             None
         );
+        assert_eq!(
+            super::pr_target("https://ghe.example.com/acme/app/pull/42"),
+            Some(("ghe.example.com".into(), "acme".into(), "app".into(), 42))
+        );
+        assert_eq!(
+            super::pr_target("https://ghe.example.com:8443/acme/app/pull/42"),
+            Some((
+                "ghe.example.com:8443".into(),
+                "acme".into(),
+                "app".into(),
+                42
+            ))
+        );
+        assert_eq!(super::pr_target("https://-evil/acme/app/pull/1"), None);
+        assert_eq!(
+            super::pr_target("https://user@github.com/acme/app/pull/1"),
+            None
+        );
+        assert_eq!(super::pr_target("ftp://github.com/acme/app/pull/1"), None);
+        assert_eq!(super::pr_target("https://github.com/../app/pull/1"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_gh_subprocess_kills_stalled_child() {
+        let mut cmd = crate::process::command("sleep");
+        cmd.arg("30");
+        let start = std::time::Instant::now();
+        let out = super::run_with_timeout(&mut cmd, std::time::Duration::from_millis(200)).unwrap();
+        assert!(out.timed_out);
+        assert!(!out.success);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

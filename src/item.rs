@@ -185,6 +185,18 @@ pub struct Issue {
     pub url: Option<String>,
 }
 
+/// An accepted merge, or one being submitted. Once enqueued (`!submitting` and
+/// `uuid.is_none()`), only the PR itself can show completion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingMerge {
+    pub since: Timestamp,
+    pub uuid: Option<String>,
+    /// Intent persisted before issuing the PUT; outcome is uncertain until
+    /// reconciled with GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub submitting: bool,
+}
+
 /// An item as folded from its journal. `item.json` holds a copy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Item {
@@ -294,6 +306,8 @@ pub struct Item {
     /// base's commit after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_merge: Option<PendingMerge>,
     /// The PR head your `hall retry` approved: the go-ahead on a `lit`
     /// path, or one of the approvals a risk tier needs (ADR 0063). Cleared
     /// when the item reopens.

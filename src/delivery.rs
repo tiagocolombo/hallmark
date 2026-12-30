@@ -1274,6 +1274,12 @@ pub fn watch_tick(ctx: &WorkerCtx) -> Result<Progress> {
     watch.save(&path);
     let mut due: Vec<&Item> = candidates
         .iter()
+        // The merger polls its own requests until GitHub confirms the merge.
+        .filter(|i| {
+            i.pending_merge.is_none()
+                || i.hold.is_some()
+                || repo.config.merge.mode != crate::config::MergeMode::Auto
+        })
         .filter(|i| watch.is_due(i.id, now))
         .collect();
     due.sort_by_key(|i| watch.last.get(&i.id.to_string()).copied());
@@ -1352,9 +1358,16 @@ fn read_pr(
         "MERGED" | "CLOSED" => {
             let outcome = pr.state.to_lowercase();
             // Under the journal's lock, and only once: the index may lag
-            // behind the journal.
+            // behind the journal. Do not record Delivered while the merger
+            // owns an active pending merge on this PR.
             let (_, recorded) = repo.hall.transact(id, |it, _| {
                 if it.delivered.is_some() {
+                    return Ok((vec![], false));
+                }
+                if it.pending_merge.is_some()
+                    && it.hold.is_none()
+                    && repo.config.merge.mode == crate::config::MergeMode::Auto
+                {
                     return Ok((vec![], false));
                 }
                 let body = Body::Delivered {
@@ -1765,7 +1778,12 @@ pub(crate) fn reopen_by(
     let base = item.base.clone();
     let (_, reopened) = repo.hall.transact(id, |it, _| {
         // Held since it was read: a reopen would lift the hold.
-        if it.state != State::Closed || it.delivered.is_some() || it.hold != item.hold {
+        if it.state != State::Closed
+            || it.delivered.is_some()
+            || it.merged.is_some()
+            || it.hold != item.hold
+            || (it.pending_merge.is_some() && it.hold.is_none())
+        {
             return Ok((vec![], false));
         }
         let mut events = vec![];

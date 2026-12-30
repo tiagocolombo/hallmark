@@ -353,6 +353,7 @@ mod tests {
             accepted: None,
             delivered_at: Some(now - SignedDuration::from_hours(delivered_ago * 24)),
             merged: None,
+            pending_merge: None,
             merge_approved: None,
             reverted: None,
             escalation: None,
