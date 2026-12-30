@@ -121,6 +121,42 @@ fn classify_push_and_pr() {
     push(&binary, "full");
 }
 
+/// The benchmark runs on every change, a version-only one too (ADR 0087).
+#[test]
+fn linux_always_benches_on_the_fake_runner_in_under_a_minute() {
+    let (head, steps) = job("linux").split_once("    steps:\n").unwrap();
+    // The job's own condition: only a cancelled run skips it.
+    assert_eq!(
+        head,
+        "    name: test (ubuntu-latest)
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+"
+    );
+    for step in [
+        r#"      - if: ${{ !contains(fromJSON('["docs", "version"]'), needs.changes.outputs.run) }}
+        run: cargo test --all-targets --no-fail-fast
+"#,
+        // Nothing else builds the benchmark's `hall` there.
+        "      - if: ${{ needs.changes.outputs.run == 'version' }}
+        run: cargo build
+",
+    ] {
+        assert!(steps.contains(step), "{step}");
+    }
+    // The whole step, the job's last: it has no condition of its own.
+    let bench = "      - name: hall bench
+        timeout-minutes: 1
+        env:
+          HALL_RUNNER: fake:tests/fixtures/bench/idea-to-story.json
+        run: target/debug/hall bench
+";
+    assert!(steps.ends_with(bench), "{steps}");
+    assert!(!CI.contains("--engine"));
+}
+
 #[test]
 fn macos_parts() {
     let parts = job("macos-parts");
