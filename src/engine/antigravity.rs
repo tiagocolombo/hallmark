@@ -2169,7 +2169,7 @@ mod tests {
             main.join(".git/worktrees/other"),
         ] {
             std::fs::write(wt.join(".git"), format!("gitdir: {}\n", show(&named))).unwrap();
-            assert!(git_dirs(&wt).is_empty(), "{named:?}");
+            assert!(git_dirs(&wt).is_empty());
         }
     }
 

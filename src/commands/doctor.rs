@@ -942,8 +942,8 @@ mod tests {
         );
         assert!(!row.ok);
         let said = "Resting until 2099-01-01T00:00:00Z after it failed: permission denied.";
-        assert!(row.detail.contains(said), "{}", row.detail);
-        assert!(!row.detail.contains("limit"), "{}", row.detail);
+        assert!(row.detail.contains(said));
+        assert!(!row.detail.contains("limit"));
     }
 
     #[test]
