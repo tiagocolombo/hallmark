@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.92](https://github.com/tiagocolombo/hallmark/compare/v0.3.91...v0.3.92) - 2026-12-30
+
+### Fixed
+
+- Pre-load nix develop env via read-only shim inside agy sandbox ([#342](https://github.com/tiagocolombo/hallmark/pull/342))
+
 ## [0.3.91](https://github.com/tiagocolombo/hallmark/compare/v0.3.90...v0.3.91) - 2026-12-30
 
 ### Added
