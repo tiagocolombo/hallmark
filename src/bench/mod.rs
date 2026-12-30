@@ -472,10 +472,13 @@ impl Bench {
         }
         for (_, journal) in hall.journal_files()? {
             let done = booked.entry(journal.clone()).or_default();
-            let usage = hall.read(&journal)?.into_iter().filter_map(|e| match e.body {
-                Body::Usage(u) => Some(u),
-                _ => None,
-            });
+            let usage = hall
+                .read(&journal)?
+                .into_iter()
+                .filter_map(|e| match e.body {
+                    Body::Usage(u) => Some(u),
+                    _ => None,
+                });
             for u in usage.skip(*done) {
                 let u = Usage {
                     role: ROLE.into(),
