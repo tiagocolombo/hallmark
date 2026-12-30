@@ -207,7 +207,7 @@ daemon in the middle of a run (a review, a fix) finishes that run on the old
 binary first, then restarts on the new one by itself: `hall update` says so,
 and there is nothing for you to do. A daemon you stopped, before or after the
 update, stays stopped
-([ADR 0110](decisions/0110-the-daemon-comes-back-by-itself.md)). Restart
+([ADR 0111](decisions/0111-the-daemon-comes-back-by-itself.md)). Restart
 Claude Code afterwards.
 
 The web app (`hall web`) has the same update: its **Update and restart**

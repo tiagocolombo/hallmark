@@ -395,7 +395,7 @@ $ echo $?
 | --- | --- |
 | `hall` | The terminal app on a TTY, or Welcome in `hall web` before the first project (ADR 0100); JSON status otherwise. |
 | `hall init [--defaults] [--capture] [--base] [--no-claude-md]` | Creates the journal directory. Writes `.hallmark.toml` from detected gates, a stub `.hallmark/review.md`, and the CLAUDE.md, AGENTS.md and GEMINI.md sections. Registers the repo. On a terminal, a repo without `.hallmark.toml` is first asked about every setting, or to skip (ADR 0055); `--defaults` doesn't ask. |
-| `hall doctor` | Checks git, gh, the repo, Claude and every configured engine (CLI, custom adapter and API provider; API providers over the network, without a model run), and each installed engine's hooks, skills and MCP. Reports a login service naming a missing binary or another home. With start at login enabled, the installed hall using the account's default home repairs that definition automatically (ADR 0110). Each failed check names its fix. |
+| `hall doctor` | Checks git, gh, the repo, Claude and every configured engine (CLI, custom adapter and API provider; API providers over the network, without a model run), and each installed engine's hooks, skills and MCP. Reports a login service naming a missing binary or another home. With start at login enabled, the installed hall using the account's default home repairs that definition automatically (ADR 0111). Each failed check names its fix. |
 | `hall setup <engine> [--dry-run]` | Installs Hallmark in `claude`, `antigravity`, `codex`, `gemini` or `opencode` at user level. Plain `hall setup` does each installed one. |
 | `hall new [<request>] [--title] [--issue <n>] [--open] [--branch]` | Creates an item, its branch and its worktree. `--open` starts Claude there. |
 | `hall adopt [--title] [--pr] [--base]` | Turns the current branch and worktree, or an open PR (`--pr`, Hallmark's or not), into an item that updates that PR. On the branch of a shipped item whose PR is still open, reopens the item (`closed → development`). `--base` stacks it on another branch (ADR 0029). |
@@ -1047,7 +1047,7 @@ review, fix, ship), not one assayer per repo. Exhausting the provider chain or t
 pauses the model workers until the reset, recorded as `paused`. Stopping is a
 flag in the state file, so it works the same on every OS. So is the restart
 `hall update` asks for: the loop ends once its runs do and starts the new
-hall, unless it was stopped meanwhile (ADR 0110). Every five minutes the
+hall, unless it was stopped meanwhile (ADR 0111). Every five minutes the
 daemon looks at the login service, when start at login is on, and repairs one
 that names a missing binary or another home. On Windows a
 daemon started by `hall daemon start` has no console (the `--at-login` task

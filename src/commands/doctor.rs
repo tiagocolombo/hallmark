@@ -343,7 +343,7 @@ fn extensions_check(repo: &Repo) -> Option<Check> {
 }
 
 /// The login service, repaired when it names a missing binary or another
-/// home and start at login is on (ADR 0110). None when there is none.
+/// home and start at login is on (ADR 0111). None when there is none.
 fn login_check() -> Option<Check> {
     use crate::daemon::service::{self, Login};
     let (ok, detail) = match service::check() {

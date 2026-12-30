@@ -556,7 +556,7 @@ pub(crate) enum Restart {
 
 /// Asks the running daemon to restart on `exe` once its runs end, and waits
 /// a little for it. The request is in the state file, so it needs neither
-/// this process nor the person (ADR 0110).
+/// this process nor the person (ADR 0111).
 pub(crate) fn restart_on(exe: &Path) -> Result<Restart> {
     let Some((before, heartbeat)) = state::update(|s| {
         s.wanted.then(|| {

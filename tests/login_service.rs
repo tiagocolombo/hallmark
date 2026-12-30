@@ -1,4 +1,4 @@
-//! The login service (ADR 0110): who may touch it, and its repair. The
+//! The login service (ADR 0111): who may touch it, and its repair. The
 //! definition is in a temporary directory with a stand-in manager
 //! (`HALL_DAEMON_SERVICE_DIR`); nothing here reaches the real one. Unix
 //! only: a scheduled task on Windows names no home, and its definition isn't

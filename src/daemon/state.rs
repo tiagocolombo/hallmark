@@ -37,7 +37,7 @@ pub struct DaemonState {
     pub current: Option<String>,
     /// The hall `hall update` asked the daemon to restart on: the loop ends
     /// once its runs do, and starts this one. `hall daemon stop` withdraws
-    /// it (ADR 0110).
+    /// it (ADR 0111).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<String>,
     /// When the loop last exited cleanly.

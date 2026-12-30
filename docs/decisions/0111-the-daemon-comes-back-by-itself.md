@@ -1,4 +1,4 @@
-# 0110. The daemon comes back by itself after an update or a broken login service
+# 0111. The daemon comes back by itself after an update or a broken login service
 
 Status: Accepted, 2026-12-30. Amends 0017.
 

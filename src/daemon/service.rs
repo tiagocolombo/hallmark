@@ -11,7 +11,7 @@
 //! stopped.
 //!
 //! There is one login service per person, so only the person's own hall
-//! touches it ([`refusal`], ADR 0110): not one with another home, nor a
+//! touches it ([`refusal`], ADR 0111): not one with another home, nor a
 //! build in a linked worktree. [`check`] finds a service that names a
 //! missing binary or another home, and repairs it.
 //!

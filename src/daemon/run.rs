@@ -12,7 +12,7 @@
 //! - It reads the state file every second and exits cleanly once `wanted`
 //!   is false (`hall daemon stop`) or `restart` is set (`hall update`): no
 //!   signals, so it works on every OS.
-//! - Every few minutes it looks at the login service (ADR 0110).
+//! - Every few minutes it looks at the login service (ADR 0111).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
@@ -56,7 +56,7 @@ fn login_if_due(last: &mut Option<Instant>, now: Instant, poll: Duration, inspec
 }
 
 /// Looks at the login service, repairs a broken one and logs what was wrong.
-/// Deduplicate persistent diagnostics, but log every repair (ADR 0110).
+/// Deduplicate persistent diagnostics, but log every repair (ADR 0111).
 fn check_login(said: &mut Option<String>) {
     use super::service::{self, Login};
     if !service::turned_on() {
@@ -211,7 +211,7 @@ impl Ctl {
 /// A loop that dropped the request predates it, and is ended by putting our
 /// pid in the state: it finishes its runs, then exits. `wanted` stays as it
 /// is, so false always means that a person stopped the daemon, also with a
-/// hall that knows nothing of this waiter (ADR 0110).
+/// hall that knows nothing of this waiter (ADR 0111).
 fn wait_for_old_loop() -> Result<bool> {
     let me = std::process::id();
     let mut old: Option<u32> = None;
