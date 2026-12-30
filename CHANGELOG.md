@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.88](https://github.com/tiagocolombo/hallmark/compare/v0.3.87...v0.3.88) - 2026-12-30
+
+### Added
+
+- Scaffold the stack and set gates and registries ([#335](https://github.com/tiagocolombo/hallmark/pull/335))
+
 ## [0.3.87](https://github.com/tiagocolombo/hallmark/compare/v0.3.86...v0.3.87) - 2026-12-30
 
 ### Added
