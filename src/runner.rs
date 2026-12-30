@@ -139,6 +139,11 @@ pub struct RunRequest {
     /// Where the run's package managers download to ([`private_caches`]).
     #[serde(skip)]
     pub cache_dir: Option<PathBuf>,
+    /// The trusted main checkout root, set only when `.hallmark.toml` came
+    /// from the main checkout (ADR 0012, 0110). Used to safely pre-load the
+    /// Nix dev shell on the host without executing untrusted worktree flakes.
+    #[serde(skip)]
+    pub trusted_root: Option<PathBuf>,
     /// Custom `[prices]` overrides from `.hallmark.toml`.
     #[serde(skip)]
     pub prices: BTreeMap<String, crate::config::PriceOverride>,
@@ -323,6 +328,7 @@ pub fn request(
         },
         claude_only: false,
         cache_dir: None,
+        trusted_root: trusted.then(|| repo.main_root.clone()),
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
