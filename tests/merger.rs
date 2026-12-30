@@ -364,7 +364,8 @@ fn stack_crash_after_put_preserves_base_reservation_and_reconciles() {
     assert_eq!(merged[0]["sha"], sha1);
 }
 
-/// Verifies `MergerAsync` invariant `NoReopenWhilePending` under concurrent delivery-watch.
+/// Verifies `MergerAsync` invariants `NoReopenWhilePending` and `NoDeliverWhilePending` under
+/// concurrent delivery-watch.
 #[test]
 fn delivery_watch_cannot_discard_or_deliver_active_pending_merge() {
     let env = Env::initialized();
