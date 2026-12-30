@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.91](https://github.com/tiagocolombo/hallmark/compare/v0.3.90...v0.3.91) - 2026-12-30
+
+### Added
+
+- Explain the sandbox settings in the web app's Settings ([#341](https://github.com/tiagocolombo/hallmark/pull/341))
+
 ## [0.3.90](https://github.com/tiagocolombo/hallmark/compare/v0.3.89...v0.3.90) - 2026-12-30
 
 ### Fixed
