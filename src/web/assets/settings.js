@@ -441,8 +441,12 @@ function engineOptions(cur, writes) {
     + list.map((c) => `<option value="${esc(c.name)}" ${c.name === cur ? 'selected' : ''} ${usable(c) || c.name === cur ? '' : 'disabled'}>${esc(c.title)}${usable(c) ? '' : ` (${STATE[c.state][1].toLowerCase()})`}</option>`).join('');
 }
 
+// No model picked: each job keeps the Claude model it suits.
+const CLAUDE_MIX = { id: '', label: 'Recommended mix: Opus reviews; Sonnet plans, builds and fixes; Haiku remembers' };
+
 function modelPicker(where, p) {
   const models = ((checkOf(p.engine) || {}).models || []).slice();
+  if (where === 'quick' && p.engine === 'claude') models.unshift(CLAUDE_MIX);
   if (p.model && !p.other && !models.some((m) => m.id === p.model)) models.unshift({ id: p.model, label: p.model });
   const other = p.other || !models.length;
   const id = fid(`${where}-${p.engine}`);
@@ -489,7 +493,7 @@ function rolesStep() {
     const q = picked('quick', { engine: start, model: firstModel(start, '') });
     quickCard = `<section class="card" data-key="quick"><h2>Quick setup: one AI for everything ${savedMark('quick')}</h2>
       <div class="pickers"><label class="field">AI engine<select id="quick-engine" data-pick="quick" data-part="engine">${quick.map((c) => `<option value="${esc(c.name)}" ${c.name === q.engine ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label>
-      ${q.engine === 'claude' ? '<div class="small muted" data-key="quick-mix">Opus reviews; Sonnet plans, builds and fixes; Haiku remembers.</div>' : modelPicker('quick', q)}</div>
+      ${modelPicker('quick', q)}</div>
       ${errLine('quick')}<div class="row"><button type="button" class="btn primary" data-quick>Use it for every job</button><span class="small muted">Replaces the choices below.</span></div></section>`;
   }
   return checked + quickCard + JOBS.map(roleCard).join('') + fallbackCard();
@@ -536,8 +540,10 @@ async function quickSetup() {
   const el = document.getElementById('quick-engine');
   const engine = el.value;
   const p = picked('quick', { engine, model: firstModel(engine, '') });
-  if (engine !== 'claude' && !p.model.trim()) return refuse('quick', 'Pick a model, or type its name.');
-  const cmds = JOBS.flatMap(([, table, , , , claude]) => routeArgs(table, engine, engine === 'claude' ? claude : p.model.trim()));
+  const model = p.model.trim();
+  const mix = engine === 'claude' && !model && !p.other;
+  if (!mix && !model) return refuse('quick', 'Pick a model, or type its name.');
+  const cmds = JOBS.flatMap(([, table, , , , claude]) => routeArgs(table, engine, mix ? claude : model));
   SU.pick = {};
   if (await saveAll('quick', cmds)) resetRows();
 }
@@ -840,7 +846,7 @@ document.addEventListener('change', async (ev) => {
       Object.assign(p, { model: el.value, other: true });
     } else if (d.part === 'engine') {
       const job = JOBS.find((j) => `role-${j[1]}` === d.pick);
-      Object.assign(p, { engine: el.value, model: firstModel(el.value, job ? job[5] : 'opus'), other: false });
+      Object.assign(p, { engine: el.value, model: firstModel(el.value, job ? job[5] : d.pick === 'quick' ? '' : 'opus'), other: false });
     } else if (d.part === 'model') {
       p.other = el.value === '*other';
       p.model = p.other ? '' : el.value;

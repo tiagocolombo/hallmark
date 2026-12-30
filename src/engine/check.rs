@@ -465,22 +465,41 @@ fn saved(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Claude Code has no command that lists its models. The aliases come first:
+/// each is the latest of its kind. Then every active model, read from
+/// Anthropic's models page on 2026-12-29.
+const CLAUDE_MODELS: &[(&str, &str)] = &[
+    ("opus", "Latest Opus: strongest for hard work"),
+    ("sonnet", "Latest Sonnet: good all-round, costs less"),
+    ("haiku", "Latest Haiku: fastest and cheapest"),
+    ("fable", "Latest Fable: most capable, costs the most"),
+    ("claude-opus-5-6", "Opus 5.6"),
+    ("claude-opus-5-5", "Opus 5.5"),
+    ("claude-opus-5", "Opus 5"),
+    ("claude-opus-4-8", "Opus 4.8"),
+    ("claude-opus-4-7", "Opus 4.7"),
+    ("claude-opus-4-6", "Opus 4.6"),
+    ("claude-sonnet-5-6", "Sonnet 5.6"),
+    ("claude-sonnet-5-5", "Sonnet 5.5"),
+    ("claude-sonnet-5", "Sonnet 5"),
+    ("claude-sonnet-4-6", "Sonnet 4.6"),
+    ("claude-haiku-5-5", "Haiku 5.5"),
+    ("claude-fable-5-2", "Fable 5.2"),
+    ("claude-fable-5-1", "Fable 5.1"),
+    ("claude-fable-5", "Fable 5"),
+];
+
 fn models(tool: Tool, path: &Path) -> Vec<ModelChoice> {
     let ok = |args: &[&str]| ask(path, args).filter(|a| a.ok).map(|a| a.out);
     match tool {
-        // Aliases: each is the latest of its kind.
-        Tool::Claude => [
-            ("opus", "Opus: strongest for hard work"),
-            ("sonnet", "Sonnet: good all-round, costs less"),
-            ("haiku", "Haiku: fastest and cheapest"),
-            ("fable", "Fable: most capable, costs the most"),
-        ]
-        .into_iter()
-        .map(|(id, label)| ModelChoice {
-            id: id.into(),
-            label: label.into(),
-        })
-        .collect(),
+        Tool::Claude => CLAUDE_MODELS
+            .iter()
+            .copied()
+            .map(|(id, label)| ModelChoice {
+                id: id.into(),
+                label: label.into(),
+            })
+            .collect(),
         Tool::Antigravity => ok(&["models"]).map(|o| agy_models(&o)).unwrap_or_default(),
         Tool::Codex => ok(&["debug", "models"])
             .map(|o| codex_models(&o))
@@ -660,6 +679,41 @@ mod tests {
         let oc = opencode_models("Loading\nanthropic/claude\nsee https://x.y/z\n");
         assert_eq!(oc.len(), 1);
         assert_eq!(oc[0].id, "anthropic/claude");
+    }
+
+    #[test]
+    fn claude_models_list_latest_aliases_then_priced_versions() {
+        let list = models(Tool::Claude, Path::new(""));
+        let aliases = ["opus", "sonnet", "haiku", "fable"];
+        assert!(list.len() > aliases.len());
+        for (choice, alias) in list.iter().zip(aliases) {
+            assert_eq!(choice.id, alias);
+            assert!(
+                choice.label.starts_with("Latest "),
+                "{}: {:?}",
+                choice.id,
+                choice.label
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for choice in &list {
+            assert!(seen.insert(choice.id.as_str()), "duplicate {}", choice.id);
+        }
+        for id in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ] {
+            assert!(seen.contains(id), "missing {id}");
+        }
+        for choice in &list[aliases.len()..] {
+            assert!(
+                crate::usage::price(&choice.id).is_some(),
+                "no price for {}",
+                choice.id
+            );
+        }
     }
 
     #[test]

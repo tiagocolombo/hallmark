@@ -1424,6 +1424,64 @@ global.hall = async (args) => {{
   SU.entries = [{{ key: 'roles.review.effort', value: 'high', source: 'repo' }}];
   assert(roleCard(reviewer).includes('Automatic'));
 
+  // 8a. A job, and one AI for every job, can use an exact Claude model.
+  SU.checks[0].models = [{{ id: 'opus', label: 'Latest Opus' }}, {{ id: 'claude-opus-5-6', label: 'Opus 5.6' }}];
+  SU.entries.push({{ key: 'engines.fallback', value: [], default: [], source: 'default', kind: 'list' }});
+  global.hall = async (args) => {{ calls.push(args); return {{ reply: {{}} }}; }};
+  const pick = (where, part, value) => change({{ pick: where, part }}, {{ value }});
+  const wrote = () => took().filter((c) => c[1] === 'set').map((c) => `${{c[2]}} ${{c[4]}}`);
+  const reviewCard = roleCard(reviewer);
+  assert(reviewCard.includes('Opus 5.6'));
+  assert(!reviewCard.includes('Recommended mix'));
+  took();
+  await pick('role-review', 'model', 'claude-opus-5-6');
+  assert.deepEqual(wrote(), ['roles.review.model claude:claude-opus-5-6']);
+  // Fallback picker defaults Claude to opus, omits Recommended mix, and can add an exact model.
+  await pick('fallback', 'engine', 'claude');
+  assert.equal(SU.pick.fallback.model, 'opus');
+  const fbHtml = fallbackCard();
+  assert(fbHtml.includes('Opus 5.6'));
+  assert(!fbHtml.includes('Recommended mix'));
+  took();
+  await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fbAdd: '' }} }}) }} }});
+  assert.deepEqual(wrote(), ['engines.fallback ["claude:opus"]']);
+  await pick('fallback', 'engine', 'claude');
+  await pick('fallback', 'model', 'claude-opus-5-6');
+  took();
+  await fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fbAdd: '' }} }}) }} }});
+  assert.deepEqual(wrote(), ['engines.fallback ["claude:claude-opus-5-6"]']);
+  const quickPick = async (model) => {{
+    SU.checks = [{{ name: 'claude', title: 'Claude Code', kind: 'cli', state: 'ready', access: 'read+write', models: [{{ id: 'claude-opus-5-6', label: 'Opus 5.6' }}] }}];
+    SU.pick = {{}};
+    SU.err = {{}};
+    domById['quick-engine'] = {{ value: 'claude' }};
+    await pick('quick', 'engine', 'claude');
+    assert(rolesStep().includes('Recommended mix'));
+    if (model) await pick('quick', 'model', model);
+    took();
+    await quickSetup();
+    return wrote();
+  }};
+  const mix = await quickPick('');
+  assert(mix.includes('roles.review.model claude:opus') && mix.includes('roles.fix.model claude:sonnet'), String(mix));
+  const all = await quickPick('claude-opus-5-6');
+  assert.equal(all.length, JOBS.length);
+  assert(all.every((c) => c.endsWith(' claude:claude-opus-5-6')), String(all));
+  assert.deepEqual(await quickPick('*other'), []);
+  assert(SU.err.quick);
+  // Non-Claude quick picker never offers Recommended mix and refuses when no model is picked.
+  SU.checks = [{{ name: 'gemini', title: 'Gemini CLI', kind: 'cli', state: 'ready', access: 'read+write', models: [] }}];
+  SU.pick = {{}};
+  SU.err = {{}};
+  domById['quick-engine'] = {{ value: 'gemini' }};
+  assert(!rolesStep().includes('Recommended mix'));
+  took();
+  await quickSetup();
+  assert.deepEqual(wrote(), []);
+  assert(SU.err.quick);
+  SU.pick = {{}};
+  SU.err = {{}};
+
   // 8b. A card says what the engine has of Hallmark; its button sets it up
   // and asks again, and a failure is shown on the card.
   SU.checks = [integrationCard('outdated', 'calls a different hall binary')];
