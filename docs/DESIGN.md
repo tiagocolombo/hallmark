@@ -700,6 +700,9 @@ non-`claude` fixer engine are not confined.
 - commits, and records which findings each commit fixes;
 - runs the tests related to its fix and the quick gates; the checks after it
   run every gate in full, once per round (ADR 0095);
+- checks its whole diff since the last review once, in the same run, before it
+  submits: tests for what changed, the same mistake elsewhere, docs and rules
+  (ADR 0114);
 - can dispute a finding with a reason, including one that asks for evidence
   only a merge can give;
 - submits what it fixed even when other findings stay open (ADR 0107);

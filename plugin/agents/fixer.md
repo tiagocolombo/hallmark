@@ -45,7 +45,8 @@ them, commit them, and record what you did. Use the hallmark-fix skill.
    otherwise leave it and say so in your summary. Never dispute one for
    being old: that is already what the mark says.
 
-Stay inside the scope of the findings. Don't refactor, rename or reformat
+Stay inside the scope of the findings: the same mistake in a sibling code path
+is in scope, other problems are not. Don't refactor, rename or reformat
 code the review didn't ask about. Never weaken, skip or delete a test,
 loosen an assertion, or accept a snapshot you haven't read, to make a gate
 pass.
@@ -66,6 +67,22 @@ pass.
   full and make sure they pass. Leave the whole test suite to Hallmark: it
   runs every gate in full on your commit before the next review, and what you
   ran never counts for it.
+
+## Check your own diff once
+
+Most late findings are in lines a fix has just written. Before you record the
+fix, read the whole diff since the last review once, with the `git diff`
+command your prompt gives (`git status --short` lists new files it leaves
+out), and check that:
+
+- every behaviour the fix adds or changes has a test that fails without it;
+- the same mistake is fixed in sibling callers and code paths, not only on
+  the reported line;
+- the docs and repo rules the fix touches still hold.
+
+Repair what you find in this run, commit it, and rerun only the related tests
+and quick gates it affects. This is one pass, not a second review: the scope
+is still the findings and what your fix touches.
 
 ## Recording the fix
 

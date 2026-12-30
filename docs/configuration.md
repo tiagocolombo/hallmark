@@ -417,7 +417,7 @@ and follow it at once.
 | `update` | those of `ship`, plus `{pr}` (the PR's URL) and `{pr_head}` (the commit the PR's head was at when the item took it over or last shipped; or the branch's head on `origin` when this item hallmarked that commit, as after an update that pushed and then failed, ADR 0042) |
 | `review_comment` | `{pr}` (the PR's URL) `{review_file}` `{branch}` `{id}` `{base}` |
 | `merge.command` | `{pr}` (the PR's URL) `{pr_head}` (the hallmarked head) `{branch}` `{base}` `{id}` `{title}` |
-| `fixer` | `{id}` `{worktree}` `{findings_file}` (JSON from `hall findings`; `left_uncommitted` names files an earlier run left to finish) |
+| `fixer` | `{id}` `{worktree}` `{findings_file}` (JSON from `hall findings`; `left_uncommitted` names files an earlier run left to finish; `self_check` is what to check before submitting, on the diff from the commit in `diff_from`) |
 
 Commands run through `sh -c` on macOS and Linux and `cmd /C` on Windows.
 

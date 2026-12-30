@@ -74,6 +74,11 @@ pub struct FixBrief {
     /// finish and commit.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_uncommitted: Vec<String>,
+    /// The commit the engine's own check of its diff starts from: the last
+    /// reviewed one, or the branch's fork point (ADR 0114).
+    pub diff_from: String,
+    /// What to check in that diff before submitting.
+    pub self_check: String,
 }
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
@@ -233,6 +238,7 @@ fn run_external(
     let file = dir.join(format!("fix-r{}.json", item.round));
     let out_file = PathBuf::from(format!("{}.out", file.display()));
     let _ = std::fs::remove_file(&out_file);
+    let from = diff_from(repo, item);
     let brief = FixBrief {
         item: ItemView::from(item),
         round: item.round,
@@ -243,6 +249,8 @@ fn run_external(
         report_file: crate::paths::display(&out_file),
         said: crate::words::pending(events, "fixer").map(|w| w.section),
         left_uncommitted: left,
+        self_check: self_check(&from),
+        diff_from: from,
     };
     std::fs::write(&file, serde_json::to_string_pretty(&brief)?)?;
     let cmd = crate::commands::new::fill_shell(
@@ -803,6 +811,45 @@ fn finding_block(t: &Tracked) -> String {
     s
 }
 
+/// Where the fixer's check of its own diff starts (ADR 0114): the last
+/// reviewed commit, so fixes no review has seen yet are in it. Without one in
+/// the branch's history (no review yet, or a rewritten branch), the fork point
+/// from the base, as the reviewer computes it.
+fn diff_from(repo: &Repo, item: &Item) -> String {
+    let wt = Path::new(&item.worktree);
+    let in_history = |sha: &String| git::ok(wt, &["merge-base", "--is-ancestor", sha, "HEAD"]);
+    item.reviewed_sha
+        .clone()
+        .filter(in_history)
+        .or_else(|| {
+            let head = git::run(wt, &["rev-parse", "HEAD"]).ok()?;
+            let base = crate::assayer::base::Base::resolve(repo, &item.base).ok()?;
+            Some(crate::assayer::prompt::fork_point(
+                repo, item, &base.sha, &head,
+            ))
+            .filter(in_history)
+        })
+        // Still the fixer's own uncommitted edits, when git can't tell more.
+        .unwrap_or_else(|| "HEAD".into())
+}
+
+/// The fixer's check of its own diff before it submits (ADR 0114). The diff
+/// is against the working tree, so it reads the same whether the fixer commits
+/// or Hallmark commits for it.
+fn self_check(from: &str) -> String {
+    format!(
+        "Check your whole diff once, in this run, before you submit: \
+         `git diff {from}` shows every change no review has seen, uncommitted edits \
+         included, and `git status --short` lists new files it leaves out. Check that:\n\
+         \x20  - every behaviour the fix adds or changes has a test that fails without it;\n\
+         \x20  - the same mistake is fixed in sibling callers and code paths, not only on \
+         the reported line;\n\
+         \x20  - the docs and repo rules the fix touches still hold.\n\
+         \x20  Repair what you find, the same way as the other fixes and in this run. Leave \
+         alone what the fix and the findings don't concern."
+    )
+}
+
 /// The rest of the prompt: the repo's skill, extensions, and the closing steps.
 fn prompt_end(
     repo: &Repo,
@@ -855,13 +902,15 @@ fn prompt_end(
         ));
     }
     s.push_str(&format!(
-        "3. Record the fix: `hall fixed <ids you fixed> --item {id}` (or `hall fixed --item {id}` \
+        "3. {}\n\
+         4. Record the fix: `hall fixed <ids you fixed> --item {id}` (or `hall fixed --item {id}` \
          if you only fixed failing checks). Dispute a finding only with \
          a concrete reason: `hall fixed --dispute <id> --reason \"…\" --item {id}`.\n\
-         4. Return the fix report: summary, fixed, disputed.\n\n\
+         5. Return the fix report: summary, fixed, disputed.\n\n\
          Never push, never open a PR, never run `hall ready`: you can't approve, only the next \
          review can. Hallmark notes may say this item is in the review loop and not to edit it: \
-         that is for development sessions. You are the loop's fixer.\n"
+         that is for development sessions. You are the loop's fixer.\n",
+        self_check(&diff_from(repo, item))
     ));
     s
 }
@@ -1018,6 +1067,25 @@ mod tests {
         let r = request(&events).unwrap();
         assert!(r.contains("Added scope: Cap retries at 6"), "{r}");
         assert!(r.contains("- stops after 6 attempts"), "{r}");
+    }
+
+    #[test]
+    fn the_skill_and_the_agent_describe_the_prompts_self_check() {
+        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let prompt = flat(&self_check("abc"));
+        for file in ["skills/hallmark-fix/SKILL.md", "agents/fixer.md"] {
+            let text = flat(crate::plugin::file(file));
+            for s in [
+                "every behaviour the fix adds or changes has a test that fails without it",
+                "the same mistake is fixed in sibling callers and code paths, not only on \
+                 the reported line",
+                "the docs and repo rules the fix touches still hold",
+                "`git status --short` lists new files it leaves out",
+            ] {
+                assert!(prompt.contains(s), "{s} in {prompt}");
+                assert!(text.contains(s), "{s} in {file}");
+            }
+        }
     }
 
     #[test]

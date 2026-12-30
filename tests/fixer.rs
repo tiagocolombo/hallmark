@@ -310,6 +310,118 @@ fn the_fixer_commits_and_records_the_fix_itself() {
     assert_eq!(step["progress"], "idle");
 }
 
+/// The fixer's check of its own diff (ADR 0114), as `text` gives it: the
+/// diff's start and the three things to check.
+fn assert_self_check(text: &str, from: &str) {
+    assert!(text.contains(&format!("`git diff {from}`")), "{text}");
+    for s in [
+        "Check your whole diff once, in this run, before you submit",
+        "`git status --short` lists new files",
+        "has a test that fails without it",
+        "the same mistake is fixed in sibling callers and code paths",
+        "the docs and repo rules the fix touches still hold",
+    ] {
+        assert!(text.contains(s), "{s} in {text}");
+    }
+}
+
+/// Runs one fixer pass that commits a change, and returns its prompt.
+fn fix_prompt(env: &Env) -> String {
+    let script = env.script(json!([{
+        "role": "fixer",
+        "files": {"retry.rs": "fn retry() { lock(); deliver(); /* more */ }\n"},
+        "run": ["git add -A", "git commit -qm \"fix it\""],
+        "structured": {"summary": "Fixed.", "fixed": [], "disputed": []}
+    }]));
+    let step = fixer_pass(env, &script);
+    assert_eq!(step["progress"], "worked", "{step}");
+    let calls = env.fake_calls();
+    assert_eq!(calls.len(), 1, "the self-check adds no model run");
+    calls[0]["prompt"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_fixer_checks_its_diff_from_the_last_reviewed_commit() {
+    use hallmark::event::{Body, CheckRun};
+    let env = Env::initialized();
+    let (id, wt, reviewed) = fixing_item(&env, "Retry webhooks");
+    // A fix that no review saw: its checks failed.
+    commit_file(&wt, "retry.rs", "fn retry() { lock(); deliver(); }\n");
+    let r = env.hall(&wt, &["fixed", "F1"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let unreviewed = r.json["sha"].as_str().unwrap().to_string();
+    append(
+        &env,
+        &id,
+        "assayer",
+        Body::Checks {
+            sha: unreviewed.clone(),
+            round: 2,
+            passed: false,
+            runs: vec![CheckRun {
+                command: "cargo test".into(),
+                exit_code: 101,
+                duration_ms: 100,
+                log: None,
+                cached: false,
+            }],
+        },
+    );
+    let prompt = fix_prompt(&env);
+    assert_self_check(&prompt, &reviewed);
+    assert!(!prompt.contains(&format!("git diff {unreviewed}")));
+    // Before the step that records the fix.
+    assert!(
+        prompt.find("3. Check your whole diff").unwrap()
+            < prompt.find("4. Record the fix").unwrap()
+    );
+}
+
+#[test]
+fn without_a_reviewed_commit_the_fixer_checks_from_the_fork_point() {
+    // The checks failed before any review.
+    let env = Env::initialized();
+    let fork = git(&env.repo, &["rev-parse", "main"]);
+    failing_checks_item(&env, "Retry webhooks");
+    // The base moved on since: its tip isn't in the branch's history.
+    commit_file(&env.repo, "other.rs", "fn other() {}\n");
+    assert_self_check(&fix_prompt(&env), &fork);
+
+    // The branch was rewritten since the review.
+    let env = Env::initialized();
+    let fork = git(&env.repo, &["rev-parse", "main"]);
+    let (_, wt, reviewed) = fixing_item(&env, "Retry webhooks");
+    git(&wt, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    let prompt = fix_prompt(&env);
+    assert_self_check(&prompt, &fork);
+    assert!(!prompt.contains(&format!("git diff {reviewed}")));
+}
+
+#[test]
+fn engines_that_hallmark_commits_for_get_the_self_check_too() {
+    for engine in ["codex", "antigravity"] {
+        let env = Env::initialized();
+        set_config(&env, "roles.fix.engine", &format!(r#""{engine}""#));
+        let (id, _, reviewed) = fixing_item(&env, "Scoped fix");
+        let script = env.script(json!([{
+            "role": "fixer", "files": {"retry.rs": "fn retry() { lock(); deliver(); }\n"},
+            "structured": {"complete": true, "files": ["retry.rs"],
+                "summary": "fix: lock before delivery", "fixed": ["F1"], "disputed": []}
+        }]));
+        let step = fixer_pass(&env, &script);
+        assert_eq!(state(&env, &id), "checks", "{engine}: {step}");
+        let calls = env.fake_calls();
+        assert_eq!(calls.len(), 1, "{engine}");
+        let prompt = calls[0]["prompt"].as_str().unwrap();
+        assert_self_check(prompt, &reviewed);
+        // The step itself asks for no commit: Hallmark makes it.
+        let check = &prompt[prompt.find("3. Check your whole diff").unwrap()
+            ..prompt.find("4. Record the fix").unwrap()];
+        assert!(check.contains("uncommitted edits included"), "{check}");
+        assert!(!check.contains("commit it"), "{check}");
+    }
+}
+
 #[test]
 fn the_script_submits_from_the_fix_report() {
     let env = Env::initialized();
@@ -465,7 +577,7 @@ fn an_external_engine_runs_in_the_worktree() {
             "git commit -q --allow-empty -m \"fix F1 by the engine\" && {hall} fixed F1 --item {{id}}"
         )),
     );
-    let (id, _, _) = fixing_item(&env, "Retry webhooks");
+    let (id, _, reviewed) = fixing_item(&env, "Retry webhooks");
     let script = env.script(json!([]));
     let step = fixer_pass(&env, &script);
     assert_eq!(step["progress"], "worked", "{step}");
@@ -485,6 +597,8 @@ fn an_external_engine_runs_in_the_worktree() {
     .unwrap();
     assert_eq!(brief["round"], 1);
     assert_eq!(brief["findings"][0]["id"], "F1");
+    assert_eq!(brief["diff_from"], reviewed.as_str());
+    assert_self_check(brief["self_check"].as_str().unwrap(), &reviewed);
     assert!(
         brief["report_file"]
             .as_str()

@@ -174,7 +174,9 @@ From the replay in the design page:
 4. **10:04** You say ready. `hall ready` freezes the commit and queues it.
 5. **10:09** The checks fail, so no review tokens are spent. The fixer adds
    tests. It runs only the tests related to its fix; the checks then run
-   every gate in full again.
+   every gate in full again. Before it submits, it checks its own diff since
+   the last review once
+   ([ADR 0114](decisions/0114-the-fixer-checks-its-own-diff.md)).
 6. **10:24** The principal engineer finds a blocker and a major. The fixer
    addresses both.
 7. **10:46** The review approves, and the commit gets its hallmark.

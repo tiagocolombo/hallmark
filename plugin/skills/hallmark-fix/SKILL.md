@@ -51,7 +51,20 @@ only the next review settles findings.
    Hallmark then runs every gate in full on your commit, before the next
    review. Your own runs never count for it. Leave nothing uncommitted.
 
-5. **Record the fix.**
+5. **Check your own diff once.** Run the `git diff` command your prompt gives:
+   it starts at the last reviewed commit (or where the branch left its base)
+   and includes uncommitted edits. `git status --short` lists new files it
+   leaves out. Check that:
+   - every behaviour the fix adds or changes has a test that fails without it;
+   - the same mistake is fixed in sibling callers and code paths, not only on
+     the reported line;
+   - the docs and repo rules the fix touches still hold.
+
+   Repair what you find in this run, commit it, and rerun only the related
+   tests and quick gates it affects. One pass is enough, and problems the fix
+   and the findings don't concern stay out of scope.
+
+6. **Record the fix.**
 
    ```
    hall fixed F1 F2 --item <id>                      # findings the commits fix
@@ -63,7 +76,7 @@ only the next review settles findings.
    The item goes back to checks, then review, as round N+1. Repeating the
    same `hall fixed` is safe.
 
-6. **Return the fix report**: `summary`, `fixed`, `disputed`.
+7. **Return the fix report**: `summary`, `fixed`, `disputed`.
 
 The next review checks that each fixed correctness or evidence finding now
 has a test that fails without the fix. A fix without one stays open.
