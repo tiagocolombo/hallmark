@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.87](https://github.com/tiagocolombo/hallmark/compare/v0.3.86...v0.3.87) - 2026-12-30
+
+### Added
+
+- Choose the exact Claude model in Settings ([#334](https://github.com/tiagocolombo/hallmark/pull/334))
+
 ## [0.3.86](https://github.com/tiagocolombo/hallmark/compare/v0.3.85...v0.3.86) - 2026-12-30
 
 ### Added
