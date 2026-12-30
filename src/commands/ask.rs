@@ -165,13 +165,24 @@ pub fn answer(cwd: &Path, a: AnswerArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
     let ix = repo.index()?;
-    let q = ix.question(&a.qid)?.ok_or_else(|| {
+    let mut q = ix.question(&a.qid)?.ok_or_else(|| {
         HallError::new(
             ErrorCode::QuestionNotFound,
             format!("no question {}", a.qid),
         )
         .next(["hall inbox"])
     })?;
+    // Only advertise a manual Claude resume for a Claude session. The
+    // worker reads the original session and engine from the journal.
+    if q.session.is_some() {
+        let events = match q.item {
+            Some(id) => repo.hall.read_item(id)?,
+            None => repo.hall.read(&repo.hall.repo_events())?,
+        };
+        if crate::resume::origin(&q, &events) != crate::harness::Harness::Claude {
+            q.session = None;
+        }
+    }
     // The same words again change nothing, even once the plan that asked has
     // been planned again.
     if q.answer.as_deref() == Some(a.answer.trim()) {

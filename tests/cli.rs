@@ -55,7 +55,13 @@ fn init_is_idempotent_and_never_overwrites() {
         .collect();
     assert_eq!(
         created,
-        [".hallmark.toml", ".hallmark/review.md", "CLAUDE.md"]
+        [
+            ".hallmark.toml",
+            ".hallmark/review.md",
+            "CLAUDE.md",
+            "AGENTS.md",
+            "GEMINI.md"
+        ]
     );
 
     let second = env.hall(&env.repo, &["init"]);
@@ -76,19 +82,36 @@ fn init_is_idempotent_and_never_overwrites() {
 }
 
 #[test]
-fn init_prefers_agents_md_when_it_is_the_only_one() {
+fn init_preserves_existing_instructions_and_refreshes_all_three_files() {
     let env = Env::new();
     std::fs::write(env.repo.join("AGENTS.md"), "# Agents\n").unwrap();
     env.hall(&env.repo, &["init", "--capture", "ask", "--base", "trunk"]);
-    assert!(!env.repo.join("CLAUDE.md").exists());
-    assert!(
-        std::fs::read_to_string(env.repo.join("AGENTS.md"))
-            .unwrap()
-            .contains("## Hallmark")
-    );
+    assert!(env.repo.join("CLAUDE.md").exists());
+    let agents = std::fs::read_to_string(env.repo.join("AGENTS.md")).unwrap();
+    assert!(agents.starts_with("# Agents\n") && agents.contains("## Hallmark"));
+    for file in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
+        let path = env.repo.join(file);
+        let old = "before\n<!-- hallmark:start -->\nold\n<!-- hallmark:end -->\nafter\n";
+        std::fs::write(&path, old).unwrap();
+        assert_eq!(env.hall(&env.repo, &["init"]).code, 0);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.starts_with("before\n") && text.ends_with("after\n"));
+        assert_eq!(text.matches("hallmark:start").count(), 1);
+        assert_eq!(text.matches("hallmark:end").count(), 1);
+        assert!(text.contains("## Hallmark") && !text.contains("\nold\n"));
+    }
     let toml = std::fs::read_to_string(env.repo.join(".hallmark.toml")).unwrap();
     assert!(toml.contains("mode = \"ask\""));
     assert!(toml.contains("base     = \"trunk\""));
+}
+
+#[test]
+fn init_leaves_unreadable_instructions_intact() {
+    let env = Env::new();
+    let file = env.repo.join("GEMINI.md");
+    std::fs::write(&file, [0xff]).unwrap();
+    assert_ne!(env.hall(&env.repo, &["init"]).code, 0);
+    assert_eq!(std::fs::read(file).unwrap(), [0xff]);
 }
 
 /// Off a terminal nothing is asked, and `--defaults` says so explicitly:

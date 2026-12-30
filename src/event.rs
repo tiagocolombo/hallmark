@@ -20,7 +20,7 @@ pub struct Event {
     pub actor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
-    /// The Claude Code session, when one was involved.
+    /// The coding session, when one was involved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(flatten)]
@@ -371,7 +371,7 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         defaulted: bool,
     },
-    /// The answer was sent to the asking session (`claude -p --resume`).
+    /// The asking engine received the answer.
     AnswerDelivered {
         qid: String,
     },
@@ -379,10 +379,16 @@ pub enum Body {
     /// resume that session.
     QuestionSession {
         qid: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<crate::harness::Harness>,
     },
-    /// Claude Code's Notification hook: a session needs you.
+    /// A session needs you: a coding tool's notification, or an answer
+    /// Hallmark couldn't take to it.
     Notification {
         message: String,
+        /// The session's tool, when it isn't Claude Code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<crate::harness::Harness>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notification_type: Option<String>,
     },
@@ -899,7 +905,7 @@ impl Body {
                 };
                 format!("answer {qid}{how} · \"{}\"", c(answer, 60))
             }
-            Body::QuestionSession { qid } => format!("question {qid} linked to its session"),
+            Body::QuestionSession { qid, .. } => format!("question {qid} linked to its session"),
             Body::Notification { message, .. } => {
                 format!("session waiting · {}", c(message, 60))
             }

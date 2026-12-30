@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::InitArgs;
 use crate::config::{self, CaptureMode, Config};
-use crate::error::Result;
+use crate::error::{HallError, Result};
 use crate::index::Index;
 use crate::output::{Mode, Render, Response};
 use crate::paths;
@@ -113,6 +113,24 @@ pub fn init(cwd: &Path, a: InitArgs, mode: Mode) -> Result<Response> {
     set_up(cwd, a, mode, true)
 }
 
+pub(super) fn adoption_command(created: &[String]) -> String {
+    adoption_hint(created, cfg!(windows))
+}
+
+fn adoption_hint(created: &[String], windows: bool) -> String {
+    // Neither cmd nor PowerShell treats arbitrary double-quoted paths literally.
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    if windows && created.iter().any(|p| !p.chars().all(safe)) {
+        return "Stage the listed files manually and commit them to adopt Hallmark.".into();
+    }
+    let paths = created
+        .iter()
+        .map(|p| super::new::shell_quote(p))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("git --literal-pathspecs add -- {paths} && git commit -m \"Adopt Hallmark\"")
+}
+
 /// [`init`], with the choice of leaving the registry alone: `hall project`
 /// writes its own entry once everything else has worked.
 pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<Response> {
@@ -173,26 +191,30 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     }
 
     if !a.no_claude_md {
-        let mut targets: Vec<&str> = Vec::new();
-        let has_claude = root.join("CLAUDE.md").is_file();
-        let has_agents = root.join("AGENTS.md").is_file();
-        if has_claude && has_agents {
-            targets.push("CLAUDE.md");
-            targets.push("AGENTS.md");
-        } else if !has_claude && has_agents {
-            targets.push("AGENTS.md");
-        } else {
-            targets.push("CLAUDE.md");
-        }
-        for target in targets {
-            let path = root.join(target);
-            let before = fs::read_to_string(&path).unwrap_or_default();
-            let after = upsert_section(&before);
+        // Two of these names can be one file, through a link.
+        let mut seen = std::collections::HashSet::new();
+        let real_root = dunce::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
+            let path = crate::integrations::check_path(&root, &root.join(name))?;
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            // The file that changes is the one to commit, not the link.
+            let target = path
+                .strip_prefix(&real_root)
+                .map_or_else(|_| name.to_string(), paths::display);
+            let before = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e.into()),
+            };
+            let after =
+                upsert_section(&before).map_err(|e| HallError::usage(format!("{target} {e}")))?;
             if after == before {
-                unchanged.push(target.into());
+                unchanged.push(target);
             } else {
-                fs::write(&path, after)?;
-                created.push(target.into());
+                crate::integrations::write_atomic(&path, &after)?;
+                created.push(target);
             }
         }
     }
@@ -223,10 +245,7 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     };
     let mut next = Vec::new();
     if !created.is_empty() {
-        next.push(format!(
-            "git add {} && git commit -m \"Adopt Hallmark\"",
-            created.join(" ")
-        ));
+        next.push(adoption_command(&created));
     }
     for r in &refused {
         next.push(format!("hall config set {r}"));
@@ -281,15 +300,30 @@ fn write_initial(
 }
 
 /// Adds or refreshes the Hallmark section between its markers.
-pub fn upsert_section(text: &str) -> String {
-    let block = format!("{MARK_START}\n{CLAUDE_SECTION}\n{MARK_END}");
-    if let (Some(s), Some(e)) = (text.find(MARK_START), text.find(MARK_END))
-        && s < e
-    {
-        return format!("{}{block}{}", &text[..s], &text[e + MARK_END.len()..]);
+pub fn upsert_section(text: &str) -> std::result::Result<String, String> {
+    upsert(text, CLAUDE_SECTION)
+}
+
+/// [`upsert_section`] with another `body`.
+pub fn upsert(text: &str, body: &str) -> std::result::Result<String, String> {
+    let block = format!("{MARK_START}\n{body}\n{MARK_END}");
+    let mut starts = text.match_indices(MARK_START);
+    let mut ends = text.match_indices(MARK_END);
+    match (starts.next(), ends.next()) {
+        (None, None) => {}
+        (Some((s, _)), Some((e, _)))
+            if s < e && starts.next().is_none() && ends.next().is_none() =>
+        {
+            return Ok(format!(
+                "{}{block}{}",
+                &text[..s],
+                &text[e + MARK_END.len()..]
+            ));
+        }
+        _ => return Err("has unmatched, reversed or duplicate Hallmark markers".into()),
     }
     if text.trim().is_empty() {
-        return format!("{block}\n");
+        return Ok(format!("{block}\n"));
     }
     let sep = if text.ends_with("\n\n") {
         ""
@@ -298,7 +332,7 @@ pub fn upsert_section(text: &str) -> String {
     } else {
         "\n\n"
     };
-    format!("{text}{sep}{block}\n")
+    Ok(format!("{text}{sep}{block}\n"))
 }
 
 /// The project registry (`<user data dir>/hallmark/repos.json`, ADR 0080):
@@ -507,14 +541,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_adoption_omits_unsafe_commands() {
+        let hint = adoption_hint(&["team $(Get-Date).md".into()], true);
+        assert!(!hint.contains("Get-Date"));
+        assert!(!hint.contains("git commit"));
+    }
+
+    #[test]
     fn section_is_added_once_and_refreshed() {
-        let once = upsert_section("# Repo\n\nRules.\n");
+        let once = upsert_section("# Repo\n\nRules.\n").unwrap();
         assert!(once.starts_with("# Repo\n\nRules.\n\n<!-- hallmark:start -->"));
-        assert_eq!(upsert_section(&once), once);
+        assert_eq!(upsert_section(&once).unwrap(), once);
         let stale = once.replace("Never push", "Push freely");
-        assert_eq!(upsert_section(&stale), once);
+        assert_eq!(upsert_section(&stale).unwrap(), once);
         assert_eq!(
-            upsert_section(""),
+            upsert_section("").unwrap(),
             format!("{MARK_START}\n{CLAUDE_SECTION}\n{MARK_END}\n")
         );
     }

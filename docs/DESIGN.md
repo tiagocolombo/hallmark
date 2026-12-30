@@ -62,7 +62,7 @@ Windows:
   127.0.0.1 whose every call is a hall command (ADR 0052). Welcome makes the
   first project and plans it there, in one background run of `hall project
   new` whose request is kept in `<user data dir>/welcome` (ADR 0100).
-- Its subcommands serve agents, Claude Code hooks and the daemon.
+- Its subcommands serve agents, the coding tools' hooks and the daemon.
 
 ## Vocabulary
 
@@ -310,13 +310,21 @@ From most explicit to the one that can't be skipped:
    or "what's in review?".
 3. **The `SessionStart` hook.** It injects the item's context, or how to start
    one.
-4. **A short Hallmark section in CLAUDE.md or AGENTS.md.** `hall init` writes it
-   between `<!-- hallmark:start -->` and `<!-- hallmark:end -->`.
+4. **A short Hallmark section in CLAUDE.md, AGENTS.md and GEMINI.md.**
+   `hall init` writes it between `<!-- hallmark:start -->` and
+   `<!-- hallmark:end -->`. It follows symbolic links within the checkout,
+   updating each shared target once. It refuses links outside the checkout
+   and leaves files with unpaired markers unchanged.
 5. **The edit gate.** This is the guarantee.
 
 ## Hooks
 
 Each hook runs `hall hook <event>`, never a shell script, so Windows works.
+
+The events below have Claude Code's names. The other engines' events map to the
+same ones, and `hall hook` reads and answers in each engine's protocol
+([ADR 0108](decisions/0108-hallmark-in-every-engine.md)). Each engine registers
+only the events it has; `hall setup <engine>` installs them.
 
 - `hall setup claude` writes the absolute path of the `hall` binary into the
   installed `hooks.json`.
@@ -386,9 +394,9 @@ $ echo $?
 | Command | Does |
 | --- | --- |
 | `hall` | The terminal app on a TTY, or Welcome in `hall web` before the first project (ADR 0100); JSON status otherwise. |
-| `hall init [--defaults] [--capture] [--base] [--no-claude-md]` | Creates the journal directory. Writes `.hallmark.toml` from detected gates, a stub `.hallmark/review.md`, and the CLAUDE.md section. Registers the repo. On a terminal, a repo without `.hallmark.toml` is first asked about every setting, or to skip (ADR 0055); `--defaults` doesn't ask. |
-| `hall doctor` | Checks git, gh, the plugin, the hooks, the repo, Claude and every configured engine (CLI, custom adapter and API provider; API providers over the network, without a model run). Each failed check names its fix. |
-| `hall setup claude [--dry-run]` | Installs the Claude Code plugin at user level. |
+| `hall init [--defaults] [--capture] [--base] [--no-claude-md]` | Creates the journal directory. Writes `.hallmark.toml` from detected gates, a stub `.hallmark/review.md`, and the CLAUDE.md, AGENTS.md and GEMINI.md sections. Registers the repo. On a terminal, a repo without `.hallmark.toml` is first asked about every setting, or to skip (ADR 0055); `--defaults` doesn't ask. |
+| `hall doctor` | Checks git, gh, the repo, Claude and every configured engine (CLI, custom adapter and API provider; API providers over the network, without a model run), and each installed engine's hooks, skills and MCP. Each failed check names its fix. |
+| `hall setup <engine> [--dry-run]` | Installs Hallmark in `claude`, `antigravity`, `codex`, `gemini` or `opencode` at user level. Plain `hall setup` does each installed one. |
 | `hall new [<request>] [--title] [--issue <n>] [--open] [--branch]` | Creates an item, its branch and its worktree. `--open` starts Claude there. |
 | `hall adopt [--title] [--pr] [--base]` | Turns the current branch and worktree, or an open PR (`--pr`, Hallmark's or not), into an item that updates that PR. On the branch of a shipped item whose PR is still open, reopens the item (`closed → development`). `--base` stacks it on another branch (ADR 0029). |
 | `hall status [<id>] [--all\|--open]` | Lists items by state, or shows one item in detail. |
@@ -401,11 +409,11 @@ $ echo $?
 | `hall retry [<id>] --reason [--tokens <n>]` | Allows an escalated item one more round, or releases a held item. When it was stopped over uncommitted changes, those files, as they are then, go to the next run (ADR 0105). A budget hold also grants that item another `per_item` (or `--tokens`); the budget is unchanged. |
 | `hall propose-ready [<id>] --summary [--why] [--how] [--tested] [--revert] [--ask]` | The agent says the work is done: straight to review when nothing is left to confirm, else (or with `--ask`) it waits for you. The flags are the PR description's What, Why, How, Testing and How to revert (ADR 0039, 0057). An item with acceptance criteria is refused (`USAGE`, exit 2) until `--tested` says how each is met (ADR 0068). Refused like `ready` while a rebase is pending and the branch isn't on its base (ADR 0043). |
 | `hall ask <q> [--item] [--options] [--default] [--wait] [--session]` | Records a question. |
-| `hall answer <qid> <answer>` | Records the answer; the daemon resumes the asking session with it. |
+| `hall answer <qid> <answer>` | Records the answer and resumes the asking session for Claude Code and Antigravity. Gemini CLI and OpenCode restart with the request and answer only in the item's separate worktree in this repository on its recorded branch. Otherwise, and always for Codex, the inbox asks you to pass the answer to the session. |
 | `hall usage [--by item\|room\|role\|model\|day] [--since] [--item]` | Shows tokens and list-price cost. |
 | `hall reindex` | Rebuilds the SQLite index from the journals. |
 | `hall help --json`, `hall schema <cmd>` | Self-description for agents. |
-| `hall hook <event>` | The entry point for Claude Code hooks. |
+| `hall hook <event> [--engine <name>]` | The entry point for the hooks of Claude Code, Antigravity, Codex, Gemini CLI and OpenCode. |
 
 ### Stages 2 and 3
 

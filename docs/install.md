@@ -85,17 +85,18 @@ That one command does every step and reports each one; it is safe to repeat:
    `~/.cargo/bin` on a machine whose Rust comes from Nix), setup links it into
    `~/.local/bin` if that is on PATH, or tells you the line to add to your
    shell profile. `hall doctor` checks it too.
-2. **The Claude Code plugin** (skills, agents, hooks, schemas), written into
+2. **The Claude Code plugin** (skills, agents, hooks, schemas and MCP), written into
    Hallmark's data directory and installed at user level through a local
    marketplace, with hook commands that use the absolute path of this `hall`.
+   Hallmark also sets up each [other engine](#coding-engines) it finds.
 3. **The status line**: `statusLine` in `~/.claude/settings.json` points at
    `hall statusline`. The rest of the file is kept as it was. A status line of
    your own is kept too: that step is skipped and `--force` replaces it.
    `CLAUDE_CONFIG_DIR` is honored.
 4. **The repo** (`hall init`): `.hallmark.toml` from the gates it detects and
-   your answers, a stub `.hallmark/review.md`, a CLAUDE.md section, and the
-   journal. It tells you what to commit (`git add .hallmark.toml .hallmark/
-   CLAUDE.md && git commit -m "Adopt Hallmark"`).
+   your answers, a stub `.hallmark/review.md`, the journal and a marked
+   Hallmark section in `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`. It keeps
+   your other instructions and tells you which files to commit.
 5. **Your user config**, `<user data dir>/hallmark/config.toml`, with the
    defaults, if you have none yet.
 6. **The daemon**, started now and registered to start at login, with the
@@ -153,6 +154,25 @@ Restart Claude Code so it loads the plugin.
 
 **In Hallmark's own repository**, `rig install` does all of it: it runs
 `cargo install --path . --locked` and then `hall setup` from the installed copy.
+
+### Coding engines
+
+Open **Settings → AI engines** in `hall web` to check hooks, plugin and
+skills, and MCP for each engine. **Set up Hallmark** installs or repairs
+that engine and refreshes its status. Checking uses no model tokens.
+From a terminal, `hall doctor` lists repairs for installed or configured
+engines. Add `--dry-run` to any setup command to preview its changes.
+
+| Command | User-level files |
+| --- | --- |
+| `hall setup claude` | Claude Code plugin in Hallmark's local marketplace |
+| `hall setup antigravity` | Plugin under `~/.gemini/config/plugins/hallmark` with rules, skills, hooks and MCP |
+| `hall setup codex` | `config.toml`, `hooks.json`, `AGENTS.md` and skills in `$CODEX_HOME` or `~/.codex` |
+| `hall setup gemini` | Extension under `~/.gemini/extensions/hallmark` with `GEMINI.md`, skills, hooks and MCP |
+| `hall setup opencode` | `opencode.json`, instructions, skills and `plugins/hallmark.js` under `~/.config/opencode` |
+
+Restart the engine to load the changes. In Codex, use `/hooks` to trust
+the hooks. If you move `hall`, rerun setup to refresh the absolute paths.
 
 ## Upgrading
 
@@ -253,4 +273,4 @@ the daemon when it runs an older `hall`. Then restart Claude Code.
 - If `hall` lives under a path with spaces, setup quotes it in the hook and
   status line commands.
 - `hall daemon start --at-login` registers the daemon with Task Scheduler.
-- Moving `hall.exe` means rerunning `hall setup claude`.
+- Moving `hall.exe` means rerunning `hall setup`.

@@ -325,7 +325,12 @@ impl Render for InboxOut {
                     .collect();
                 format!("  {}", letters.join("  "))
             };
-            let qid = e.qid.clone().map(|q| format!("{q} ")).unwrap_or_default();
+            let qid = e
+                .qid
+                .as_deref()
+                .filter(|q| !e.text.starts_with(&format!("{q} ")))
+                .map(|q| format!("{q} "))
+                .unwrap_or_default();
             // A shipped hold can end with a conflict notice after a long
             // command error. Keep both visible.
             let width = match e.kind.as_str() {
@@ -594,9 +599,30 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
             let qid = entry.qid.clone().unwrap_or_default();
             let q = ix.question(&qid)?;
             let plan = crate::plans::asker(&repo.hall, &qid);
-            let then = match plan {
-                Some(_) => "its story is planned again once the plan's questions are answered",
-                None => "the asking agent resumes with it",
+            let delivery = q.as_ref().map(|q| {
+                let events = match q.item {
+                    Some(id) => repo.hall.read_item(id).unwrap_or_default(),
+                    None => repo.hall.read(&repo.hall.repo_events()).unwrap_or_default(),
+                };
+                let engine = crate::resume::origin(q, &events);
+                (engine, crate::resume::delivery(repo, engine, item.as_ref()))
+            });
+            let then = match (&plan, &delivery) {
+                (Some(_), _) => {
+                    "its story is planned again once the plan's questions are answered".to_string()
+                }
+                (None, Some((_, crate::resume::Delivery::Resume)) | None) => {
+                    "the asking agent resumes with it".to_string()
+                }
+                (None, Some((engine, crate::resume::Delivery::Restart(_)))) => {
+                    format!("a new {} run starts with it", engine.label())
+                }
+                (None, Some((engine, crate::resume::Delivery::HandBack))) => {
+                    format!(
+                        "the answer is left in the inbox for your {} session",
+                        engine.label()
+                    )
+                }
             };
             let mut ev = vec![format!("question: {}", entry.text)];
             let mut acts = Vec::new();
@@ -624,17 +650,32 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                     None => format!("default: {d}, recommended; nothing is used until you answer"),
                 });
             }
-            let why = match plan {
-                Some((id, title)) => format!(
+            let why = match (plan, delivery) {
+                (Some((id, title)), _) => format!(
                     "The Product Manager asked before writing criteria: {id}'s story \"{title}\" \
                      waits for your answer, and so does what comes after it."
                 ),
-                None => "An agent asked you this and waits for the answer; its session resumes once you answer.".into(),
+                (None, Some((_, crate::resume::Delivery::Resume)) | None) => {
+                    "An agent asked you this and waits for the answer; its session resumes once you answer."
+                        .into()
+                }
+                (None, Some((engine, crate::resume::Delivery::Restart(_)))) => format!(
+                    "A {} session asked you this and waits for the answer; a new {} run starts \
+                     with the request and your answer once you answer.",
+                    engine.label(),
+                    engine.label()
+                ),
+                (None, Some((engine, crate::resume::Delivery::HandBack))) => format!(
+                    "A {} session asked you this and waits for the answer; no run starts \
+                     automatically—pass the answer to your {} session once you answer.",
+                    engine.label(),
+                    engine.label()
+                ),
             };
             (why, ev, acts)
         }
         "session_waiting" => (
-            "A Claude Code session waits for you: a permission prompt, or a reply.".into(),
+            "A coding session waits for you: a permission prompt, or a reply.".into(),
             vec![],
             entry
                 .answer_with

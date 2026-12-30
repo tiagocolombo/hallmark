@@ -109,8 +109,11 @@ hall setup
 claude
 ```
 
-`hall setup` installs the Claude Code plugin, configures the repository,
-starts the review daemon and runs `hall doctor`. It is safe to run again.
+`hall setup` installs the Claude Code plugin and sets up any Antigravity,
+Codex, Gemini CLI and OpenCode installations it finds. It configures the
+repository, starts the review daemon and runs `hall doctor`. It is safe to
+run again. In the web app, **Settings → AI engines** checks and installs
+Hallmark for one engine at a time.
 The first time, it offers to go through every setting with you (gates, how
 work ships, models, budgets, tools and notifications), each with its default,
 or to skip for now. `hall setup --interactive` asks again, and `hall config`
