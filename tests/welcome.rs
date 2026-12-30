@@ -569,18 +569,32 @@ fn applying_a_plan_through_the_web_runs_once_even_concurrently() {
 #[test]
 fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     let env = env();
+    let smoke = if cfg!(windows) {
+        "tests\\smoke.test.cmd"
+    } else {
+        "sh tests/smoke.test.sh"
+    };
+    let config = format!(
+        "base = \"main\"\nbuilder = true\ngates = [{}]\n\n[sandbox]\ndomains = []\n",
+        json!(smoke)
+    );
     let mut steps = questioned(&[]);
     steps.as_array_mut().unwrap().extend([
         json!({"role": "architect", "structured": {
-            "stack": "HTML", "note": "A static recipe site."
+            "stack": "HTML", "note": "A static recipe site.", "registries": []
         }}),
         json!({
             "role": "builder",
-            "files": {"app.txt": "hello\n"},
+            "files": {
+                "app.txt": "hello\n",
+                "tests/smoke.test.sh": "git grep -q hello -- app.txt && echo ok 1 - app\n",
+                "tests/smoke.test.cmd": "@git grep -q hello -- app.txt && echo ok 1 - app\n",
+                ".hallmark.toml": config,
+            },
             "run": [
-                "git add app.txt",
+                "git add -A",
                 "git commit -qm \"feat: start the app\"",
-                "{hall} propose-ready --summary Built. --tested \"It starts.\""
+                "{hall} propose-ready --allow-foundation-gates --summary Built. --tested \"It starts.\""
             ]
         }),
         json!({"role": "reviewer", "structured": {
