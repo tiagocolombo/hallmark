@@ -290,7 +290,7 @@ pub fn score(case: &Case, a: &Answer) -> Score {
 }
 
 /// Lower case, without backticks, with runs of whitespace as one space.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     s.to_lowercase()
         .replace('`', "")
         .split_whitespace()
@@ -298,18 +298,23 @@ fn plain(s: &str) -> String {
         .join(" ")
 }
 
-/// The made-up project on disk, removed when dropped.
-struct Project(PathBuf);
+/// A folder in the temp dir, such as the made-up project's, removed when
+/// dropped.
+pub(crate) struct Project(pub(crate) PathBuf);
 
 impl Project {
-    fn create(files: &std::collections::BTreeMap<String, String>) -> Result<Project> {
+    pub(crate) fn empty(kind: &str) -> Result<Project> {
         let root = std::env::temp_dir().join(format!(
-            "hallmark-eval-{}-{}",
+            "hallmark-{kind}-{}-{}",
             std::process::id(),
             jiff::Timestamp::now().as_microsecond()
         ));
         std::fs::create_dir(&root)?;
-        let p = Project(crate::paths::normalize(&root));
+        Ok(Project(crate::paths::normalize(&root)))
+    }
+
+    fn create(files: &std::collections::BTreeMap<String, String>) -> Result<Project> {
+        let p = Project::empty("eval")?;
         for (rel, text) in files {
             let f = p.0.join(rel);
             if let Some(d) = f.parent() {

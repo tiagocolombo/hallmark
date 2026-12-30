@@ -1,0 +1,50 @@
+{
+  "steps": [
+    {
+      "role": "pm",
+      "cost_usd": 0.02,
+      "structured": {
+        "stories": [
+          {
+            "request": "Anyone in the family can add a recipe",
+            "title": "Add a recipe and find it again",
+            "criteria": [
+              "A recipe has a title, ingredients and steps, and is still there after a restart",
+              "The front page lists every recipe by title"
+            ],
+            "priority": "now", "duplicate_of": "", "reason": "The rest needs a recipe",
+            "question": "", "options": [], "default": ""
+          },
+          {
+            "request": "Share one by link with a friend who has no account",
+            "title": "Share a recipe by link",
+            "criteria": [
+              "Each recipe has a link that opens it without an account",
+              "The link shows that recipe and no other"
+            ],
+            "priority": "next", "duplicate_of": "", "reason": "It builds on a recipe",
+            "question": "", "options": [], "default": ""
+          }
+        ]
+      }
+    },
+    {
+      "role": "intake",
+      "cost_usd": 0.03,
+      "structured": {
+        "decisions": [
+          {
+            "stories": [2], "decision": "new", "target": "", "after": [],
+            "paths": [], "estimate_lines": 200, "approach": "Keep one file per recipe",
+            "reason": "The first thing the family can use"
+          },
+          {
+            "stories": [3], "decision": "new", "target": "", "after": ["D1"],
+            "paths": [], "estimate_lines": 80, "approach": "An address nobody can guess",
+            "reason": "It shows a recipe the story before it keeps"
+          }
+        ]
+      }
+    }
+  ]
+}

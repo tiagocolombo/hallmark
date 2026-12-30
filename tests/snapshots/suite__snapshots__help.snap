@@ -1773,6 +1773,21 @@ expression: v
       "usage": "hall eval [OPTIONS] [IDS]..."
     },
     {
+      "about": "Benchmark the factory: run a scenario, from an idea to an applied plan, in a throwaway project, and report the checks it passes, its cost, its time and how often a person had to step in. For now only on the fake runner (HALL_RUNNER=fake:<script.json>)",
+      "args": [
+        {
+          "help": "The scenario to run (default: the first, idea-to-story)",
+          "name": "scenario",
+          "required": false,
+          "syntax": "--scenario <scenario>",
+          "takes_value": true
+        }
+      ],
+      "name": "bench",
+      "schema": "hall schema bench",
+      "usage": "hall bench [OPTIONS]"
+    },
+    {
       "about": "The merge queue: every open shipped PR in the order the merger merges them, and why each one waits",
       "args": [],
       "name": "queue",
