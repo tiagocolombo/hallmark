@@ -126,7 +126,7 @@ impl Server {
                 let Ok(mut s) = s else { break };
                 let mut r = BufReader::new(s.try_clone().unwrap());
                 let mut line = String::new();
-                if r.read_line(&mut line).is_err() {
+                if r.read_line(&mut line).unwrap_or(0) == 0 {
                     continue;
                 }
                 let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
@@ -890,6 +890,11 @@ fn a_question_goes_to_the_desktop_and_the_phone_then_reminds_then_stops() {
         "idle"
     );
     assert!(ntfy.requests().is_empty());
+    // Two TCP probes without HTTP requests must leave just the one reminder.
+    let addr = ntfy.url.strip_prefix("http://").unwrap();
+    for _ in 0..2 {
+        drop(std::net::TcpStream::connect(addr).unwrap());
+    }
     // A reminder after two hours.
     tick("2026-10-09T12:00:00+02:00");
     let reqs = ntfy.requests();
