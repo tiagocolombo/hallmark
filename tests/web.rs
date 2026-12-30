@@ -1043,6 +1043,36 @@ assert.equal(laneModelBadge('Checks'), '');
     );
 }
 
+/// Settings explains the sandbox: what it covers and doesn't, every
+/// `[sandbox]` key in plain words with hall's own default, and a warning on
+/// what loosens it. `only_a_sandboxed_claude_builds_a_foundation`
+/// (architect.rs) checks what it says of a new project's first item.
+#[test]
+fn settings_explain_the_sandbox() {
+    let env = Env::initialized();
+    let list = || env.hall(&env.repo, &["config", "list"]).json;
+    let defaults = list();
+    // As the page saves them.
+    for (key, value) in [
+        ("mode", "off"),
+        ("allow_write", r#"["~/.cache/nix"]"#),
+        ("domains", r#"["crates.io", "static.crates.io"]"#),
+        ("local_binding", "false"),
+    ] {
+        let key = format!("sandbox.{key}");
+        let r = env.hall(&env.repo, &["config", "set", &key, "--", value]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+    }
+    let replies = env.root.join("sandbox.json");
+    let text = json!({ "defaults": defaults, "changed": list() }).to_string();
+    std::fs::write(&replies, text).unwrap();
+    crate::welcome::run_node(&["tests/sandbox_settings.js", &crate::common::p(&replies)]);
+
+    // The section the page links to.
+    let docs = include_str!("../docs/configuration.md");
+    assert!(docs.lines().any(|l| l == "## The sandbox"));
+}
+
 /// ADR 0104: every key named in the setup wizard exists in `hall config list`,
 /// `hall web` exposes `engines roles`/`engines check` and `/settings.js`, and
 /// settings autosave without per-setting Save buttons.

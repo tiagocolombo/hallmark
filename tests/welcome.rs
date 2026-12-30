@@ -680,7 +680,7 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     assert!(r["reply"]["accepted"]["at"].is_string(), "{r}");
 }
 
-fn run_node(args: &[&str]) {
+pub fn run_node(args: &[&str]) {
     let result = std::process::Command::new("node").args(args).output();
     if let Err(e) = &result
         && e.kind() == std::io::ErrorKind::NotFound

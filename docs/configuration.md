@@ -22,7 +22,10 @@ You never need to edit the TOML by hand
   offers the same list, or a mix that suits each job. Every setting
   saves automatically on change, blur or Enter (Escape restores the saved
   value, clearing a field returns it to the default, and invalid values stay
-  visible with a plain message without touching the file).
+  visible with a plain message without touching the file). The automation step
+  explains [the sandbox](#the-sandbox): what it covers and doesn't, and each
+  `[sandbox]` setting in plain words with its default, with a warning on the
+  ones that loosen it.
 - The terminal setup wizard asks about every setting, section by section, each with
   its default: Enter keeps it, `-` goes back to the default, `?` explains it.
   It runs on a terminal when Hallmark is first set up: `hall init` in a repo
