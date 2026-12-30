@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.93](https://github.com/tiagocolombo/hallmark/compare/v0.3.92...v0.3.93) - 2026-12-30
+
+### Fixed
+
+- The daemon comes back by itself after an update or a broken login service ([#345](https://github.com/tiagocolombo/hallmark/pull/345))
+
 ## [0.3.92](https://github.com/tiagocolombo/hallmark/compare/v0.3.91...v0.3.92) - 2026-12-30
 
 ### Fixed
