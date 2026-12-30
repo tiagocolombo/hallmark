@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.89](https://github.com/tiagocolombo/hallmark/compare/v0.3.88...v0.3.89) - 2026-12-30
+
+### Added
+
+- Add `hall bench`, from an idea to an applied plan ([#338](https://github.com/tiagocolombo/hallmark/pull/338))
+
 ## [0.3.88](https://github.com/tiagocolombo/hallmark/compare/v0.3.87...v0.3.88) - 2026-12-30
 
 ### Added
