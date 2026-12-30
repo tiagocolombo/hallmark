@@ -644,9 +644,6 @@ impl Index {
                                 } else {
                                     a.push(format!("hall pull-back {}", item.id));
                                 }
-                                if let Some(c) = crate::architect::consent_command(&h.reason) {
-                                    a.insert(0, c.to_string());
-                                }
                                 a
                             },
                             notice: false,

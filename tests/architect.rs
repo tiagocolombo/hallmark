@@ -47,6 +47,13 @@ impl Project {
             dir,
             wt: PathBuf::new(),
         };
+        // Native Windows has no sandbox in `auto`, so no foundation is built.
+        if cfg!(windows) {
+            let path = project.dir.join(".hallmark.toml");
+            let text = std::fs::read_to_string(path).unwrap();
+            let text = format!("{text}\n[sandbox]\nmode = \"required\"\n");
+            crate::common::commit_file(&project.dir, ".hallmark.toml", &text);
+        }
         project.wt = project.start("H-0001");
         project
     }
@@ -142,13 +149,10 @@ fn foundation_config(gates: &[&str], domains: &[&str]) -> String {
         .map(|x| format!("\"{x}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let caches = if domains.contains(&"registry.npmjs.org") {
-        format!(
-            "allow_write = [\"~/.npm\"]\nallow_read = {}\n",
-            allow_read_with(&["~/.npm"])
-        )
+    let caches = if domains.is_empty() {
+        ""
     } else {
-        String::new()
+        "private_caches = true\n"
     };
     format!(
         "base = \"main\"\nbuilder = true\ngates = [{g}]\n\n\
@@ -157,11 +161,11 @@ fn foundation_config(gates: &[&str], domains: &[&str]) -> String {
     )
 }
 
-/// The default `allow_read` and `more`, as TOML.
-fn allow_read_with(more: &[&str]) -> Value {
-    let mut all = hallmark::config::Sandbox::default().allow_read;
-    all.extend(more.iter().map(|p| p.to_string()));
-    json!(all)
+/// Where a run's npm downloads to, when it isn't the person's own cache.
+fn npm_cache(call: &Value) -> Option<String> {
+    let env = call["env"].as_array()?;
+    let var = env.iter().find(|v| v[0] == "npm_config_cache")?;
+    Some(var[1].as_str()?.to_string())
 }
 
 const SMOKE: &str = if cfg!(windows) {
@@ -193,7 +197,7 @@ fn builds_with(gates: &[&str], domains: &[&str]) -> Value {
         "run": [
             "git add -A",
             "git commit -qm \"feat: scaffold\"",
-            "{hall} propose-ready --allow-foundation-gates --summary Set-up. --tested \"it starts and tests pass\"",
+            "{hall} propose-ready --summary Set-up. --tested \"it starts and tests pass\"",
         ],
     })
 }
@@ -202,25 +206,25 @@ fn builds() -> Value {
     builds_with(&[SMOKE], &["registry.npmjs.org"])
 }
 
-/// What the pass that ran `builds*` did. No Builder is confined on Windows,
-/// so there the foundation is held and a person passes the flag.
-fn reviewed(project: &Project, did: &[String]) {
-    if !cfg!(windows) {
-        assert!(did[0].contains("built and sent to review"), "{did:?}");
-        return;
+/// What the pass that ran `builds*` did.
+fn reviewed(did: &[String]) {
+    assert!(did[0].contains("built and sent to review"), "{did:?}");
+}
+
+/// `hall propose-ready` as the foundation's Builder runs it in its sandbox.
+fn propose(project: &Project) -> Reply {
+    let mut cmd = project.env.cmd(&project.wt);
+    cmd.env("HALL_ACTOR", "builder")
+        .env("HALL_HEADLESS", "1")
+        .env("HALL_FOUNDATION_GATES", "1")
+        .args(["propose-ready", "--summary", "App", "--tested", "smoke"]);
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    Reply {
+        code: out.status.code().unwrap(),
+        json: serde_json::from_str(&stdout).unwrap_or_default(),
+        stdout,
     }
-    assert!(did[0].contains("held"), "{did:?}");
-    ok(project.env.hall(
-        &project.wt,
-        &[
-            "propose-ready",
-            "--allow-foundation-gates",
-            "--summary",
-            "Set-up.",
-            "--tested",
-            "it starts and tests pass",
-        ],
-    ));
 }
 
 fn approve() -> Value {
@@ -290,7 +294,7 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
     // The Builder gets the stack note, the scaffold rules and the registries,
     // and the Architect doesn't run again.
     let did = project.passes(json!([builds()]), 1);
-    reviewed(&project, &did);
+    reviewed(&did);
     let bcall = &project.calls("builder")[0];
     assert_confined(bcall);
     let prompt = bcall["prompt"].as_str().unwrap();
@@ -315,20 +319,17 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
         .iter()
         .map(|t| t.as_str().unwrap())
         .collect();
-    assert!(tools.contains(&"Bash"), "{tools:?}");
-    if !cfg!(windows) {
-        assert!(prompt.contains("--allow-foundation-gates"));
-        assert_eq!(
-            run_settings(bcall)["sandbox"]["network"]["allowedDomains"],
-            json!(["registry.npmjs.org"])
-        );
-        let files = &run_settings(bcall)["sandbox"]["filesystem"];
-        for list in ["allowWrite", "allowRead"] {
-            let paths = files[list].as_array().unwrap();
-            assert!(paths.contains(&json!("~/.npm")), "{list}: {files}");
-        }
-        assert!(prompt.contains("allow_write = [\"~/.npm\"]"), "{prompt}");
-    }
+    // The stack's own commands, never bare `Bash` (ADR 0109).
+    assert!(!tools.contains(&"Bash"), "{tools:?}");
+    assert!(tools.contains(&"Bash(npm create:*)"), "{tools:?}");
+    let sandbox = &run_settings(bcall)["sandbox"];
+    assert_eq!(
+        sandbox["network"]["allowedDomains"],
+        json!(["registry.npmjs.org"])
+    );
+    // Packages go to the item's own folder, never a shared cache.
+    assert_eq!(sandbox["filesystem"]["allowWrite"], json!([]));
+    assert!(npm_cache(bcall).unwrap().ends_with("/hall-cache/npm"));
     assert_eq!(project.calls("architect").len(), 1);
 }
 
@@ -394,40 +395,8 @@ fn a_root_project_can_have_nested_manifests() {
         }
         let cfg = foundation_config(&["echo ok 1 - project"], &registries);
         crate::common::commit_file(wt, ".hallmark.toml", &cfg);
-        let args = [
-            "propose-ready",
-            "--allow-foundation-gates",
-            "--summary",
-            "App",
-            "--tested",
-            "smoke",
-        ];
-        ok(project.env.hall(wt, &args));
+        ok(propose(&project));
     }
-}
-
-#[test]
-fn gates_never_run_at_a_commit_other_than_the_inspected_one() {
-    let project = Project::new("Family recipes");
-    project.passes(json!([picks_with("No dependencies", &[])]), 1);
-    let wt = &project.wt;
-    crate::common::commit_file(wt, "Makefile", "all:");
-    crate::common::commit_file(wt, "tests/smoke.test.txt", "x");
-    let cfg = foundation_config(&["echo ran > marker"], &[]);
-    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
-    let inspected = git(wt, &["rev-parse", "HEAD"]);
-    // Another session commits after the consent was given.
-    crate::common::commit_file(wt, "other", "changed");
-
-    let repo = hallmark::repo::Repo::discover(wt).unwrap();
-    let item = repo.hall.load_item(hallmark::item::ItemId(1)).unwrap();
-    let e = hallmark::architect::check_foundation(&repo, &item, true, Some(&inspected));
-    let message = e.unwrap_err().message;
-    assert!(
-        message.contains("before its foundation gates ran"),
-        "{message}"
-    );
-    assert!(!wt.join("marker").exists());
 }
 
 #[test]
@@ -459,12 +428,7 @@ fn a_builder_retry_does_not_pay_for_the_architect_again() {
                 json!(["crates.io", "index.crates.io", "static.crates.io"])
             );
             let files = &run_settings(c)["sandbox"]["filesystem"];
-            for list in ["allowWrite", "allowRead"] {
-                let paths = files[list].as_array().unwrap();
-                for cache in ["~/.cargo/registry", "~/.cargo/git"] {
-                    assert!(paths.contains(&json!(cache)), "{list}: {files}");
-                }
-            }
+            assert_eq!(files["allowWrite"], json!([]));
         }
     }
 }
@@ -496,214 +460,87 @@ fn an_architect_that_gives_no_stack_is_tried_once_more_then_held() {
     }
 }
 
+/// Only Claude Code's sandbox limits the hosts a generator reaches, so no
+/// other engine, and no run without that sandbox, builds a foundation.
 #[test]
-fn foundation_registries_require_consent_for_codex() {
-    for primary in [true, false] {
-        let project = Project::new("Family recipes");
-        project.passes(json!([picks("Node")]), 1);
-        let config = if primary {
-            "roles.build.engine = 'codex'"
-        } else {
-            "roles.build.fallback = ['codex:gpt-5']"
-        };
-        std::fs::write(
-            project.dir.join(".hallmark.toml"),
-            format!("base = 'main'\nbuilder = true\n{config}\n"),
-        )
-        .unwrap();
-        let steps = json!([
-            {"role": "builder", "fail": "rate_limit"},
-            {"role": "builder", "result": "Unexpected fallback"}
-        ]);
-        project.passes(steps, 1);
-        if primary {
-            assert!(project.calls("builder").is_empty());
-            let held = &project.events("held")[0];
-            let reason = held["reason"].as_str().unwrap();
-            assert!(reason.contains("allow_codex_foundation"));
-        } else {
-            assert_eq!(project.calls("builder").len(), 1);
-        }
-    }
-}
-
-#[test]
-fn foundation_gate_authorization_follows_each_builder_attempt() {
-    let confined = !cfg!(windows);
-    let fallback = "roles.build.fallback = ['codex:gpt-5']";
-    for (config, expected) in [
-        ("sandbox.mode = \"off\"", vec![false]),
-        (fallback, vec![confined, false]),
-        (
-            "roles.build.engine = 'codex'\nroles.build.fallback = ['claude:sonnet']",
-            vec![false, confined],
-        ),
+fn only_a_sandboxed_claude_builds_a_foundation() {
+    let custom = "roles.build.engine = 'mine'\n[engines.custom.mine]\ncommand = 'mine'";
+    for config in [
+        "sandbox.mode = 'off'",
+        "roles.build.engine = 'codex'",
+        "roles.build.engine = 'codex'\nroles.build.fallback = ['claude:sonnet']",
+        custom,
     ] {
         let project = Project::new("Family recipes");
         project.passes(json!([picks("Node")]), 1);
-        std::fs::write(
-            project.dir.join(".hallmark.toml"),
-            format!(
-                "base = 'main'\nbuilder = true\nsandbox.allow_codex_foundation = true\n{config}\n"
-            ),
-        )
-        .unwrap();
-        let mut steps = vec![];
-        if expected.len() > 1 {
-            steps.push(json!({"role": "builder", "fail": "rate_limit"}));
-        }
-        steps.push(json!({"role": "builder", "result": "Not yet."}));
-        project.passes(json!(steps), 1);
-        let calls = project.calls("builder");
-        assert_eq!(calls.len(), expected.len(), "{config}");
-        for (call, authorize) in calls.iter().zip(expected) {
-            let prompt = call["prompt"].as_str().unwrap();
-            assert!(prompt.contains("## Scaffolding the foundation"));
-            assert_eq!(prompt.contains("--allow-foundation-gates"), authorize);
-        }
+        let text = format!("base = 'main'\nbuilder = true\n{config}\n");
+        std::fs::write(project.dir.join(".hallmark.toml"), text).unwrap();
+        let did = project.passes(json!([builds()]), 2);
+        assert!(did[0].contains("held"), "{config}: {did:?}");
+        assert!(did[1].contains("idle"), "{config}: {did:?}");
+        assert!(project.calls("builder").is_empty(), "{config}");
+        let reason = project.events("held")[0]["reason"].to_string();
+        assert!(reason.contains("command sandbox"), "{reason}");
     }
 }
 
-/// An engine that runs `hall` itself, unmediated, is held for a person too.
 #[test]
-fn a_custom_engines_foundation_waits_for_a_person() {
+fn a_foundation_never_falls_back_to_another_engine() {
     let project = Project::new("Family recipes");
     project.passes(json!([picks("Node")]), 1);
-    let custom = "base = 'main'\nbuilder = true\nroles.build.engine = 'mine'\n\n\
-                  [engines.custom.mine]\ncommand = 'mine'\n";
-    std::fs::write(project.dir.join(".hallmark.toml"), custom).unwrap();
-    let mut build = builds_with(&[SMOKE], &["registry.npmjs.org"]);
-    build["run"][2] = json!("{hall} propose-ready --summary Set-up. --tested \"it starts\"");
-
-    let did = project.passes(json!([build]), 2);
-
-    assert!(did[0].contains("held"), "{did:?}");
+    let path = project.dir.join(".hallmark.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let fallback = "roles.build.fallback = ['codex:gpt-5']";
+    std::fs::write(path, format!("{fallback}\n{text}")).unwrap();
+    let steps = json!([
+        {"role": "builder", "fail": "rate_limit"},
+        {"role": "builder", "result": "Unexpected fallback"}
+    ]);
+    project.passes(steps, 1);
     assert_eq!(project.calls("builder").len(), 1);
-    assert!(project.events("run_failed").is_empty());
-    assert_eq!(project.events("held")[0]["kind"], "other");
 }
 
+/// Outside the Builder's sandbox nothing of the branch runs: the item waits
+/// for a person instead of going to review.
 #[test]
-fn foundation_gates_require_explicit_consent_on_the_host() {
-    let project = Project::new("Family recipes");
-    project.passes(json!([picks("Node")]), 1);
-    let settings = project.dir.join(".hallmark.toml");
-    let base = std::fs::read_to_string(&settings).unwrap();
-    let config = "roles.build.engine = 'codex'\nsandbox.allow_codex_foundation = true";
-    std::fs::write(settings, format!("{config}\n{base}")).unwrap();
-    let cfg = foundation_config(&[SMOKE, "echo ran > marker"], &["registry.npmjs.org"]);
-    let build = json!({
-        "role": "builder",
-        "files": {
-            "app.js": "main()",
-            "package.json": "{}",
-            "tests/smoke.test.sh": SMOKE_SCRIPT,
-            "tests/smoke.test.cmd": SMOKE_CMD,
-            ".hallmark.toml": format!("gates_timeout = \"0s\"\n{cfg}"),
-        },
-        "structured": {
-            "complete": true, "summary": "feat: scaffold $(Get-Date)", "tested": "test", "ask": false,
-            "files": ["app.js", "package.json", "tests/smoke.test.sh", "tests/smoke.test.cmd", ".hallmark.toml"]
-        }
-    });
-    let did = project.passes(json!([build]), 2);
-    assert!(did[0].contains("--allow-foundation-gates"), "{did:?}");
-    assert!(did[1].contains("idle"), "{did:?}");
-    assert_eq!(project.calls("builder").len(), 1);
-    assert!(project.events("run_failed").is_empty());
-    let held = &project.events("held")[0];
-    assert_eq!(held["kind"], "other");
-    let reason = held["reason"].as_str().unwrap();
-    assert!(reason.contains("Inspect"));
-    assert!(reason.contains("hall propose-ready H-0001 --allow-foundation-gates"));
-    let wt = &project.wt;
-    assert_eq!(git(wt, &["show", "HEAD:app.js"]), "main()");
-    assert!(!wt.join("marker").exists(), "{did:?}");
-    assert_eq!(project.state("H-0001"), "development");
-
-    // A plain CLI call must not authorize the same gate either.
-    let args = ["propose-ready", "--summary", "App", "--tested", "test"];
-    let r = project.env.hall(wt, &args);
-    assert!(!wt.join("marker").exists());
-    assert_eq!(r.json["error"]["code"], "GATE_DENIED");
-    assert_eq!(project.state("H-0001"), "development");
-    let head = git(wt, &["rev-parse", "HEAD"]);
-    let command = reason.split_once("run hall ").unwrap().1;
-    assert!(!command.contains("$(Get-Date)"));
-    let args: Vec<_> = command.split_whitespace().collect();
-    assert!(args.contains(&head.as_str()));
-    crate::common::commit_file(wt, "other", "changed");
-    assert_ne!(project.env.hall(wt, &args).code, 0);
-    assert!(!wt.join("marker").exists());
-    git(wt, &["reset", "--hard", &head]);
-    ok(project.env.hall(wt, &args));
-    assert!(wt.join("marker").exists());
-    assert_eq!(
-        project.events("proposed_ready")[0]["summary"],
-        "feat: scaffold $(Get-Date)"
-    );
-    assert_ne!(project.state("H-0001"), "development");
-}
-
-#[test]
-fn a_foundation_is_refused_without_the_stacks_package_cache() {
+fn foundation_gates_never_run_outside_the_sandbox() {
     let project = Project::new("Family recipes");
     project.passes(json!([picks("Node")]), 1);
     let wt = &project.wt;
     crate::common::commit_file(wt, "package.json", "{}");
-    crate::common::commit_file(wt, "app.test.js", "test()");
-    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
-    let both = format!("allow_read = {}", allow_read_with(&["~/.npm"]));
-    for (from, to, needle) in [
+    smoke(wt);
+    let cfg = foundation_config(&["echo ran > marker"], &["registry.npmjs.org"]);
+    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+    let args = ["propose-ready", "--summary", "App", "--tested", "smoke"];
+    let r = ok(project.env.hall(wt, &args));
+    assert!(!wt.join("marker").exists());
+    assert_eq!(project.state("H-0001"), "awaiting_you");
+    let note = r["note"].as_str().unwrap();
+    assert!(note.contains("did not run these"), "{note}");
+}
+
+#[test]
+fn a_foundation_must_keep_later_runs_out_of_your_caches_and_in_reach_of_toolchains() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    let wt = &project.wt;
+    crate::common::commit_file(wt, "package.json", "{}");
+    smoke(wt);
+    let cfg = foundation_config(&[SMOKE], &["registry.npmjs.org"]);
+    let line = "private_caches = true\n";
+    for (to, needle) in [
+        ("", "private_caches"),
         (
-            both.as_str(),
-            format!("allow_read = {}", allow_read_with(&[])),
-            "`~/.npm`",
-        ),
-        ("allow_write = [\"~/.npm\"]\n", String::new(), "`~/.npm`"),
-        (
-            both.as_str(),
-            "allow_read = [\"~/.npm\"]".into(),
+            "private_caches = true\nallow_read = [\"~/.npm\"]\n",
             "`~/.cargo/bin`",
         ),
     ] {
-        assert!(cfg.contains(from), "{cfg}");
-        crate::common::commit_file(wt, ".hallmark.toml", &cfg.replace(from, &to));
-        let args = ["propose-ready", "--summary", "App", "--tested", "test"];
-        let r = project.env.hall(wt, &args);
+        assert!(cfg.contains(line), "{cfg}");
+        crate::common::commit_file(wt, ".hallmark.toml", &cfg.replace(line, to));
+        let r = propose(&project);
         let message = r.json["error"]["message"].as_str().unwrap();
         assert!(message.contains(needle), "{message}");
     }
-}
-
-#[test]
-fn a_held_builder_is_not_told_the_consent_command() {
-    let project = Project::new("Family recipes");
-    project.passes(json!([picks("Node")]), 1);
-    let wt = &project.wt;
-    crate::common::commit_file(wt, "package.json", "{}");
-    crate::common::commit_file(wt, "app.test.js", "test()");
-    let cfg = foundation_config(&["git --version"], &["registry.npmjs.org"]);
-    crate::common::commit_file(wt, ".hallmark.toml", &cfg);
-    for changed in [true, false] {
-        let out = project
-            .env
-            .cmd(wt)
-            .env("HALL_ACTOR", "builder")
-            .env("HALL_HEADLESS", "1")
-            .env_remove("HALL_FOUNDATION_GATES")
-            .args(["propose-ready", "--summary", "App", "--tested", "test"])
-            .output()
-            .unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
-        assert!(out.status.success(), "{text}");
-        assert!(!text.contains("--allow-foundation-gates"), "{text}");
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["changed"], changed, "{text}");
-        let note = v["note"].as_str().unwrap();
-        assert!(note.contains("held for a person"), "{text}");
-    }
-    assert_eq!(project.events("held").len(), 1);
 }
 
 /// The Builder's `hall propose-ready` can't read the main checkout, so it
@@ -716,8 +553,8 @@ fn a_shorter_allow_read_holds_when_the_main_config_is_unreadable() {
     let short = "base = 'main'\nbuilder = true\nsandbox.allow_read = ['~/.cargo/bin']\n";
     std::fs::write(&settings, short).unwrap();
     let cfg = foundation_config(&[SMOKE], &["registry.npmjs.org"]).replace(
-        &format!("allow_read = {}", allow_read_with(&["~/.npm"])),
-        "allow_read = ['~/.cargo/bin', '~/.npm']",
+        "private_caches = true",
+        "private_caches = true\nallow_read = ['~/.cargo/bin']",
     );
     project.passes(json!([{"role": "builder", "result": "Not yet."}]), 1);
     let wt = &project.wt;
@@ -727,17 +564,7 @@ fn a_shorter_allow_read_holds_when_the_main_config_is_unreadable() {
     smoke(wt);
     std::fs::remove_file(settings).unwrap();
 
-    ok(project.env.hall(
-        wt,
-        &[
-            "propose-ready",
-            "--allow-foundation-gates",
-            "--summary",
-            "App",
-            "--tested",
-            "test",
-        ],
-    ));
+    ok(propose(&project));
 }
 
 #[test]
@@ -748,58 +575,15 @@ fn foundation_person_uses_the_current_main_allow_read() {
         2,
     );
     let cfg = foundation_config(&[SMOKE], &["registry.npmjs.org"]).replace(
-        &format!("allow_read = {}", allow_read_with(&["~/.npm"])),
-        "allow_read = ['~/.cargo/bin', '~/.npm']\ndeny_read = ['~/.sdkman']",
+        "private_caches = true",
+        "private_caches = true\nallow_read = ['~/.cargo/bin']\ndeny_read = ['~/.sdkman']",
     );
     std::fs::write(project.dir.join(".hallmark.toml"), &cfg).unwrap();
     let wt = &project.wt;
     crate::common::commit_file(wt, "package.json", "{}");
     crate::common::commit_file(wt, ".hallmark.toml", &cfg);
     smoke(wt);
-    ok(project.env.hall(
-        wt,
-        &[
-            "propose-ready",
-            "--allow-foundation-gates",
-            "--summary",
-            "App",
-            "--tested",
-            "test",
-        ],
-    ));
-}
-
-/// A Builder with no sandbox isn't told to pass the flag: it waits for a
-/// person, who is offered the command with the Builder's own words.
-#[test]
-fn an_unconfined_builders_foundation_waits_for_a_person() {
-    let project = Project::new("Family recipes");
-    project.passes(json!([picks("Node")]), 1);
-    let off = "base = 'main'\nbuilder = true\nsandbox.mode = 'off'\n";
-    std::fs::write(project.dir.join(".hallmark.toml"), off).unwrap();
-    let mut build = builds_with(&[SMOKE], &["registry.npmjs.org"]);
-    // The flag is ignored from this Builder, and a repeat changes nothing.
-    let propose = "{hall} propose-ready --allow-foundation-gates --summary Set-up. \
-                   --tested \"it's up\"";
-    build["run"][2] = json!(propose);
-    build["run"].as_array_mut().unwrap().push(json!(propose));
-
-    let did = project.passes(json!([build]), 2);
-
-    assert!(did[0].contains("held"), "{did:?}");
-    assert!(did[1].contains("idle"), "{did:?}");
-    assert_eq!(project.calls("builder").len(), 1);
-    assert!(project.events("run_failed").is_empty());
-    assert_eq!(project.state("H-0001"), "development");
-    assert_eq!(project.events("held").len(), 1);
-    let head = git(&project.wt, &["rev-parse", "HEAD"]);
-    let command =
-        format!("hall propose-ready H-0001 --allow-foundation-gates --foundation-head {head}");
-    let inbox = ok(project.env.hall(&project.dir, &["inbox"]));
-    assert_eq!(inbox["entries"][0]["answer_with"][0], command, "{inbox}");
-    let status = ok(project.env.hall(&project.dir, &["status", "H-0001"]));
-    let first = &status["now"]["actions"][0]["command"];
-    assert_eq!(*first, command, "{status}");
+    ok(propose(&project));
 }
 
 #[test]
@@ -843,17 +627,7 @@ fn foundation_accepts_inline_tests_and_explicitly_empty_registry_choices() {
         smoke(wt);
         let cfg = foundation_config(&[SMOKE], &[]);
         crate::common::commit_file(wt, ".hallmark.toml", &cfg);
-        ok(project.env.hall(
-            wt,
-            &[
-                "propose-ready",
-                "--allow-foundation-gates",
-                "--summary",
-                "App",
-                "--tested",
-                "smoke",
-            ],
-        ));
+        ok(propose(&project));
     }
 }
 
@@ -863,19 +637,7 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     project.passes(json!([picks("SvelteKit")]), 1);
     let wt = &project.wt;
 
-    let propose = || {
-        project.env.hall(
-            wt,
-            &[
-                "propose-ready",
-                "--allow-foundation-gates",
-                "--summary",
-                "Scaffolded the stack.",
-                "--tested",
-                "it starts and tests pass",
-            ],
-        )
-    };
+    let propose = || propose(&project);
     let refuse = |needle: &str| {
         let r = propose();
         assert_ne!(r.code, 0, "expected refusal for {needle}: {}", r.stdout);
@@ -1029,19 +791,7 @@ fn foundation_layout_ignores_ancillary_root_files_and_docs_and_allows_split_dirs
     project.passes(json!([picks("Node")]), 1);
     let wt = &project.wt;
 
-    let propose = || {
-        project.env.hall(
-            wt,
-            &[
-                "propose-ready",
-                "--allow-foundation-gates",
-                "--summary",
-                "Scaffolded the stack.",
-                "--tested",
-                "it starts and tests pass",
-            ],
-        )
-    };
+    let propose = || propose(&project);
     let refuse = |needle: &str| {
         let r = propose();
         assert_ne!(r.code, 0, "expected refusal for {needle}: {}", r.stdout);
@@ -1117,7 +867,7 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
     // Architect picks stack + registry; Builder scaffolds and proposes H-0001.
     project.passes(json!([picks_with("SvelteKit", &[reg])]), 1);
     let did = project.passes(json!([builds_with(&[gate], &[reg])]), 1);
-    reviewed(&project, &did);
+    reviewed(&did);
     assert_eq!(project.state("H-0001"), "checks");
 
     // Review approves H-0001 and local shipper merges it into `main`.
@@ -1181,9 +931,13 @@ fn after_foundation_merges_later_items_use_its_gates_and_registries() {
         );
         assert_eq!(
             run_settings(later)["sandbox"]["filesystem"]["allowWrite"],
-            json!(["~/.npm"])
+            json!([])
         );
     }
+    // It installs into a folder of its own, not the foundation's.
+    let cache = npm_cache(later).unwrap();
+    assert!(cache.ends_with("/hall-cache/npm"), "{cache}");
+    assert_ne!(Some(cache), npm_cache(&bcalls[0]));
 
     // Assayer checks H-0002 with the foundation's merged gate and catches the
     // regression (moving H-0002 to `fixing`).

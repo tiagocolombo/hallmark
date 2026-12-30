@@ -594,7 +594,7 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
             "run": [
                 "git add -A",
                 "git commit -qm \"feat: start the app\"",
-                "{hall} propose-ready --allow-foundation-gates --summary Built. --tested \"It starts.\""
+                "{hall} propose-ready --summary Built. --tested \"It starts.\""
             ]
         }),
         json!({"role": "reviewer", "structured": {
@@ -635,34 +635,21 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
     let id = r["reply"]["items"][0]["id"].as_str().unwrap().to_string();
 
+    // Native Windows has no sandbox in `auto`, so no foundation is built.
+    if cfg!(windows) {
+        let text = std::fs::read_to_string(dir.join(".hallmark.toml")).unwrap();
+        let text = format!("{text}\n[sandbox]\nmode = \"required\"\n");
+        crate::common::commit_file(&dir, ".hallmark.toml", &text);
+    }
     let (code, r) = web.run(&repo, &["start", &id]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
     let (code, r) = web.run(&repo, &["daemon", "start"]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
-    let mut consented = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         let (_, history) = web.run(&repo, &["history"]);
         if history["reply"]["items"][0]["delivered"] == "merged" {
             break;
-        }
-        // Native Windows has no command sandbox, so the foundation Builder is
-        // held for a person to allow its gates before review (ADR 0080).
-        if cfg!(windows) && !consented {
-            let (_, status) = web.run(&repo, &["status", &id]);
-            if let Some(cmd) = status["reply"]["hold"]["reason"]
-                .as_str()
-                .and_then(hallmark::architect::consent_command)
-            {
-                let args: Vec<&str> = cmd
-                    .strip_prefix("hall ")
-                    .unwrap()
-                    .split_whitespace()
-                    .collect();
-                let r = env.hall(&dir, &args);
-                assert_eq!(r.code, 0, "{}", r.stdout);
-                consented = true;
-            }
         }
         hallmark::daemon::nap(Duration::from_millis(200));
     }

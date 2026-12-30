@@ -119,4 +119,4 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0106](0106-macos-ci.md) | Classify pushes to main and split macOS tests into four parts | Accepted, amends 0094 |
 | [0107](0107-a-partial-fix-is-submitted.md) | A partial fix is submitted: a sandboxed fixer stuck on one finding still submits those it fixed or disputes, and a finding that needs evidence only a merge can give is disputed | Accepted; amends 0099 |
 | [0108](0108-hallmark-in-every-engine.md) | Hooks, skills, instructions and MCP for Antigravity, Codex, Gemini CLI and OpenCode, installed at user level by `hall setup <engine>` and checked by comparing files | Accepted; amends 0009, 0079, 0104 |
-| [0109](0109-codex-foundations.md) | Require permission for Codex foundations that need registries | Accepted; amends 0053, 0099 |
+| [0109](0109-foundations-stay-in-the-sandbox.md) | A new project's foundation stays in the sandbox: only a sandboxed Claude Code builds it, with its stack's own commands and registries, private package caches (`[sandbox] private_caches`), and gates that run only there | Accepted; amends 0053, 0080, 0099 |

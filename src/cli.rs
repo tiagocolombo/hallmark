@@ -485,18 +485,10 @@ pub struct ContinueArgs {
 #[derive(Debug, Args)]
 pub struct ProposeReadyArgs {
     pub id: Option<String>,
-    /// Allow this foundation's unreviewed gates to run with this process's
-    /// privileges. Outside a sandbox, inspect the branch first.
-    #[arg(long)]
-    pub allow_foundation_gates: bool,
-    /// The foundation commit you inspected: refused when the branch has moved.
-    /// Without --summary, takes the report kept with the hold.
-    #[arg(long, requires = "allow_foundation_gates")]
-    pub foundation_head: Option<String>,
     /// What was done, for the human deciding. It becomes the What of the PR
-    /// description. Required unless --foundation-head is given.
-    #[arg(long, required_unless_present = "foundation_head")]
-    pub summary: Option<String>,
+    /// description.
+    #[arg(long)]
+    pub summary: String,
     /// Why the change is needed: the PR description's Why. Without it, the
     /// request (or the issue) is used.
     #[arg(long)]

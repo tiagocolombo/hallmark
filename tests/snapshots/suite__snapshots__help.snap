@@ -658,24 +658,9 @@ expression: v
           "takes_value": true
         },
         {
-          "default": "false",
-          "help": "Allow this foundation's unreviewed gates to run with this process's privileges. Outside a sandbox, inspect the branch first",
-          "name": "allow_foundation_gates",
-          "required": false,
-          "syntax": "--allow-foundation-gates",
-          "takes_value": false
-        },
-        {
-          "help": "The foundation commit you inspected: refused when the branch has moved. Without --summary, takes the report kept with the hold",
-          "name": "foundation_head",
-          "required": false,
-          "syntax": "--foundation-head <foundation_head>",
-          "takes_value": true
-        },
-        {
-          "help": "What was done, for the human deciding. It becomes the What of the PR description. Required unless --foundation-head is given",
+          "help": "What was done, for the human deciding. It becomes the What of the PR description",
           "name": "summary",
-          "required": false,
+          "required": true,
           "syntax": "--summary <summary>",
           "takes_value": true
         },
@@ -718,7 +703,7 @@ expression: v
       ],
       "name": "propose-ready",
       "schema": "hall schema propose-ready",
-      "usage": "hall propose-ready [OPTIONS] [ID]"
+      "usage": "hall propose-ready [OPTIONS] --summary <SUMMARY> [ID]"
     },
     {
       "about": "Ask the human a question; it lands in the inbox",

@@ -133,25 +133,18 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     req.permission_mode = Some("acceptEdits".into());
     req.allowed_tools = tools(&repo.config.run_commands());
     if designed {
-        // The foundation has no configured gates yet and must run the stack's
-        // generator, move files up from `_scaffold`, and run its new tests
-        // inside the sandbox.
-        req.allowed_tools.push("Bash".into());
+        // Nobody has reviewed what the generator and the new gates run, so
+        // they run only where a sandbox limits files and hosts (ADR 0109).
+        if !runner::confines_foundation(&req) {
+            return hold(repo, item, UNCONFINED.into());
+        }
+        req.claude_only = true;
+        req.allowed_tools.extend(architect::commands(&registries));
         architect::save_allow_read(repo, id, &sandbox(repo).allow_read)?;
         runner::allow_domains(&mut req, &registries);
-        if req.engine.as_deref() == Some("codex") && req.codex_requires_consent() {
-            return hold(
-                repo,
-                item,
-                "Codex needs registry access and can read credentials in deny_read paths and \
-                 send them to any host. Choose another Builder or set [sandbox] \
-                 allow_codex_foundation = true in the main checkout and retry."
-                    .into(),
-            );
-        }
-        runner::allow_paths(&mut req, &architect::caches(&sandbox(repo), &registries));
-        req.sandboxed_claude_suffix = "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
-             gates run here inside the command sandbox.\n";
+        runner::private_caches(&mut req)?;
+        req.env
+            .extend([(runner::FOUNDATION_GATES_ENV.into(), "1".into())]);
     }
     req.env.extend(crate::fixer::path_with_hall());
     req.lease = Some(lease::Watch::new(&repo.hall, held));
@@ -203,9 +196,6 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
             failure.describe()
         ))),
         Metered::Done(o) => {
-            if let Some(hold) = &now.hold {
-                return Ok(Progress::worked(format!("{id} held: {}", hold.reason)));
-            }
             let said = o
                 .result
                 .and_then(|r| r.result)
@@ -263,6 +253,12 @@ fn hold(repo: &Repo, item: &Item, reason: String) -> Result<Progress> {
     )?;
     Ok(Progress::worked(what))
 }
+
+/// Why a new project's foundation isn't built here.
+const UNCONFINED: &str = "a new project's first item is built only by Claude Code in its command \
+     sandbox, which limits the files and hosts a generator reaches. Set the Builder's engine to \
+     claude with [sandbox] mode on (on Windows, use WSL) and `hall retry` it, or build it \
+     yourself in a session";
 
 /// The fixer's tools, with `hall propose-ready` in place of its commands.
 pub(crate) fn tools(commands: &[String]) -> Vec<String> {
@@ -328,32 +324,6 @@ fn prompt(
             let list: Vec<String> = f.registries.iter().map(|r| format!("`{r}`")).collect();
             format!("; your sandbox can currently reach {}", list.join(", "))
         };
-        let base = sandbox(repo);
-        let caches = architect::caches(&base, f.registries);
-        let cache_rule = if caches.is_empty() {
-            format!(
-                "If the stack installs from a registry, also list its package cache in both \
-                 `[sandbox] allow_write` and `allow_read`. A list you set replaces the default, so \
-                 `allow_read` must keep all of these: {}",
-                serde_json::json!(base.allow_read)
-            )
-        } else {
-            let with = |old: &[String]| {
-                let mut all = old.to_vec();
-                for c in &caches {
-                    if !all.contains(c) {
-                        all.push(c.clone());
-                    }
-                }
-                serde_json::json!(all).to_string()
-            };
-            format!(
-                "Under `[sandbox]` also write these two lines, so later runs can use the \
-                 package caches:\n   `allow_write = {}`\n   `allow_read = {}`",
-                with(&base.allow_write),
-                with(&base.allow_read)
-            )
-        };
         let note = if f.noted {
             format!(", `{}`", architect::NOTE)
         } else {
@@ -376,7 +346,11 @@ fn prompt(
              every time rather than report them up to date (for Gradle, `test --rerun`).\n\
              5. Set the project's `gates` (the test command and any format, lint or type checks) \
              and `[sandbox] domains` (the package registries the stack needs{regs}) in \
-             `.hallmark.toml`, keeping its existing settings, and commit everything. {cache_rule}\n"
+             `.hallmark.toml`, keeping its existing settings, and commit everything. If it has \
+             any domain, also set `private_caches = true` under `[sandbox]`.\n\n\
+             Only this stack's generator, package manager and test commands are permitted. If you \
+             need another, stop and name it in your last message: a person can add it to \
+             `dev_commands`. `hall propose-ready` runs the gates here, in your sandbox.\n"
         ));
     }
     if let Some(w) = crate::words::pending(events, ACTOR) {

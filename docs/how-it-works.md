@@ -28,8 +28,9 @@ and `hall web` read (ADR 0080).
   Builder run gets those registries in its sandbox, scaffolds the stack in
   `_scaffold` and moves the result up to the repository root, adds a passing
   test, and sets `gates` and `[sandbox] domains` in `.hallmark.toml` (checked
-  before `hall propose-ready` accepts it). After it merges, later items run
-  those gates and can reach those registries.
+  before `hall propose-ready` accepts it). Only Claude Code in its sandbox
+  does this ([ADR 0109](decisions/0109-foundations-stay-in-the-sandbox.md)).
+  After it merges, later items run those gates and can reach those registries.
 - With no project registered, `hall` opens the web app on **Welcome**, which
   does the same from a page: a name, what you want to build, the progress,
   the Product Manager's questions with their options and recommended answer,
@@ -491,12 +492,7 @@ once), or a daemon that stopped without being told to (`daemon_stopped`;
 its `daemon.log` usually holds the reason, though a killed process writes nothing, [ADR 0073](decisions/0073-the-daemon-survives-a-file-handle-burst.md)), or a merged PR that was reverted on its base (`reverted`: the loop
 missed something, and the entry asks which layer should have caught it;
 dismiss it or start the follow-up,
-[ADR 0061](decisions/0061-a-revert-is-a-signal.md)), or
-a new project's foundation that is built but that the Builder couldn't propose
-itself (an engine other than Claude, or no sandbox: inspect the branch, then run the
-`hall propose-ready <id> --allow-foundation-gates --foundation-head <sha>`
-command the entry gives;
-`hall retry` would only build it again), or a plan's answered
+[ADR 0061](decisions/0061-a-revert-is-a-signal.md)), or a plan's answered
 stories that the daemon failed twice to plan again (`replan_failed`;
 `hall plan again P-1` tries once more,
 [ADR 0068](decisions/0068-planning-like-a-team.md)). Hallmark tells you in Claude Code (a hook and

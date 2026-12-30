@@ -167,15 +167,6 @@ fn now_with(repo: &Repo, item: &Item, items: &[Item], events: &[Event], git: boo
             format!("hall retry {id} --reason \"<why>\""),
             "release the hold; the loop picks it up again",
         )];
-        if let Some(c) = crate::architect::consent_command(&h.reason) {
-            n.actions.insert(
-                0,
-                act(
-                    c,
-                    "once you have inspected the branch: run its gates and propose it",
-                ),
-            );
-        }
         // Not started: nothing to pull back.
         if item.state == State::Backlog {
             n.actions.extend([

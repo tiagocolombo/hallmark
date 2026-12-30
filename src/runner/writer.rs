@@ -100,7 +100,7 @@ impl Writer {
         let tested = report["tested"].as_str().unwrap_or_default().trim();
         let builder = run.role == "builder";
         let wt = &run.cwd;
-        let committed = repo.hall.with_repo_lock(|| {
+        repo.hall.with_repo_lock(|| {
             // Only claims that survive settlement justify committing a
             // partial fix. Other findings stay open for review (ADR 0107).
             if report["complete"] != true {
@@ -191,27 +191,23 @@ impl Writer {
                 }
                 crate::git_hooks::record_commit_for(repo, self.id, wt, &run.role)?;
             }
-            git::head(wt)
-        })?;
-        if builder {
-            crate::commands::flow::propose_as(
-                repo,
-                crate::cli::ProposeReadyArgs {
-                    id: Some(self.id.to_string()),
-                    summary: Some(summary.into()),
-                    foundation_head: None,
-                    tested: Some(tested.into()),
-                    why: None,
-                    how: None,
-                    revert: None,
-                    ask: report["ask"].as_bool().unwrap_or(true),
-                    allow_foundation_gates: false,
-                },
-                run.role.clone(),
-                Some((&self.lease, &committed)),
-            )?;
-        }
-        Ok(())
+            if builder {
+                crate::commands::flow::propose_as(
+                    repo,
+                    crate::cli::ProposeReadyArgs {
+                        id: Some(self.id.to_string()),
+                        summary: summary.into(),
+                        tested: Some(tested.into()),
+                        why: None,
+                        how: None,
+                        revert: None,
+                        ask: report["ask"].as_bool().unwrap_or(true),
+                    },
+                    run.role.clone(),
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -229,56 +225,6 @@ mod tests {
         git::run(&dir, &["config", "commit.gpgSign", "false"]).unwrap();
         git::run(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]).unwrap();
         (tmp, dir)
-    }
-
-    #[test]
-    fn mediated_proposal_rechecks_head_after_commit() {
-        use crate::commands::flow::propose_as;
-
-        let (_tmp, dir) = init_git_repo();
-        let repo = Repo::discover(&dir).unwrap();
-        repo.hall.create().unwrap();
-        let id = ItemId(1);
-        let created = Body::Created {
-            title: "App".into(),
-            branch: "main".into(),
-            worktree: crate::paths::display(&dir),
-            base: "main".into(),
-            issue: None,
-            request: None,
-            adopted: false,
-            parent: None,
-            follow_up: None,
-            pr_url: None,
-            pr_head: None,
-            own_worktree: Some(true),
-            criteria: vec![],
-            backlog: None,
-        };
-        repo.hall
-            .append_item(id, &crate::journal::ev("you", Some(id), created))
-            .unwrap();
-        let ttl = SignedDuration::from_mins(5);
-        let held = lease::claim(&repo.hall, id, "builder", "test", ttl).unwrap();
-        git::run(&dir, &["commit", "-q", "--allow-empty", "-m", "build"]).unwrap();
-        let committed = git::head(&dir).unwrap();
-        git::run(&dir, &["commit", "-q", "--allow-empty", "-m", "takeover"]).unwrap();
-        let args = crate::cli::ProposeReadyArgs {
-            id: Some(id.to_string()),
-            summary: Some("Built".into()),
-            foundation_head: None,
-            tested: Some("Smoke".into()),
-            why: None,
-            how: None,
-            revert: None,
-            ask: false,
-            allow_foundation_gates: false,
-        };
-        let writer = Some((&held, committed.as_str()));
-        let err = propose_as(&repo, args, "builder".into(), writer).unwrap_err();
-        assert_eq!(err.message, "the lease, item or branch changed");
-        assert_eq!(repo.hall.read_item(id).unwrap().len(), 1);
-        assert!(repo.hall.ticket(id).is_none());
     }
 
     #[test]

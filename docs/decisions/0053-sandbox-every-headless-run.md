@@ -3,7 +3,7 @@
 Status: Accepted, 2026-10-22. Amends 0012, 0013 and 0019. Amended by 0071
 and 0088: the fixer reads the check logs; `allow_read` lets commands start
 toolchains under the home directory. Also amended by [0099](0099-codex-writers.md)
-and [0109](0109-codex-foundations.md).
+and [0109](0109-foundations-stay-in-the-sandbox.md).
 
 ## Context
 

@@ -13,7 +13,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, FILE_NAME as CONFIG_FILE, Role, Sandbox};
+use crate::config::{Config, FILE_NAME as CONFIG_FILE, Role};
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{Body, Event};
 use crate::git;
@@ -43,10 +43,6 @@ const CHOICE_FILE: &str = "architect.json";
 /// `items/<id>/`: its own `hall propose-ready` can't read the main checkout.
 const ALLOW_READ_FILE: &str = "allow_read.json";
 
-/// What the Builder proposed with, kept with a consent hold so that the
-/// command a person runs carries none of the model's text.
-const REPORT_FILE: &str = "foundation_report.json";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Choice {
     registries: Vec<String>,
@@ -57,36 +53,12 @@ struct Choice {
     note: String,
 }
 
-/// A Builder's `hall propose-ready` report, for the commit it was about.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Report {
-    pub head: String,
-    pub summary: String,
-    pub why: Option<String>,
-    pub how: Option<String>,
-    pub tested: Option<String>,
-    pub revert: Option<String>,
-    pub ask: bool,
-}
-
 /// Writes `path` whole or not at all.
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
-}
-
-pub fn save_report(repo: &Repo, id: ItemId, report: &Report) -> Result<()> {
-    let path = repo.hall.item_dir(id).join(REPORT_FILE);
-    write_atomic(&path, &serde_json::to_string_pretty(report)?)
-}
-
-/// The report kept with a consent hold, if it is about `head`.
-pub fn report(repo: &Repo, id: ItemId, head: &str) -> Option<Report> {
-    let path = repo.hall.item_dir(id).join(REPORT_FILE);
-    let r: Report = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    (r.head == head).then_some(r)
 }
 
 /// Whether the item with these events is a new project's foundation: the
@@ -187,34 +159,76 @@ fn run_allow_read(repo: &Repo, id: ItemId) -> Vec<String> {
         .unwrap_or_else(|| crate::builder::sandbox(repo).allow_read)
 }
 
-/// The package manager caches a run needs, read and written, to install from
-/// `registries` in the sandbox. One that `deny_read` covers is left out.
-pub fn caches(sandbox: &Sandbox, registries: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// The commands a foundation run may use besides the Builder's own: moves out
+/// of [`SCAFFOLD_DIR`], and the generator, package manager and test commands
+/// of the stack's registries. Never bare `Bash` (ADR 0109).
+pub fn commands(registries: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![
+        format!("Bash(mkdir {SCAFFOLD_DIR})"),
+        format!("Bash(mv {SCAFFOLD_DIR}/*)"),
+        format!("Bash(rm -r {SCAFFOLD_DIR})"),
+        format!("Bash(rm -rf {SCAFFOLD_DIR})"),
+        format!("Bash(rmdir {SCAFFOLD_DIR})"),
+    ];
     for registry in registries {
-        let dirs: &[&str] = match registry.trim().to_ascii_lowercase().as_str() {
-            "registry.npmjs.org" => &["~/.npm"],
-            "crates.io" | "index.crates.io" | "static.crates.io" => {
-                &["~/.cargo/registry", "~/.cargo/git"]
-            }
-            "pypi.org" | "files.pythonhosted.org" => {
-                &["~/.cache/pip", "~/Library/Caches/pip", "~/.cache/uv"]
-            }
-            "proxy.golang.org" => &[
-                "~/go/pkg/mod",
-                "~/.cache/go-build",
-                "~/Library/Caches/go-build",
-                "~/go/pkg/sumdb",
+        let cmds: &[&str] = match registry.as_str() {
+            "registry.npmjs.org" => &[
+                "npm create",
+                "npm init",
+                "npm install",
+                "npm ci",
+                "npm test",
+                "npm run",
+                "npx sv create",
             ],
-            "repo.maven.apache.org" | "repo1.maven.org" => &["~/.m2/repository"],
-            "api.nuget.org" => &["~/.nuget/packages", "~/.local/share/NuGet"],
+            "crates.io" | "index.crates.io" | "static.crates.io" => &[
+                "cargo new",
+                "cargo init",
+                "cargo add",
+                "cargo build",
+                "cargo test",
+                "cargo fmt",
+                "cargo clippy",
+            ],
+            "pypi.org" | "files.pythonhosted.org" => &[
+                "python3 -m venv",
+                "python3 -m unittest",
+                "python3 -m pytest",
+                "uv init",
+                "uv add",
+                "uv sync",
+                "uv run pytest",
+            ],
+            "proxy.golang.org" | "sum.golang.org" => &[
+                "go mod", "go get", "go build", "go test", "go vet", "go fmt",
+            ],
+            "repo.maven.apache.org"
+            | "repo1.maven.org"
+            | "services.gradle.org"
+            | "plugins.gradle.org" => &[
+                "gradle init",
+                "gradle build",
+                "gradle test",
+                "./gradlew build",
+                "./gradlew test",
+                "mvn archetype:generate",
+                "mvn test",
+                "mvn verify",
+            ],
+            "api.nuget.org" => &[
+                "dotnet new",
+                "dotnet add",
+                "dotnet restore",
+                "dotnet build",
+                "dotnet test",
+                "dotnet format",
+            ],
             _ => &[],
         };
-        for dir in dirs {
-            let mut probe = sandbox.clone();
-            probe.allow_read = vec![dir.to_string()];
-            if !out.iter().any(|d| d == dir) && crate::config::read_overlap(&probe).is_none() {
-                out.push(dir.to_string());
+        for cmd in cmds {
+            let rule = format!("Bash({cmd}:*)");
+            if !out.contains(&rule) {
+                out.push(rule);
             }
         }
     }
@@ -372,39 +386,16 @@ fn parse_registries(
     Ok(out)
 }
 
-/// How the reason of a hold that waits for a person to run the foundation's
-/// gates starts.
-const CONSENT: &str = "Foundation consent: ";
-
-/// The reason of that hold, ending with the command that gives the consent.
-/// The command names the inspected commit and carries no model-written text,
-/// which a shell could evaluate.
-pub fn consent_reason(item: ItemId, head: &str) -> String {
-    format!(
-        "{CONSENT}Inspect commit {head} and its gates before running branch code with your \
-         privileges. If trusted, run hall propose-ready {item} --allow-foundation-gates \
-         --foundation-head {head}"
-    )
-}
-
-/// The command in a hold's reason, when it is a [`consent_reason`].
-pub fn consent_command(reason: &str) -> Option<&str> {
-    let rest = reason.strip_prefix(CONSENT)?;
-    rest.find("hall propose-ready ").map(|at| &rest[at..])
-}
-
 /// Verifies that a new project's foundation item is ready to be proposed:
 /// clean committed tree, no leftover `_scaffold` directory, pre-existing
 /// files kept, project files at the repository root, committed
 /// `.hallmark.toml` with `gates` and `[sandbox] domains`, at least one
 /// committed test, and every committed gate passing (ADR 0080).
-/// The gates run only at the `inspected` commit, when one is given.
-pub fn check_foundation(
-    repo: &Repo,
-    item: &Item,
-    allow_gates: bool,
-    inspected: Option<&str>,
-) -> Result<()> {
+///
+/// The gates are commands nobody has reviewed, so they run only when
+/// `confined`: this process is already inside the Builder's sandbox (ADR
+/// 0109). Returns the commit that was checked.
+pub fn check_foundation(repo: &Repo, item: &Item, confined: bool) -> Result<String> {
     let wt = Path::new(&item.worktree);
     let hint = || crate::commands::propose_ready_hint(item);
     if !wt.is_dir() {
@@ -414,6 +405,7 @@ pub fn check_foundation(
         )
         .next([format!("hall drop {} --reason \"worktree gone\"", item.id)]));
     }
+    let head = git::head(wt)?;
     let dirty = git::changed(wt, true)?;
     if !dirty.is_empty() {
         return Err(HallError::new(
@@ -592,18 +584,17 @@ pub fn check_foundation(
         .next([hint()]));
     }
 
-    for cache in caches(&cfg.sandbox, &cfg.sandbox.domains) {
-        if !cfg.sandbox.allow_write.contains(&cache) || !cfg.sandbox.allow_read.contains(&cache) {
-            return Err(HallError::new(
-                ErrorCode::Usage,
-                format!(
-                    "include the package cache `{cache}` in both `[sandbox] allow_write` and \
-                     `allow_read` in the committed {CONFIG_FILE} (keep the other `allow_read` \
-                     entries), so later runs can install"
-                ),
-            )
-            .next([hint()]));
-        }
+    if !cfg.sandbox.domains.is_empty() && !cfg.sandbox.private_caches {
+        return Err(HallError::new(
+            ErrorCode::Usage,
+            format!(
+                "{} doesn't set `[sandbox] private_caches = true` in the committed \
+                 {CONFIG_FILE}; later runs need it to install packages without writing to your \
+                 own caches",
+                item.id
+            ),
+        )
+        .next([hint()]));
     }
 
     if !has_committed_test(wt, &added)? {
@@ -618,24 +609,21 @@ pub fn check_foundation(
         .next([hint()]));
     }
 
-    if !allow_gates {
-        return Err(HallError::new(
-            ErrorCode::GateDenied,
-            "foundation gates run branch code with your privileges. Inspect the branch before \
-             using --allow-foundation-gates",
-        ));
-    }
-    let head = git::head(wt)?;
-    // Checked last: a commit made during the checks above was never inspected.
-    if inspected.is_some_and(|h| h != head) {
-        return Err(HallError::new(
+    let moved = || {
+        HallError::new(
             ErrorCode::WrongState,
             format!(
-                "{}'s commit changed before its foundation gates ran; inspect it and propose again",
+                "{}'s commit changed during its checks; propose again",
                 item.id
             ),
         )
-        .next([hint()]));
+        .next([hint()])
+    };
+    if git::head(wt)? != head {
+        return Err(moved());
+    }
+    if !confined {
+        return Ok(head);
     }
     let mut tested = false;
     for (cmd, timeout) in foundation_gates(repo, &cfg) {
@@ -654,14 +642,7 @@ pub fn check_foundation(
         tested |= shows_passing_test(&run.stdout) || shows_passing_test(&run.stderr);
     }
     if git::head(wt)? != head {
-        return Err(HallError::new(
-            ErrorCode::WrongState,
-            format!(
-                "{}'s commit changed while its foundation gates ran; inspect it and propose again",
-                item.id
-            ),
-        )
-        .next([hint()]));
+        return Err(moved());
     }
     if !tested {
         return Err(HallError::new(
@@ -674,7 +655,7 @@ pub fn check_foundation(
         )
         .next([hint()]));
     }
-    Ok(())
+    Ok(head)
 }
 
 /// Whether `output` is a test runner's report of at least one passing test:
@@ -990,39 +971,18 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
     }
 
     #[test]
-    fn each_known_registry_gets_its_caches_unless_deny_read_covers_one() {
-        let pypi: &[&str] = &["~/.cache/pip", "~/Library/Caches/pip", "~/.cache/uv"];
-        let go: &[&str] = &[
-            "~/go/pkg/mod",
-            "~/.cache/go-build",
-            "~/Library/Caches/go-build",
-            "~/go/pkg/sumdb",
-        ];
-        let cases: [(&[&str], &[&str]); 7] = [
-            (&["registry.npmjs.org"], &["~/.npm"]),
-            (
-                &["crates.io", "index.crates.io", "static.crates.io"],
-                &["~/.cargo/registry", "~/.cargo/git"],
-            ),
-            (&["PyPI.org", "files.pythonhosted.org"], pypi),
-            (&["proxy.golang.org"], go),
-            (&["repo.maven.apache.org"], &["~/.m2/repository"]),
-            (
-                &["api.nuget.org"],
-                &["~/.nuget/packages", "~/.local/share/NuGet"],
-            ),
-            (&["repo.packagist.org"], &[]),
-        ];
-        let sandbox = Sandbox::default();
-        let owned = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        for (registries, expected) in cases {
-            assert_eq!(caches(&sandbox, &owned(registries)), owned(expected));
+    fn a_stack_gets_its_own_commands_and_never_bare_bash() {
+        let npm = commands(&["registry.npmjs.org".into()]);
+        assert!(npm.contains(&"Bash(npm create:*)".to_string()));
+        assert!(!npm.iter().any(|r| r.contains("cargo")), "{npm:?}");
+        let rust = commands(&["crates.io".into(), "index.crates.io".into()]);
+        let news = rust.iter().filter(|r| *r == "Bash(cargo new:*)");
+        assert_eq!(news.count(), 1, "{rust:?}");
+        // An unknown registry adds nothing.
+        assert_eq!(commands(&["repo.packagist.org".into()]), commands(&[]));
+        for rule in npm.iter().chain(&rust) {
+            assert!(rule.starts_with("Bash(") && !rule.starts_with("Bash(:"));
         }
-        let denied = Sandbox {
-            deny_read: vec!["~/.cache/uv".into()],
-            ..Sandbox::default()
-        };
-        assert_eq!(caches(&denied, &owned(&["pypi.org"])), owned(&pypi[..2]));
     }
 
     #[test]

@@ -130,7 +130,7 @@ deny_read     = ["~/.ssh", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/
                  "~/.docker/config.json", "~/.gnupg", "~/.kube", "~/.netrc", "~/.npmrc",
                  "~/.claude.json", "~/.claude/.credentials.json"]
 domains       = []          # hosts its commands may reach; none by default
-allow_codex_foundation = false # Codex can read deny_read paths and reach every host
+private_caches = false      # true: packages download into the item's own folder, not your caches
 unix_sockets  = []          # sockets its commands may connect to
 local_binding = true        # its commands may listen on localhost
 remove_env    = ["SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
@@ -438,17 +438,13 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   repository root without deleting existing files, add a passing test, and set
   `gates` and `[sandbox] domains` in `.hallmark.toml`. Include every registry
   the Architect chose. An explicit `domains = []` is accepted when the
-  Architect recorded that the stack needs none. The run may also read and
-  write the package cache of each registry (`~/.npm`; `~/.cargo/registry` and
-  `~/.cargo/git`; `~/.cache/pip`, `~/Library/Caches/pip` and `~/.cache/uv`
-  for PyPI; `~/go/pkg/mod`, `~/go/pkg/sumdb`, `~/.cache/go-build` and
-  `~/Library/Caches/go-build` for `proxy.golang.org`; `~/.m2/repository` for
-  Maven Central; `~/.nuget/packages` and `~/.local/share/NuGet` for
-  `api.nuget.org`), and the committed file must list
-  those in both `[sandbox] allow_write` and `allow_read`, keeping every
-  `allow_read` entry the run had. For any other stack, add its cache to both
-  lists in your `.hallmark.toml` and `hall retry` the item (see
-  [a toolchain in the sandbox](#a-toolchain-in-the-sandbox)).
+  Architect recorded that the stack needs none. The run downloads
+  packages into the item's own folder, never your caches, and the committed
+  file must set `[sandbox] private_caches = true` when it names a registry, so
+  later runs do too. It may keep a list of `allow_read` only with every entry
+  the run had. The run gets the commands of its stack (npm, Cargo, Python,
+  Go, Maven, Gradle or .NET), not all of `Bash`; for another stack, list its
+  commands in your `dev_commands` and `hall retry` the item.
   `hall propose-ready`
   checks all of those before the foundation can be proposed. Hall ignores
   dotfiles, hidden directories, `docs/` and ancillary root files such as
@@ -457,8 +453,8 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   there are none. One gate must print which
   or how many tests passed, not counting skipped ones. It must rerun them every
   time: a quiet runner such as Gradle needs test logging turned on and
-  `test --rerun`. If the stack needs a registry, Hall holds a Codex Builder and
-  skips Codex as a fallback unless you [allow it](#the-sandbox). Once it merges,
+  `test --rerun`. Only Claude Code in [its sandbox](#the-sandbox) builds this item:
+  with another engine, or no sandbox, it is held. Once it merges,
   later items use its gates and registries. The Architect runs under
   `[budget.intake]` ($0.50 per run by default), and not again once the note is
   committed. A foundation that already has code gets no Architect run, and no
@@ -484,18 +480,11 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   can spend the default `800k` before the first review, which holds the item:
   set `per_item = "2M"` when you turn the Builder on yourself.
 - **One item at a time** in each repo.
-- **Limits.** The Builder shares the fixer's sandbox, `dev_commands`, budgets
-  and pauses. Only the foundation Builder gets bare `Bash` for the generator
-  and file moves and the Architect's extra registry domains. See
-  [the sandbox](#the-sandbox) for the limits on those commands.
-  A run may cost $5 and take 60 minutes. `[budget.build]` changes both.
+- **The same limits as the fixer:** its sandbox, `dev_commands`, the budgets
+  and the pauses. A run may cost $5 and take 60 minutes; `[budget.build]`
+  changes both.
 - **When it fails:** a run that fails, or ends without proposing the item, is
   tried once more from its commits. The second failure holds the item.
-  One case is held at once, with no second run: a built foundation whose
-  Builder can't allow its gates (an engine other than Claude, or no sandbox). Inspect
-  the branch, then run the `hall propose-ready <id> --allow-foundation-gates
-  --foundation-head <sha>` command the inbox gives, which only works while the
-  branch is at that commit; `hall retry` would only build it again.
   `hall retry` lets it try again, unless a session has joined the item since
   (opening the failed run counts): then the item is yours, and the reply says
   so.
@@ -736,23 +725,19 @@ change your machine (ADR 0053):
   contains or lies inside a `deny_read` one is refused, so `~/.docker` can't
   be listed but `~/.docker/cli-plugins` can. Name a
   toolchain's `bin` and cache subdirectories, not a directory that also holds
-  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach `domains` and
-  `unix_sockets`. Commands need an allowlist rule and cannot retry outside
-  the sandbox (`allowUnsandboxedCommands: false`).
-- **Foundation Builder only.** Hall extends `sandbox.network.allowedDomains`
-  with the Architect's registries, `allowWrite` and `allowRead` with their
-  package caches, and adds bare `Bash` to `allowed_tools`, so commands need no
-  individual rule. `PreToolUse` hooks, Hall's
-  `deny_worker` checks and environment filtering still apply. On native
-  Windows in `auto` mode, or anywhere in `off` mode, bare `Bash` has no OS
-  sandbox to restrict filesystem or network access.
-- **Codex foundations.** If a generator needs registry access, choose another
-  Builder or explicitly set `allow_codex_foundation = true` under `[sandbox]`
-  in the main checkout's `.hallmark.toml` and run `hall retry <id>`. This
-  grants the foundation Builder writable package caches and access to
-  **every host**. Codex can read paths in `deny_read`. A package install
-  script could read your AWS credentials or SSH keys and send them anywhere.
-  The setting defaults to false and does not authorize running gates on the host.
+  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach only
+  `domains` and `unix_sockets`. A command still needs a rule in the run's
+  allowlist, and none may retry outside the sandbox.
+- **Private package caches.** With `private_caches = true`, npm, Yarn, Cargo,
+  pip, uv, Go, Gradle, Maven and NuGet in the runs that write code download
+  into `hall-cache` in the worktree's git directory. Nothing reaches your own
+  caches or another item, and the folder goes with the worktree. Each item
+  downloads its packages again.
+- **A new project's first item** is built only by Claude Code in this sandbox,
+  with the registries of its stack and always with private caches. With another
+  engine, `mode = "off"`, or native Windows in `auto` (use WSL), it is held,
+  and no setting changes that. Its new gates run only there too
+  ([ADR 0109](decisions/0109-foundations-stay-in-the-sandbox.md)).
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.
 - **No web tools, no MCP servers.** WebFetch and WebSearch are off.

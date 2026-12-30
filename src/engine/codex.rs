@@ -109,32 +109,6 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
         "workspace-write"
     };
     a.extend(["--sandbox".into(), sandbox.into()]);
-    // A foundation run installs from its stack's registries (ADR 0080).
-    // `workspace-write` blocks the network and writes outside the worktree.
-    if sandbox == "workspace-write" {
-        if req.open_network && !req.codex_requires_consent() {
-            a.extend([
-                "-c".into(),
-                "sandbox_workspace_write.network_access=true".into(),
-            ]);
-        }
-        if !req.writable.is_empty() {
-            let home = dirs::home_dir();
-            let roots: Vec<String> = req
-                .writable
-                .iter()
-                .map(|p| match (&home, p.strip_prefix("~/")) {
-                    (Some(h), Some(rest)) => crate::paths::display(&h.join(rest)),
-                    _ => p.clone(),
-                })
-                .collect();
-            // A JSON array of strings is a TOML one too.
-            a.extend([
-                "-c".into(),
-                format!("sandbox_workspace_write.writable_roots={}", json!(roots)),
-            ]);
-        }
-    }
     a.extend(["--cd".into(), crate::paths::display(&req.cwd)]);
     if let Some(sp) = schema_path {
         a.extend(["--output-schema".into(), crate::paths::display(sp)]);
@@ -575,38 +549,5 @@ exit 1
             ..Default::default()
         };
         assert!(args(&write_req, "hi", None).contains(&"workspace-write".to_string()));
-    }
-
-    #[test]
-    fn only_a_foundation_run_gets_the_network_and_its_caches() {
-        let ordinary = || RunRequest {
-            cwd: PathBuf::from("/tmp/repo"),
-            sandbox: Some(crate::config::Sandbox {
-                domains: vec!["registry.npmjs.org".into()],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let plain = args(&ordinary(), "hi", None);
-        assert!(!plain.contains(&"-c".to_string()), "{plain:?}");
-
-        let mut foundation = ordinary();
-        crate::runner::allow_domains(&mut foundation, &["registry.npmjs.org".into()]);
-        assert!(!args(&foundation, "hi", None).contains(&"-c".to_string()));
-        foundation.sandbox.as_mut().unwrap().allow_codex_foundation = true;
-        crate::runner::allow_paths(&mut foundation, &["~/.npm".into()]);
-        let got = args(&foundation, "hi", None);
-        assert!(got.contains(&"sandbox_workspace_write.network_access=true".to_string()));
-        let npm = crate::paths::display(&dirs::home_dir().unwrap().join(".npm"));
-        let roots = format!("sandbox_workspace_write.writable_roots={}", json!([npm]));
-        assert!(got.contains(&roots), "{got:?}");
-
-        // A stack with no registries opens nothing.
-        let mut none = ordinary();
-        crate::runner::allow_domains(&mut none, &[]);
-        assert!(!args(&none, "hi", None).contains(&"-c".to_string()));
-
-        foundation.read_only = true;
-        assert!(!args(&foundation, "hi", None).contains(&"-c".to_string()));
     }
 }

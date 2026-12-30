@@ -755,9 +755,9 @@ pub struct Sandbox {
     pub deny_read: Vec<String>,
     /// Hosts a run's commands may reach ("crates.io"). Empty: none.
     pub domains: Vec<String>,
-    /// Allow Codex to scaffold with registry access even though it can read
-    /// deny_read paths (including credentials) and reach every host.
-    pub allow_codex_foundation: bool,
+    /// Package managers in the runs that write code download into the item's
+    /// own folder, not your shared caches (ADR 0109).
+    pub private_caches: bool,
     /// Unix sockets a run's commands may connect to, such as the Nix daemon's.
     pub unix_sockets: Vec<String>,
     /// A run's commands may listen on localhost, for tests that start a server.
@@ -813,7 +813,7 @@ impl Default for Sandbox {
                 "~/.claude/.credentials.json",
             ]),
             domains: Vec::new(),
-            allow_codex_foundation: false,
+            private_caches: false,
             unix_sockets: Vec::new(),
             local_binding: true,
             remove_env: s(&[
@@ -1923,7 +1923,7 @@ fn check_assay_dir(dir: &str) -> Result<()> {
 /// `deny_read` one, after expanding `~`. For a `deny_read` pattern with
 /// wildcards: an entry that contains the directory the pattern starts in, or
 /// that the pattern matches (itself or a parent).
-pub(crate) fn read_overlap(s: &Sandbox) -> Option<(&str, &str)> {
+fn read_overlap(s: &Sandbox) -> Option<(&str, &str)> {
     let home = dirs::home_dir();
     let expand = |p: &str| {
         let path = match (&home, p.strip_prefix('~')) {
