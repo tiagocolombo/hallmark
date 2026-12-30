@@ -594,7 +594,7 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
             "run": [
                 "git add -A",
                 "git commit -qm \"feat: start the app\"",
-                "{hall} propose-ready --allow-foundation-gates --summary Built. --tested \"It starts.\""
+                "{hall} propose-ready --summary Built. --tested \"It starts.\""
             ]
         }),
         json!({"role": "reviewer", "structured": {
