@@ -264,7 +264,7 @@ fn targets(repo: &Repo, req: &RunRequest) -> Vec<Target> {
         &req.fallbacks,
         req.fallback_model.as_deref(),
     );
-    // The Builder holds a Codex primary before routing (ADR 0104).
+    // The Builder holds a Codex primary before routing (ADR 0109).
     if primary != "codex" && req.codex_requires_consent() {
         chain.retain(|target| target.engine != "codex");
     }

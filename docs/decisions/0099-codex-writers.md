@@ -2,8 +2,8 @@
 
 Accepted. Amends ADR 0053, ADR 0071 and ADR 0078. Amended by
 [0101](0101-headless-agy-permissions.md),
-[0104](0104-codex-foundations.md) and
-[0107](0107-a-partial-fix-is-submitted.md).
+[0107](0107-a-partial-fix-is-submitted.md) and
+[0109](0109-codex-foundations.md).
 
 A linked worktree keeps its Git index, branch refs and Hall journal outside
 the checkout. Sharing those directories with a writer would let one item

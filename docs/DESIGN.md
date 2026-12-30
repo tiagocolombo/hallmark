@@ -659,7 +659,7 @@ permitted none of those commands gets only the read rules
 refuses a gate, a writer's run fails and the next engine goes on from its
 edits. A Codex foundation Builder that needs registries gets writable package
 caches and access to every host only with explicit permission
-([ADR 0104](decisions/0104-codex-foundations.md)). Hall checks the lease, worktree, Git
+([ADR 0109](decisions/0109-codex-foundations.md)). Hall checks the lease, worktree, Git
 directory, branch, HEAD and reported paths before it commits the worktree
 changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 

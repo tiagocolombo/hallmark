@@ -1,4 +1,4 @@
-# 0104. Require permission for Codex foundations that need registries
+# 0109. Require permission for Codex foundations that need registries
 
 Accepted. Amends [0053](0053-sandbox-every-headless-run.md) and
 [0099](0099-codex-writers.md).
