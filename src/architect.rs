@@ -698,14 +698,15 @@ fn shows_passing_test(output: &str) -> bool {
             .and_then(|r| r.strip_prefix(char::is_whitespace))
             .and_then(|r| r.split_whitespace().next())
             .is_some_and(positive);
-        // A standalone summary such as Node's `ℹ pass 1`.
+        // A line that starts with the label: Node's `ℹ pass 1`, `Passed 1` or
+        // `Passed 1, Failed 0`.
         let summary = line.trim_start();
+        let summary = summary.strip_prefix('ℹ').unwrap_or(summary).trim_start();
         let pass_count = summary
-            .strip_prefix('ℹ')
-            .unwrap_or(summary)
-            .trim_start()
-            .strip_prefix("pass")
+            .strip_prefix("passed")
+            .or_else(|| summary.strip_prefix("pass"))
             .and_then(|r| r.strip_prefix(char::is_whitespace))
+            .and_then(|r| r.split(',').next())
             .is_some_and(|n| positive(n.trim()));
         if go || tap || tap_pass || pass_count || line.starts_with("--- pass:") {
             return true;
@@ -1064,6 +1065,8 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "Pass: 1",
             "ℹ tests 1\nℹ pass 1\nℹ fail 0",
             "pass 1",
+            "Passed 1",
+            "Passed 1, Failed 0",
             "Passed!  - Failed:     0, Passed:     1, Skipped:     0",
             "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0",
             "1 example, 0 failures",
@@ -1092,6 +1095,9 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "0 passing",
             "# pass 0",
             "ℹ tests 1\nℹ pass 0\nℹ skipped 1",
+            "pass 0",
+            "Passed 0",
+            "Passed 0, Skipped 1",
             "0 pass, 1 skip",
             "Skipped: 1, Pass: 0",
             "ok 1 - project # SKIP",
