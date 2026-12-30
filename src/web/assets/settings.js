@@ -15,7 +15,8 @@ const SETUP_STEPS = [
 const MORE = [['all', 'All settings', 'Every setting, by its name in the file.'], ['system', 'System', 'The daemon, health checks and extensions.']];
 
 // Plain words for the settings the wizard shows. `names` are a choice's
-// values in words; `eg` is an example for free text. Defaults come from hall.
+// values in words; `eg` is an example for free text; `risk` is a warning.
+// Defaults come from hall.
 const WORDS = {
   'budget.daily': { label: 'Everything, per day', help: 'All AI work in this project stops for the day when it reaches this. It starts again at 00:00 UTC, or when you grant more on the Usage page.' },
   'budget.per_item': { label: 'Each item', help: 'One item stops and asks you when it has used this much.' },
@@ -32,7 +33,15 @@ const WORDS = {
   'merge.require_ci': { label: 'Wait for CI before merging', help: 'hall merges only when the pull request’s own checks on GitHub pass.' },
   'merge.needs_person': { label: 'When the reviewer asks for a person', help: 'The reviewer can say that someone should look at a change before it merges.', names: { hold: 'Wait for a person’s approval', note: 'Merge, and note it on the pull request' } },
   'capture.mode': { label: 'Edits made outside an item', help: 'What happens when an AI session changes code without an item to track it.', names: { gate: 'Block them', ask: 'Ask me', off: 'Allow them' } },
-  'sandbox.mode': { label: 'Keep AI commands in a sandbox', help: 'A sandbox stops the commands an AI runs from touching the rest of your computer.', names: { auto: 'When this computer supports it', required: 'Always: refuse to run without it', off: 'Never (not safe)' } },
+  'sandbox.mode': { label: 'Keep AI commands in a sandbox', help: 'A sandbox stops the commands an AI runs from touching the rest of your computer. In automatic mode, Claude runs commands without the sandbox on Windows when hall runs outside WSL. Antigravity requires its own working sandbox in automatic mode, even on Windows. Where a sandbox is needed and can’t start, the run fails.', risk: 'With “Never”, an AI command can read, change or delete whatever you can on this computer, and send it anywhere.', names: { auto: 'Yes, except for Claude on Windows outside WSL', required: 'Always: refuse to run without it', off: 'Never (not safe)' } },
+  'sandbox.allow_write': { label: 'More folders AI commands may change', help: 'Opens these folders for commands to write in, such as a package cache. To let them read one in your home folder too, also add it to “Tools and folders AI commands may read”. Antigravity automatically opens ~/.cache/nix for writes when Nix is allowed. It also opens Cargo’s registry and git folders for writes when Cargo is allowed and caches are shared.', risk: 'Commands can change or delete anything in these folders, and your other projects may use what they leave there.', eg: '~/.cache/nix' },
+  'sandbox.allow_read': { label: 'Tools and folders AI commands may read', help: 'Opens these folders for commands to read and run programs from, such as a language’s tools in your home folder. This list never lets them write there. A list you set replaces the default, so keep the entries you still need.' },
+  'sandbox.deny_read': { label: 'Files kept from the AI', help: 'Closes these files and folders, such as your keys and sign-ins, to the AI and its commands. Still applies when the sandbox is off, but then only the AI’s own file tools are sure to be stopped, not its commands. A list you set replaces the default, so keep the entries you still want closed.' },
+  'sandbox.domains': { label: 'Internet hosts AI commands may reach', help: 'Opens these hosts to commands, for example to download packages. With none, commands reach no host, except that a new project’s first item always gets its stack’s package registries.', risk: 'Commands can download from these hosts, and send them your code or anything else they can read.', eg: 'registry.npmjs.org' },
+  'sandbox.unix_sockets': { label: 'Programs on this computer that AI commands may talk to', help: 'Opens these socket files, which programs such as the Nix daemon listen on. With none, commands connect to no socket, except that Antigravity automatically opens the Nix daemon socket for Nix commands. The program that answers works outside the sandbox.', eg: '/private/var/run/nix-daemon.socket' },
+  'sandbox.local_binding': { label: 'Let AI commands start a local server', help: 'In Claude’s sandbox, on: commands may listen on this computer’s own address (localhost), which tests that start a server need. Off: they can’t. It changes nothing for other AIs: hall doesn’t pass this switch to Antigravity.' },
+  'sandbox.remove_env': { label: 'Environment variables kept from the AI', help: 'Closes off these variables, which often hold keys and tokens: they are removed from every AI run. Still applies when the sandbox is off. A list you set replaces the default, so keep the entries you still want removed.' },
+  'sandbox.private_caches': { label: 'Separate package downloads for each item', help: 'On: in runs that write code, package managers download into the item’s own folder, so nothing reaches your shared caches or another item. Each item downloads its packages again. Off: they use your shared caches, as far as the sandbox lets them (a new project’s first item always uses its own folder). Codex can’t use the item’s folder while it is in its sandbox.' },
 
   base: { label: 'Main branch', help: 'New work starts from this branch, and is compared with it.', eg: 'main' },
   target: { label: 'Where finished work goes', help: 'A pull request on GitHub, or straight into the main branch on this machine.', names: { github: 'A pull request on GitHub', local: 'Merged on this machine' } },
@@ -59,11 +68,22 @@ const WORDS = {
 };
 const CHANNELS = [['desktop', 'Computer'], ['phone', 'Phone'], ['slack', 'Slack'], ['digest', 'Morning summary']];
 
+// What [sandbox] holds in and what it doesn't: keep it true to
+// runner::settings and docs/configuration.md, "The sandbox".
+const SANDBOX_ABOUT = `<div class="small about">
+    <p><b>What it covers.</b> Claude and Antigravity follow the lists below. In the sandbox, commands normally write only in their working copy, the temp folder, the repo’s git directory and the folders you add below. They reach only the hosts and sockets you list, with the exceptions below.</p>
+    <p><b>Antigravity.</b> With permission to run Nix, Antigravity can write to <code>~/.cache/nix</code> and use the Nix daemon socket. With permission to run Cargo, it can write to Cargo’s registry and git folders only when caches are shared.</p>
+    <p><b>What it does not cover.</b> The project checks that hall runs itself, such as your tests, and a fixer that isn’t <code>claude -p</code> both run as you, outside the sandbox. Codex, Gemini CLI, OpenCode and engines you add use their own sandbox, if any. Of these lists, they follow only the removed environment variables.</p>
+    <p><b>New projects.</b> hall builds a new project’s first item only with Claude, in its sandbox, always with its stack’s package registries and separate package caches. With another AI, or without the sandbox, that item waits for you, and no setting changes that.</p>
+    <p><a href="https://github.com/tiagocolombo/hallmark/blob/main/docs/configuration.md#the-sandbox" target="_blank" rel="noopener noreferrer">Read more about the sandbox</a></p></div>`;
+
+// Sections of a step: a title, its settings and, if any, HTML above them.
 const STEP_KEYS = {
   automation: [
     ['Starting and building', ['autopilot', 'builder', 'auto_ready', 'plan.wip', 'intake.split']],
     ['Reviewing and merging', ['merge.mode', 'merge.require_ci', 'merge.needs_person', 'max_rejects']],
-    ['Safety', ['sandbox.mode', 'capture.mode']],
+    ['Safety', ['capture.mode']],
+    ['The sandbox', ['mode', 'allow_write', 'allow_read', 'deny_read', 'domains', 'unix_sockets', 'local_binding', 'remove_env', 'private_caches'].map((k) => `sandbox.${k}`), SANDBOX_ABOUT],
   ],
   project: [
     ['Checks', ['gates', 'rules', 'verify_command']],
@@ -305,7 +325,7 @@ function setRow(e, opts = {}) {
   if (!limitKind(e.key)) more.push(`Default: ${inWords(e, e.default)}`);
   if (w.eg) more.push(`Example: ${w.eg}`);
   return `<div class="set-row" data-key="${esc(e.key)}"><div class="set-what"><label for="${fid(e.key)}"><b>${esc(labelOf(e))}</b></label> ${savedMark(e.key)}
-      ${help ? `<div class="help">${esc(help)}</div>` : ''}${more.length ? `<div class="help">${esc(more.join(' · '))}</div>` : ''}
+      ${help ? `<div class="help">${esc(help)}</div>` : ''}${w.risk ? `<div class="set-warn"><b>Warning:</b> ${esc(w.risk)}</div>` : ''}${more.length ? `<div class="help">${esc(more.join(' · '))}</div>` : ''}
       ${opts.names ? `<div class="help mono">${esc(e.key)}</div>` : ''}</div>
     <div class="set-ctl">${control(e)}${errLine(e.key)}
       ${isSet(e.key) && !limitKind(e.key) ? `<button type="button" class="link small" data-reset="${esc(e.key)}">Use the default</button>` : ''}</div></div>`;
@@ -641,7 +661,7 @@ async function settings(step = 'engines', group) {
   else if (step === 'all') body = `<input id="set-search" type="search" placeholder="Search settings" aria-label="Search settings" value="${esc(SU.q)}"><div id="set-all" class="stack">${allBody()}</div>`;
   else if (step === 'system') body = await systemStep();
   else {
-    body = STEP_KEYS[step].map(([t, keys]) => section(t, keys.map(entry).filter(Boolean).map((e) => setRow(e)).join(''))).join('');
+    body = STEP_KEYS[step].map(([t, keys, about = '']) => section(t, about + keys.map(entry).filter(Boolean).map((e) => setRow(e)).join(''))).join('');
     if (step === 'notify') body += '<div class="row" data-key="notify-test"><button type="button" class="btn" data-run="hall notify test">Send a test</button></div>';
   }
   const link = ([id, name], i, more) => `<a href="#/settings/${id}" class="${id === step ? 'on' : ''}" ${id === step ? 'aria-current="step"' : ''}>${more ? '' : `<span class="num">${i + 1}</span>`}${esc(name)}</a>`;

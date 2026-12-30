@@ -680,11 +680,24 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     assert!(r["reply"]["accepted"]["at"].is_string(), "{r}");
 }
 
-fn run_node(args: &[&str]) {
+pub fn run_node(args: &[&str]) {
     let result = std::process::Command::new("node").args(args).output();
+    check_node(result, args, std::env::var_os("CI").is_some());
+}
+
+#[test]
+#[should_panic(expected = "node is needed")]
+fn missing_node_fails_in_ci() {
+    let missing = std::io::ErrorKind::NotFound.into();
+    check_node(Err(missing), &["tests/sandbox_settings.js"], true);
+}
+
+fn check_node(result: std::io::Result<std::process::Output>, args: &[&str], ci: bool) {
     if let Err(e) = &result
         && e.kind() == std::io::ErrorKind::NotFound
     {
+        assert!(!ci, "node is needed to run {args:?}");
+        eprintln!("SKIPPED: node isn't installed, so {args:?} was not run");
         return;
     }
     let output = result.unwrap();
