@@ -574,13 +574,16 @@ fn a_shorter_allow_read_holds_when_the_main_config_is_unreadable() {
     let project = Project::new("Family recipes");
     project.passes(json!([picks("Node")]), 1);
     let settings = project.dir.join(".hallmark.toml");
-    let short = "base = 'main'\nbuilder = true\nsandbox.allow_read = ['~/.cargo/bin']\n";
+    // `required`: in `auto`, native Windows has no sandbox and builds nothing.
+    let short = "base = 'main'\nbuilder = true\n\n[sandbox]\nmode = 'required'\n\
+                 allow_read = ['~/.cargo/bin']\n";
     std::fs::write(&settings, short).unwrap();
     let cfg = foundation_config(&[SMOKE], &["registry.npmjs.org"]).replace(
         "private_caches = true",
         "private_caches = true\nallow_read = ['~/.cargo/bin']",
     );
     project.passes(json!([{"role": "builder", "result": "Not yet."}]), 1);
+    assert_eq!(project.calls("builder").len(), 1);
     let wt = &project.wt;
     crate::common::commit_file(wt, "package.json", "{}");
     crate::common::commit_file(wt, "app.test.js", "test()");
