@@ -14,7 +14,6 @@
 //! Every command is a process of its own, because its environment is what
 //! keeps the person's projects out of reach ([`Bench::command`]).
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -26,8 +25,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::budget::Stop;
 use crate::cli::{BenchArgs, BenchEngine};
-use crate::config::Role;
+use crate::config::{Role, Tool};
 use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{Body, Event, Usage, criteria_of};
 use crate::index::{Index, UsageBy};
@@ -197,9 +197,9 @@ pub fn bench(cwd: &Path, a: BenchArgs) -> Result<Response> {
         }
         Some(BenchEngine::Claude) => {
             let person = asked_by_a_person(cwd)?;
-            let b = Bench::create(scenario, None)?;
-            let booked = RefCell::default();
-            execute(&b, |args| b.metered(&person, &booked, args))
+            let mut b = Bench::create(scenario, None)?;
+            b.payer = Some(person.cwd.clone());
+            execute(&b, |args| b.metered(&person, args))
         }
     }
 }
@@ -226,6 +226,39 @@ fn asked_by_a_person(cwd: &Path) -> Result<Repo> {
     let repo = Repo::discover(cwd)?;
     repo.require_init()?;
     Ok(repo)
+}
+
+/// Names, to the commands of a run on a real engine, the repository that
+/// pays for their model runs.
+const PAYER: &str = "HALL_BENCH_PAYER";
+
+/// The repository whose review budget pays for this process's model runs,
+/// besides the made-up project's own. One command can start several runs, so
+/// the runner asks it before each one and books each one as it ends.
+pub struct Payer(Repo);
+
+impl Payer {
+    /// None outside a benchmark on a real engine. One that can't be read is
+    /// an error, because its runs would go unpaid.
+    pub fn from_env() -> Result<Option<Payer>> {
+        std::env::var_os(PAYER)
+            .map(|p| Repo::discover(Path::new(&p)).map(Payer))
+            .transpose()
+    }
+
+    pub fn check(&self) -> std::result::Result<(), Stop> {
+        crate::budget::check(&self.0, None, ROLE)
+    }
+
+    pub fn book(&self, usage: &Usage) -> Result<()> {
+        let u = Usage {
+            role: ROLE.into(),
+            room: Role::Reviewer.room().into(),
+            ..usage.clone()
+        };
+        let hall = &self.0.hall;
+        hall.append(&hall.repo_events(), &Event::new(ROLE, None, Body::Usage(u)))
+    }
 }
 
 type CommandReply = std::result::Result<Value, String>;
@@ -300,6 +333,8 @@ struct Bench {
     folder: Project,
     /// Whether the fake runner answers its runs, or Claude.
     fake: bool,
+    /// Where the person started a run on Claude ([`Payer`]).
+    payer: Option<PathBuf>,
 }
 
 impl Bench {
@@ -319,6 +354,7 @@ impl Bench {
             scenario,
             folder,
             fake: script.is_some(),
+            payer: None,
         };
         std::fs::create_dir(b.at("home"))?;
         std::fs::create_dir_all(b.project())?;
@@ -369,8 +405,12 @@ impl Bench {
             let mut runner = std::ffi::OsString::from("fake:");
             runner.push(self.at("script.json"));
             cmd.env("HALL_RUNNER", runner);
-        } else if let Some(claude) = std::env::var_os("HALL_CLAUDE") {
-            cmd.env("HALL_CLAUDE", claude);
+        } else {
+            // The person's settings may name it, and the child has its own.
+            cmd.env(Tool::Claude.env(), claude());
+        }
+        if let Some(payer) = &self.payer {
+            cmd.env(PAYER, payer);
         }
         // The Builder leaves an item alone in its first minute, in case a
         // session joins it. None does here.
@@ -440,16 +480,10 @@ impl Bench {
         Ok(())
     }
 
-    /// [`Bench::hall`] on a real engine, under the review budget of the
-    /// repository it was started in: a command that may start a run is
-    /// refused once a cap is reached, and what it spent is booked there
-    /// before the next one.
-    fn metered(
-        &self,
-        person: &Repo,
-        booked: &RefCell<BTreeMap<PathBuf, usize>>,
-        args: &[&str],
-    ) -> CommandReply {
+    /// [`Bench::hall`] on a real engine: a command that may start a run is
+    /// refused once a cap of the `person`'s repository is reached. Within a
+    /// command, [`Payer`] keeps to the same caps.
+    fn metered(&self, person: &Repo, args: &[&str]) -> CommandReply {
         let spends = matches!(
             args,
             ["project", ..] | [.., "builder" | "assayer" | "fixer"]
@@ -457,40 +491,7 @@ impl Bench {
         if spends {
             crate::budget::check(person, None, ROLE).map_err(|stop| stop.reason)?;
         }
-        let reply = self.hall(args);
-        self.book(person, &mut booked.borrow_mut())
-            .map_err(|e| format!("its usage could not be booked: {e}"))?;
-        reply
-    }
-
-    /// Records in `person`'s journal the usage that the project's journals
-    /// have beyond `booked`, the number already recorded from each.
-    fn book(&self, person: &Repo, booked: &mut BTreeMap<PathBuf, usize>) -> Result<()> {
-        let hall = self.journal();
-        if !hall.exists() {
-            return Ok(());
-        }
-        for (_, journal) in hall.journal_files()? {
-            let done = booked.entry(journal.clone()).or_default();
-            let usage = hall
-                .read(&journal)?
-                .into_iter()
-                .filter_map(|e| match e.body {
-                    Body::Usage(u) => Some(u),
-                    _ => None,
-                });
-            for u in usage.skip(*done) {
-                let u = Usage {
-                    role: ROLE.into(),
-                    room: Role::Reviewer.room().into(),
-                    ..u
-                };
-                let event = Event::new(ROLE, None, Body::Usage(u));
-                person.hall.append(&person.hall.repo_events(), &event)?;
-                *done += 1;
-            }
-        }
-        Ok(())
+        self.hall(args)
     }
 
     /// The idea becomes a project, a plan and its items, and the first two
@@ -643,6 +644,16 @@ impl Bench {
     }
 }
 
+/// The person's `claude`. The commands run in another folder, so a relative
+/// path is made absolute; a bare name is found on PATH there too.
+fn claude() -> PathBuf {
+    let bin = PathBuf::from(Tool::Claude.command());
+    match bin.components().count() {
+        0 | 1 => bin,
+        _ => std::path::absolute(&bin).unwrap_or(bin),
+    }
+}
+
 /// One pass of `worker`: what it did, None when it had nothing to do, or why
 /// it can't go on.
 fn pass(
@@ -762,14 +773,18 @@ fn foundation(plan: &Plan) -> Option<ItemId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
+
+    fn on_fake() -> Bench {
+        let scenario = set().unwrap().scenarios.remove(0);
+        Bench::create(scenario, Some(FakeScript::default())).unwrap()
+    }
 
     #[test]
     fn command_errors_stop_at_the_failed_step_with_a_full_report() {
-        use serde_json::json;
-
-        let scenario = set().unwrap().scenarios.remove(0);
-        let b = Bench::create(scenario, Some(FakeScript::default())).unwrap();
+        let b = on_fake();
         let checks: Vec<_> = b
             .scenario
             .checks
@@ -798,13 +813,161 @@ mod tests {
         }
     }
 
-    /// Every step after the plan, on two items whose journals the commands
-    /// move on, stopped in turn by a command that fails or by one that does
-    /// nothing.
+    /// Runs the scenario on two items whose journals the commands move on.
+    /// `instead` may answer a command itself: it gets the worker's name,
+    /// which call of it this is, and a way to add an event to the item.
+    fn simulate(
+        b: &Bench,
+        instead: impl Fn(&str, usize, &dyn Fn(Value)) -> Option<CommandReply>,
+    ) -> Option<Stopped> {
+        let sha = "a".repeat(40);
+        let journal = b.journal();
+        let add = |id: u32, body: Value| {
+            let mut e = json!({"v": 1, "t": Timestamp::now(), "actor": "t",
+                               "item": ItemId(id).to_string()});
+            e.as_object_mut()
+                .unwrap()
+                .extend(body.as_object().unwrap().clone());
+            let e: Event = serde_json::from_value(e).unwrap();
+            journal.append_item(ItemId(id), &e).unwrap();
+        };
+        let calls = RefCell::new(BTreeMap::<String, usize>::new());
+        let item = Cell::new(0);
+        b.run(|args| {
+            let name = match args {
+                ["accept", ..] => "accept",
+                _ => args[args.len() - 1],
+            };
+            let mut calls = calls.borrow_mut();
+            let n = calls.entry(name.into()).or_default();
+            *n += 1;
+            let id = item.get();
+            if let Some(reply) = instead(name, *n, &|body| add(id, body)) {
+                return reply;
+            }
+            match name {
+                "autopilot" => {
+                    item.set(id + 1);
+                    add(
+                        id + 1,
+                        json!({"event": "started", "branch": "b", "worktree": "/w",
+                               "base": "main", "reason": "next"}),
+                    );
+                }
+                "builder" => add(id, json!({"event": "ready", "sha": sha, "round": 1})),
+                "assayer" if *n % 2 == 1 => add(
+                    id,
+                    json!({"event": "checks", "sha": sha, "round": 1, "passed": true}),
+                ),
+                "assayer" => {
+                    add(
+                        id,
+                        json!({"event": "verdict", "sha": sha, "round": 1,
+                               "verdict": "approve", "summary": ""}),
+                    );
+                    add(id, json!({"event": "hallmarked", "sha": sha, "round": 1}));
+                }
+                "fixer" => add(id, json!({"event": "fix_submitted", "sha": sha})),
+                "shipper" => {
+                    add(
+                        id,
+                        json!({"event": "merged_locally", "sha": sha, "base": "main"}),
+                    );
+                    add(id, json!({"event": "shipped", "sha": sha}));
+                }
+                "accept" => assert_eq!(args[1], "H-0002"),
+                "P1" => {
+                    for id in [1, 2] {
+                        add(
+                            id,
+                            json!({"event": "created", "title": "T", "branch": "",
+                                   "worktree": "", "base": "main", "backlog": {}}),
+                        );
+                    }
+                    return Ok(json!({"plan": {"stories": []}}));
+                }
+                _ => return Ok(json!({"plan": {"id": "P1"}})),
+            }
+            worked()
+        })
+    }
+
+    fn worked() -> CommandReply {
+        Ok(json!({"steps": [{"progress": "worked", "what": "it"}]}))
+    }
+
+    /// The first review asks for changes: the fixer gets the item, and then
+    /// the assayer again.
+    #[test]
+    fn a_rejected_review_goes_to_the_fixer_and_no_person_steps_in() {
+        for broken in [false, true] {
+            let b = on_fake();
+            let passes = RefCell::new(Vec::new());
+            let stopped = simulate(&b, |name, n, add| {
+                passes.borrow_mut().push(name.to_string());
+                match name {
+                    "assayer" if n == 2 => {
+                        add(json!({"event": "verdict", "sha": "a", "round": 1,
+                                   "verdict": "changes", "summary": "No test"}));
+                        Some(worked())
+                    }
+                    "fixer" if broken => Some(Err("it broke".into())),
+                    _ => None,
+                }
+            });
+            let passes = passes.into_inner();
+            // After the project and its plan.
+            let want = ["autopilot", "builder", "assayer", "assayer", "fixer"];
+            assert_eq!(passes[2..7], want);
+            if !broken {
+                assert_eq!(passes[7..10], ["assayer", "assayer", "shipper"]);
+            }
+            let out = b.report(stopped, 0).unwrap();
+            assert_eq!(out.stepped_in, 0);
+            assert_eq!(
+                out.stopped.map(|s| (s.step, s.why)),
+                broken.then(|| ("foundation review".into(), "it broke".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn an_item_that_waits_for_a_person_stops_the_run_and_counts() {
+        for (worker, nth, event, step, why) in [
+            (
+                "builder",
+                1,
+                json!({"event": "proposed_ready", "sha": "a", "summary": "Built"}),
+                "foundation build",
+                "H-0001 waits for a person to send it to review",
+            ),
+            (
+                "assayer",
+                2,
+                json!({"event": "verdict", "sha": "a", "round": 1, "verdict": "changes",
+                       "escalated": true, "summary": "Rejected too often"}),
+                "foundation review",
+                "H-0001 waits for a person: Rejected too often",
+            ),
+        ] {
+            let b = on_fake();
+            let stopped = simulate(&b, |name, n, add| {
+                (name == worker && n == nth).then(|| {
+                    add(event.clone());
+                    worked()
+                })
+            });
+            let out = b.report(stopped, 0).unwrap();
+            assert_eq!(out.stepped_in, 1, "{step}");
+            let stopped = out.stopped.expect(step);
+            assert_eq!((stopped.step.as_str(), &*stopped.why), (step, why));
+        }
+    }
+
+    /// Every step after the plan, stopped in turn by a command that fails or
+    /// by one that does nothing.
     #[test]
     fn a_stop_is_named_at_every_step_after_the_plan() {
-        use serde_json::json;
-
         let steps = [
             ("foundation start", "autopilot", 0),
             ("foundation build", "builder", 0),
@@ -816,84 +979,13 @@ mod tests {
             ("story merge", "shipper", 1),
             ("accept", "accept", 0),
         ];
-        let sha = "a".repeat(40);
-        // Stops at the `at`th call of `broken`: with an error, or idle.
+        // Stops after `at` calls of `broken`: with an error, or idle.
         let scenario = |broken: &str, at: usize, idle: bool| {
-            let b = Bench::create(
-                set().unwrap().scenarios.remove(0),
-                Some(FakeScript::default()),
-            )
-            .unwrap();
-            let journal = b.journal();
-            let add = |id: u32, body: Value| {
-                let mut e = json!({"v": 1, "t": Timestamp::now(), "actor": "t",
-                                   "item": ItemId(id).to_string()});
-                e.as_object_mut()
-                    .unwrap()
-                    .extend(body.as_object().unwrap().clone());
-                let e: Event = serde_json::from_value(e).unwrap();
-                journal.append_item(ItemId(id), &e).unwrap();
-            };
-            let calls = RefCell::new(BTreeMap::<String, usize>::new());
-            let item = std::cell::Cell::new(0);
-            b.run(|args| {
-                let name = match args {
-                    ["accept", ..] => "accept",
-                    _ => args[args.len() - 1],
-                };
-                let mut calls = calls.borrow_mut();
-                let n = calls.entry(name.into()).or_default();
-                *n += 1;
-                if name == broken && *n == at + 1 {
-                    return match idle {
-                        true => Ok(json!({"steps": [{"progress": "idle"}]})),
-                        false => Err("it broke".into()),
-                    };
-                }
-                let id = item.get();
-                match name {
-                    "autopilot" => {
-                        item.set(id + 1);
-                        add(
-                            id + 1,
-                            json!({"event": "started", "branch": "b", "worktree": "/w",
-                                   "base": "main", "reason": "next"}),
-                        );
-                    }
-                    "builder" => add(id, json!({"event": "ready", "sha": sha, "round": 1})),
-                    "assayer" if *n % 2 == 1 => add(
-                        id,
-                        json!({"event": "checks", "sha": sha, "round": 1, "passed": true}),
-                    ),
-                    "assayer" => {
-                        add(
-                            id,
-                            json!({"event": "verdict", "sha": sha, "round": 1,
-                                   "verdict": "approve", "summary": ""}),
-                        );
-                        add(id, json!({"event": "hallmarked", "sha": sha, "round": 1}));
-                    }
-                    "shipper" => {
-                        add(
-                            id,
-                            json!({"event": "merged_locally", "sha": sha, "base": "main"}),
-                        );
-                        add(id, json!({"event": "shipped", "sha": sha}));
-                    }
-                    "accept" => assert_eq!(args[1], "H-0002"),
-                    "P1" => {
-                        for id in [1, 2] {
-                            add(
-                                id,
-                                json!({"event": "created", "title": "T", "branch": "",
-                                       "worktree": "", "base": "main", "backlog": {}}),
-                            );
-                        }
-                        return Ok(json!({"plan": {"stories": []}}));
-                    }
-                    _ => return Ok(json!({"plan": {"id": "P1"}})),
-                }
-                Ok(json!({"steps": [{"progress": "worked", "what": name}]}))
+            simulate(&on_fake(), |name, n, _| {
+                (name == broken && n == at + 1).then(|| match idle {
+                    true => Ok(json!({"steps": [{"progress": "idle"}]})),
+                    false => Err("it broke".into()),
+                })
             })
         };
         let stopped = scenario("nothing", 0, false).map(|s| (s.step, s.why));
@@ -958,6 +1050,8 @@ mod tests {
         assert!(made.fails(&Rule::StoryAccepted).is_some(), "not merged");
         made.items[1].merged = true;
         assert_eq!(made.fails(&Rule::StoryAccepted), None);
+        made.items[1].accepted = false;
+        assert!(made.fails(&Rule::StoryAccepted).is_some(), "not accepted");
         made.foundation = None;
         assert!(made.fails(&Rule::FoundationMerged).is_some());
         assert!(made.fails(&Rule::FoundationFirst).is_some());

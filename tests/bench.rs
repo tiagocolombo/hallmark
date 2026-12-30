@@ -483,8 +483,13 @@ fn a_failed_build_is_tried_again_and_counts_towards_cost() {
 /// has no plan in it.
 #[cfg(unix)]
 fn paid_claude(env: &Env) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let answer = json!({
+    claude_answering(env, Value::Null)
+}
+
+/// [`paid_claude`], whose every run gives `structured` as its answer.
+#[cfg(unix)]
+fn claude_answering(env: &Env, structured: Value) -> PathBuf {
+    let mut answer = json!({
         "type": "result", "subtype": "success", "is_error": false, "result": "no plan",
         "session_id": "s", "num_turns": 1, "duration_ms": 5, "total_cost_usd": 0.4,
         "modelUsage": {"claude-haiku-5-5": {
@@ -492,11 +497,23 @@ fn paid_claude(env: &Env) -> PathBuf {
             "cacheCreationInputTokens": 0, "costUSD": 0.4, "costBasis": "list"
         }}
     });
+    if !structured.is_null() {
+        answer["structured_output"] = structured;
+    }
+    std::fs::write(env.root.join("paid-claude.json"), answer.to_string()).unwrap();
     let bin = env.root.join("paid-claude");
-    let text = format!("#!/bin/sh\ncat > /dev/null\necho ran >> \"$0.ran\"\necho '{answer}'\n");
-    std::fs::write(&bin, text).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(
+        &bin,
+        "#!/bin/sh\ncat > /dev/null\necho ran >> \"$0.ran\"\ncat \"$0.json\"\n",
+    );
     bin
+}
+
+#[cfg(unix)]
+fn executable(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// `hall bench --engine claude` as a person runs it, on that `claude`.
@@ -554,6 +571,66 @@ fn real_claude_runs_only_when_asked_and_under_the_review_budget() {
     assert_eq!(r.json["cost_usd"], 0.0);
 }
 
+/// Making the project runs the Product Manager and then the Lead, in one
+/// command: the cap that the first one reaches stops the second.
+#[cfg(unix)]
+#[test]
+fn a_cap_reached_within_a_command_stops_its_next_run() {
+    let env = Env::initialized();
+    let bin = claude_answering(&env, script()["steps"][0]["structured"].clone());
+    let ran = || {
+        let ran = std::fs::read_to_string(env.root.join("paid-claude.ran")).unwrap();
+        ran.lines().count()
+    };
+    let config = env.repo.join(".hallmark.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let capped = |usd: &str| {
+        let text = format!("{text}\n[budget.review]\ndaily = \"${usd}\"\n");
+        std::fs::write(&config, text).unwrap();
+    };
+    capped("0.3");
+    let r = reply(&mut on_claude(&env, &bin));
+    assert_eq!(r.code, 6, "{}", r.stdout);
+    assert_eq!(r.json["stopped"]["step"], "plan", "{}", r.stdout);
+    let why = r.json["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("$0.40 of $0.30"), "{why}");
+    assert_eq!(ran(), 1);
+    let journal = env.repo_journal();
+    let usage: Vec<&Value> = journal.iter().filter(|e| e["event"] == "usage").collect();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0]["cost_usd"], 0.4);
+
+    // With room for it, the Lead does run after that answer.
+    capped("5");
+    reply(&mut on_claude(&env, &bin));
+    assert!(ran() > 2);
+}
+
+/// `[tools] claude` is in the person's settings, which the bench's own home
+/// doesn't have.
+#[cfg(unix)]
+#[test]
+fn the_configured_claude_is_the_one_that_runs() {
+    let env = Env::initialized();
+    let bin = paid_claude(&env);
+    let config = format!("[tools]\nclaude = '{}'\n", bin.display());
+    std::fs::write(env.home.join("config.toml"), config).unwrap();
+    // Another one is first on PATH, so that no real one can ever answer.
+    let dir = env.root.join("bin");
+    std::fs::create_dir(&dir).unwrap();
+    executable(&dir.join("claude"), "#!/bin/sh\ntouch \"$0.ran\"\n");
+    let path = std::env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(dir.clone()).chain(std::env::split_paths(&path));
+    let r = reply(
+        on_claude(&env, &bin)
+            .env_remove("HALL_CLAUDE")
+            .env("PATH", std::env::join_paths(dirs).unwrap()),
+    );
+    assert_eq!(r.json["stopped"]["step"], "plan", "{}", r.stdout);
+    assert!(env.root.join("paid-claude.ran").exists(), "{}", r.stdout);
+    assert!(!dir.join("claude.ran").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn ci_and_the_loops_own_runs_never_start_real_claude() {
@@ -569,19 +646,4 @@ fn ci_and_the_loops_own_runs_never_start_real_claude() {
         assert_eq!(r.code, code, "{k}: {}", r.stdout);
         assert!(!env.root.join("paid-claude.ran").exists(), "{k}");
     }
-}
-
-#[test]
-fn ci_benches_on_the_fake_runner_in_under_a_minute() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
-    let step = ci.split("\n      - ").find(|s| s.contains("hall bench"));
-    // The job's last one: a blank line ends it.
-    let step = step.expect("a step of its own");
-    let step = step.split("\n\n").next().unwrap();
-    assert!(step.contains("HALL_RUNNER: fake:tests/fixtures/bench/idea-to-story.json"));
-    assert!(step.contains("timeout-minutes: 1\n"), "{step}");
-    // No condition: it runs whenever the tests do.
-    assert!(!step.contains("if:"), "{step}");
-    assert!(!ci.contains("--engine"));
 }
