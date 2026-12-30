@@ -353,7 +353,7 @@ async function checkEngines(name) {
 // it has. Only its button calls this.
 async function setupEngine(name) {
   const repo = SU.repo;
-  if (SU.setting.has(name)) return;
+  if (SU.setting.has(name) || SU.checking.has(name) || SU.checking.has('*')) return;
   SU.setting.add(name);
   delete SU.setupErr[name];
   await draw(true);
@@ -372,6 +372,7 @@ function integrationRows(c) {
   const i = c.integration;
   if (!i) return '';
   const busy = SU.setting.has(c.name);
+  const disabled = busy || SU.checking.has(c.name) || SU.checking.has('*');
   const err = SU.setupErr[c.name];
   return `<div data-key="integration-${esc(c.name)}"><b>Hallmark in ${esc(c.title)}</b>
     <div class="small muted">So your own sessions there follow this project’s rules and are recorded.</div>
@@ -380,7 +381,7 @@ function integrationRows(c) {
       return `<div class="row small"><span class="grow">${esc(PARTS[p.name] || p.name)}${['ok', 'missing'].includes(p.state) ? '' : `: ${esc(p.detail)}`}</span><span class="pill ${tone}">${esc(words)}</span></div>`;
     }).join('')}
     ${err ? `<div class="set-err" role="alert">Not set up: ${esc(err)}</div>` : ''}
-    <div class="row"><button type="button" class="btn sm ${i.ok ? '' : 'primary'}" data-setup-engine="${esc(c.name)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Setting up…' : i.ok ? 'Set up again' : 'Set up Hallmark'}</button></div></div>`;
+    <div class="row"><button type="button" class="btn sm ${i.ok ? '' : 'primary'}" data-setup-engine="${esc(c.name)}" ${disabled ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Setting up…' : i.ok ? 'Set up again' : 'Set up Hallmark'}</button></div></div>`;
 }
 
 function engineCard(c) {
@@ -396,7 +397,7 @@ function engineCard(c) {
       ? `<div><button type="button" class="btn sm primary" data-use-engine="${esc(c.name)}" data-path="${esc(c.path)}">Use it</button></div>` : copyable(s.command)}</li>`).join('')}
       ${c.steps.some((s) => s.kind !== 'configure') ? '<li>Come back here and check again.</li>' : ''}</ol>` : ''}
     ${integrationRows(c)}
-    <div class="row"><button type="button" class="btn sm" data-check="${esc(c.name)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check again'}</button></div></section>`;
+    <div class="row"><button type="button" class="btn sm" data-check="${esc(c.name)}" ${busy || SU.setting.has(c.name) ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check again'}</button></div></section>`;
 }
 
 function enginesStep() {
@@ -413,7 +414,7 @@ function enginesStep() {
   return `<section class="card" data-key="engines-sum"><div class="row"><span class="dot ${ready ? 'ok' : 'warn'}"></span>
       <b class="grow">${ready ? `${ready} ready. One is enough; a second lets another AI review the work, or step in when the first runs out.` : 'None is ready yet. Set up at least one below.'}</b>
       <span class="small muted">checked ${esc(ago(new Date(SU.at).toISOString()))}</span>
-      <button type="button" class="btn sm" data-check="" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check all again'}</button></div>
+      <button type="button" class="btn sm" data-check="" ${busy || SU.setting.size ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Checking…' : 'Check all again'}</button></div>
       ${SU.checkErr ? `<div class="set-err" role="alert">${esc(SU.checkErr)}</div>` : ''}</section>
     <div class="engines">${cli.map(engineCard).join('')}</div>
     <details class="card" data-key="engines-api"><summary><b>API keys, paid by use</b> <span class="small muted">optional · ${keys} set</span></summary>

@@ -37,7 +37,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    /// Set up this repository: .hallmark.toml, journal, CLAUDE.md section.
+    /// Set up .hallmark.toml, the journal and repository instructions.
     Init(InitArgs),
     /// Check the install and name the fix for each problem.
     Doctor(DoctorArgs),
@@ -184,7 +184,7 @@ pub struct InitArgs {
     /// The base branch (detected when omitted).
     #[arg(long)]
     pub base: Option<String>,
-    /// Don't add the Hallmark section to CLAUDE.md or AGENTS.md.
+    /// Don't add the Hallmark section to CLAUDE.md, AGENTS.md or GEMINI.md.
     #[arg(long)]
     pub no_claude_md: bool,
     /// Write the defaults without asking. On a terminal, a repo that has no

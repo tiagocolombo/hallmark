@@ -66,6 +66,21 @@ fn calls(dir: &Path) -> Vec<(&'static str, Value, Value)> {
 }
 
 #[test]
+fn hook_schema_describes_each_reply_shape() {
+    let env = Env::new();
+    let schema = env.hall(&env.repo, &["schema", "hook"]);
+    for key in [
+        "hookSpecificOutput",
+        "injectSteps",
+        "ephemeralMessage",
+        "decision",
+        "context",
+    ] {
+        assert!(schema.stdout.contains(key), "missing {key}");
+    }
+}
+
+#[test]
 fn every_engines_edits_and_pushes_go_through_the_gate() {
     let env = Env::initialized();
     for (engine, edit, push) in calls(&env.repo) {
@@ -314,6 +329,117 @@ fn setup_puts_everything_in_each_engine_and_repeats_safely() {
     assert_ne!(bad.code, 0);
     assert!(bad.stdout.contains("not valid JSON"), "{}", bad.stdout);
     assert!(!oc.join("plugins/hallmark.js").exists());
+}
+
+#[test]
+fn setup_preserves_user_rules_and_checks_each_hook_binary() {
+    let env = Env::initialized();
+    let home = env.root.join("engines");
+    for (engine, rel) in [
+        ("gemini", ".gemini/extensions/hallmark/GEMINI.md"),
+        ("opencode", ".config/opencode/hallmark/AGENTS.md"),
+        (
+            "antigravity",
+            ".gemini/config/plugins/hallmark/rules/AGENTS.md",
+        ),
+    ] {
+        let file = home.join(rel);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "# My instructions\n").unwrap();
+        for _ in 0..2 {
+            assert_eq!(env.hall(&env.repo, &["setup", engine]).code, 0);
+            let rules = fs::read_to_string(&file).unwrap();
+            assert!(rules.contains("# My instructions"), "{rules}");
+            assert_eq!(rules.matches("# Hallmark").count(), 1);
+        }
+    }
+    assert_eq!(env.hall(&env.repo, &["setup", "codex"]).code, 0);
+    let path = home.join(".codex/hooks.json");
+    let mut hooks = read(path.clone());
+    let pre = &mut hooks["hooks"]["PreToolUse"][0];
+    assert!(pre["matcher"].as_str().unwrap().contains("exec_command"));
+    pre["hooks"][0]["command"] = json!("/old/hall hook pre-tool-use --engine codex");
+    fs::write(path, hooks.to_string()).unwrap();
+    let r = env.hall(&env.repo, &["engines", "check", "codex"]);
+    let part = &r.json["checks"][0]["integration"]["parts"][0];
+    assert_eq!(part["detail"], "calls a different hall binary", "{part}");
+}
+
+#[test]
+fn doctor_reports_stale_mcp_and_repairs_in_text_and_json() {
+    use hallmark::commands::doctor::{Check, DoctorOut};
+    use hallmark::output::Render;
+
+    let env = Env::initialized();
+    let home = env.root.join("engines");
+    let configs = [
+        (
+            "claude",
+            env.home.join("claude-plugin/plugins/hallmark/.mcp.json"),
+        ),
+        (
+            "antigravity",
+            home.join(".gemini/config/plugins/hallmark/mcp_config.json"),
+        ),
+        ("codex", home.join(".codex/config.toml")),
+        (
+            "gemini",
+            home.join(".gemini/extensions/hallmark/gemini-extension.json"),
+        ),
+        ("opencode", home.join(".config/opencode/opencode.json")),
+    ];
+    for (engine, path) in &configs {
+        // The missing Claude CLI leaves the local marketplace on disk.
+        let r = env.hall(&env.repo, &["setup", engine]);
+        assert_eq!(r.code == 0, *engine != "claude", "{}", r.stdout);
+        let text = fs::read_to_string(path).unwrap();
+        let exe = dunce::canonicalize(env!("CARGO_BIN_EXE_hall")).unwrap();
+        let bin = exe.to_string_lossy();
+        let stale = text
+            .replace(&bin.replace('\\', "\\\\"), "/other/hall")
+            .replace(&*bin, "/other/hall");
+        assert_ne!(stale, text);
+        fs::write(path, stale).unwrap();
+    }
+    let r = env.hall(&env.repo, &["doctor", "--json"]);
+    // Render the real checks as they appear on a terminal.
+    let checks = r.json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| Check {
+            name: c["name"].as_str().unwrap().into(),
+            ok: c["ok"].as_bool().unwrap(),
+            detail: c["detail"].as_str().unwrap().into(),
+            fix: c["fix"].as_str().map(String::from),
+        })
+        .collect();
+    let text = DoctorOut {
+        healthy: false,
+        checks,
+        integrations: vec![],
+        factory: None,
+    }
+    .render();
+    for (engine, _) in configs {
+        let fix = format!("hall setup {engine}");
+        let i = r.json["integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["engine"] == engine)
+            .unwrap();
+        assert_eq!(i["fix"], fix);
+        assert_eq!(
+            i["parts"][2]["detail"], "calls a different hall binary",
+            "{i}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l.contains("different hall binary") && l.ends_with(&fix)),
+            "{text}"
+        );
+    }
 }
 
 #[test]

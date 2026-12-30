@@ -220,17 +220,7 @@ fn write_mcp_file(path: &Path, exe: &str, dry_run: bool, steps: &mut Vec<Step>) 
     } else {
         Some(integrations::lock()?)
     };
-    let before = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let after = integrations::merge_mcp(&before, exe).map_err(|e| {
-        HallError::internal(format!(
-            "{} {e}; it was left unchanged",
-            paths::display(path)
-        ))
-    })?;
+    let after = planned_mcp(path, exe)?;
     let shown = format!("register hallmark MCP server in {}", paths::display(path));
     if dry_run {
         steps.push(step(shown, "planned", None));
@@ -239,6 +229,20 @@ fn write_mcp_file(path: &Path, exe: &str, dry_run: bool, steps: &mut Vec<Step>) 
         steps.push(step(shown, "done", None));
     }
     Ok(())
+}
+
+fn planned_mcp(path: &Path, exe: &str) -> Result<String> {
+    let before = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    integrations::merge_mcp(&before, exe).map_err(|e| {
+        HallError::internal(format!(
+            "{} {e}; it was left unchanged",
+            paths::display(path)
+        ))
+    })
 }
 
 fn git_hooks_setup(cwd: &Path, a: &SetupArgs) -> Result<Response> {
@@ -281,6 +285,11 @@ fn claude(a: &SetupArgs) -> Result<Response> {
     let dir = user_dir().join("claude-plugin");
     let claude = claude_bin();
     let dir_s = dir.to_string_lossy().to_string();
+    let _lock = if a.dry_run {
+        None
+    } else {
+        Some(integrations::lock()?)
+    };
 
     // Decide about the status line first, so a refusal changes nothing.
     let statusline = if a.statusline {
@@ -304,13 +313,12 @@ fn claude(a: &SetupArgs) -> Result<Response> {
         if a.dry_run { "planned" } else { "done" },
         None,
     )];
+    // Only here: the workers' own copy of the plugin starts no server.
+    let mcp_file = dir.join("plugins").join(PLUGIN).join(".mcp.json");
+    let mcp = planned_mcp(&mcp_file, &exe.to_string_lossy())?;
     if !a.dry_run {
-        let _lock = integrations::lock()?;
         plugin::extract(&dir, &exe)?;
-        // Only here: the workers' own copy of the plugin starts no server.
-        let mcp = integrations::merge_mcp("", &exe.to_string_lossy());
-        let mcp_file = dir.join("plugins").join(PLUGIN).join(".mcp.json");
-        write_atomic(&mcp_file, &mcp.map_err(HallError::internal)?)?;
+        write_atomic(&mcp_file, &mcp)?;
         // Files a newer plugin dropped don't linger.
         prune(&dir, &dir, &plugin_files)?;
     }

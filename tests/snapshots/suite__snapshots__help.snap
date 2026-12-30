@@ -6,7 +6,7 @@ expression: v
   "about": "Hallmark: agentic development · automated review · a full record",
   "commands": [
     {
-      "about": "Set up this repository: .hallmark.toml, journal, CLAUDE.md section",
+      "about": "Set up .hallmark.toml, the journal and repository instructions",
       "args": [
         {
           "help": "How the edit gate treats edits outside an item's worktree",
@@ -29,7 +29,7 @@ expression: v
         },
         {
           "default": "false",
-          "help": "Don't add the Hallmark section to CLAUDE.md or AGENTS.md",
+          "help": "Don't add the Hallmark section to CLAUDE.md, AGENTS.md or GEMINI.md",
           "name": "no_claude_md",
           "required": false,
           "syntax": "--no-claude-md",
@@ -873,9 +873,24 @@ expression: v
             "post-tool-use",
             "stop",
             "notification",
+            "pre-invocation",
             "git-pre-commit",
             "git-post-commit",
             "git-pre-push"
+          ]
+        },
+        {
+          "help": "The coding tool that calls, so its input and output are read right. Without it, the input's shape tells",
+          "name": "engine",
+          "required": false,
+          "syntax": "--engine <engine>",
+          "takes_value": true,
+          "values": [
+            "claude",
+            "antigravity",
+            "codex",
+            "gemini",
+            "opencode"
           ]
         }
       ],
@@ -887,7 +902,7 @@ expression: v
       "about": "One-time machine setup",
       "args": [
         {
-          "help": "Only this part. Without one, `hall setup` does everything: the Claude Code plugin and status line, this repo, the daemon at login, a phone topic, then `hall doctor`. Safe to repeat; re-run it after upgrading hall",
+          "help": "Only this part. Without one, `hall setup` does everything: the Claude Code plugin and status line, Hallmark in the other engines on this machine, this repo, the daemon at login, a phone topic, then `hall doctor`. Safe to repeat; re-run it after upgrading hall",
           "name": "target",
           "required": false,
           "syntax": "<target>",
@@ -896,6 +911,7 @@ expression: v
             "claude",
             "antigravity",
             "codex",
+            "gemini",
             "opencode",
             "mcp",
             "git-hooks"

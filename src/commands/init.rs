@@ -175,12 +175,16 @@ pub(super) fn set_up(cwd: &Path, a: InitArgs, mode: Mode, list: bool) -> Result<
     if !a.no_claude_md {
         for target in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
             let path = root.join(target);
-            let before = fs::read_to_string(&path).unwrap_or_default();
+            let before = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e.into()),
+            };
             let after = upsert_section(&before);
             if after == before {
                 unchanged.push(target.into());
             } else {
-                fs::write(&path, after)?;
+                crate::integrations::write_atomic(&path, &after)?;
                 created.push(target.into());
             }
         }

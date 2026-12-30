@@ -111,9 +111,18 @@ pub struct HookInput {
 
 /// What a hook prints, when it prints anything.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct HookOutput {
-    #[serde(rename = "hookSpecificOutput")]
-    pub hook_specific_output: HookSpecific,
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum HookOutput {
+    Specific { hook_specific_output: HookSpecific },
+    Decision { decision: String, reason: String },
+    Antigravity { inject_steps: Vec<InjectedStep> },
+    OpenCode { context: String },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InjectedStep {
+    pub ephemeral_message: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

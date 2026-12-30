@@ -323,6 +323,26 @@ fn step<'a>(reply: &'a Value, prefix: &str) -> &'a Value {
 }
 
 #[test]
+fn setup_claude_keeps_other_mcp_entries() {
+    let env = Env::new();
+    let path = env.home.join("claude-plugin/plugins/hallmark/.mcp.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let config = json!({"mcpServers": {
+        "mine": {"command": "mine"},
+        "hallmark": {"command": "/old/hall", "env": {"MY_VAR": "value"}}
+    }});
+    std::fs::write(&path, config.to_string()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(setup(&env, &[]).code, 0);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let servers = &saved["mcpServers"];
+        assert_eq!(servers["mine"], config["mcpServers"]["mine"]);
+        assert_eq!(servers["hallmark"]["env"]["MY_VAR"], "value");
+        assert_eq!(scrub(&env, &servers["hallmark"]["command"]), "[hall]");
+    }
+}
+
+#[test]
 fn setup_without_a_target_plans_every_step() {
     let env = Env::initialized();
     let r = env.hall(&env.repo, &["setup", "--dry-run"]);

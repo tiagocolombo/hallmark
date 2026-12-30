@@ -81,15 +81,61 @@ impl Wanted {
         Wanted::new(part, path, |_| Ok(text.to_string()))
     }
 
+    fn rules(path: PathBuf, header: &str) -> Wanted {
+        Wanted::new("plugin", path, |text| {
+            let body = text.strip_prefix(header).unwrap_or(text);
+            // Earlier installs wrote the rules without markers.
+            let body = if body == RULES { "" } else { body };
+            let merged = crate::commands::init::upsert(body, RULES.trim_end());
+            Ok(format!("{header}{merged}"))
+        })
+    }
+
     pub fn is_current(&self) -> bool {
         matches!(&self.after, Ok(a) if self.before.as_ref() == Some(a))
     }
 
     /// Whether Hallmark ever wrote to the file.
     fn has_ours(&self) -> bool {
-        self.before.as_ref().is_some_and(|b| {
-            b.contains("hallmark") || b.contains("hook pre-tool-use") || self.is_current()
-        })
+        self.before
+            .as_ref()
+            .is_some_and(|b| b.contains("hallmark") || b.contains(" hook ") || self.is_current())
+    }
+
+    /// Look at Hallmark's commands individually. One current hook mustn't
+    /// hide another that still runs an older copy.
+    fn wrong_binary(&self, bin: &str) -> bool {
+        let Some(text) = &self.before else {
+            return false;
+        };
+        if self.is_current() {
+            return false;
+        }
+        match self.path.extension().and_then(|s| s.to_str()) {
+            Some("js") => !text.contains(&format!("const HALL = {};", json!(bin))),
+            Some("toml") => text
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+                .is_some_and(|doc| {
+                    doc.get("mcp_servers")
+                        .and_then(|s| s.get("hallmark"))
+                        .and_then(|h| h.get("command"))
+                        .and_then(|c| c.as_str())
+                        .is_some_and(|cmd| cmd != bin)
+                }),
+            _ => {
+                let Ok(v) = serde_json::from_str::<Value>(text) else {
+                    return false;
+                };
+                if self.part == "hooks" {
+                    return stale_hook(&v, bin);
+                }
+                v.pointer("/mcpServers/hallmark/command")
+                    .or_else(|| v.pointer("/mcp/hallmark/command/0"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| cmd != bin)
+            }
+        }
     }
 }
 
@@ -184,11 +230,9 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
                     Ok(())
                 })
             }));
-            let rules = format!("---\ntrigger: always_on\n---\n\n{RULES}");
-            out.push(Wanted::fixed(
-                "plugin",
+            out.push(Wanted::rules(
                 dir.join("rules").join("AGENTS.md"),
-                &rules,
+                "---\ntrigger: always_on\n---\n\n",
             ));
             let h =
                 |sub: &str| json!({ "type": "command", "command": command(sub), "timeout": 10 });
@@ -208,7 +252,7 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
             out.push(Wanted::new("mcp", dir.join("mcp_config.json"), servers));
         }
         Tool::Gemini => {
-            out.push(Wanted::fixed("plugin", dir.join("GEMINI.md"), RULES));
+            out.push(Wanted::rules(dir.join("GEMINI.md"), ""));
             out.push(Wanted::new(
                 "hooks",
                 dir.join("hooks").join("hooks.json"),
@@ -239,15 +283,15 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
             }));
         }
         Tool::Codex => {
-            out.push(Wanted::new("plugin", dir.join("AGENTS.md"), |t| {
-                Ok(crate::commands::init::upsert(t, RULES.trim_end()))
-            }));
+            out.push(Wanted::rules(dir.join("AGENTS.md"), ""));
             out.push(Wanted::new("hooks", dir.join("hooks.json"), |t| {
+                let shells = "Bash|shell|shell_command|local_shell|exec_command";
+                let tools = format!("{shells}|apply_patch|Edit|Write");
                 let events = [
                     ("SessionStart", "session-start", ""),
                     ("UserPromptSubmit", "user-prompt-submit", ""),
-                    ("PreToolUse", "pre-tool-use", "Bash|apply_patch|Edit|Write"),
-                    ("PostToolUse", "post-tool-use", "Bash"),
+                    ("PreToolUse", "pre-tool-use", tools.as_str()),
+                    ("PostToolUse", "post-tool-use", shells),
                     ("Stop", "stop", ""),
                 ];
                 merge_json(t, |v| merge_hooks(v, &events, &command, 10))
@@ -259,7 +303,7 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
         _ => {
             let rules = dir.join("hallmark").join("AGENTS.md");
             let shown = paths::display(&rules);
-            out.push(Wanted::fixed("plugin", rules, RULES));
+            out.push(Wanted::rules(rules, ""));
             let js = OPENCODE_PLUGIN.replace("\"__HALL__\"", &json!(bin).to_string());
             out.push(Wanted::fixed(
                 "hooks",
@@ -296,8 +340,6 @@ pub fn wanted(tool: Tool, exe: &Path) -> Vec<Wanted> {
 pub fn status(tool: Tool, exe: &Path, installed: bool) -> Integration {
     let files = wanted(tool, exe);
     let bin = exe.to_string_lossy();
-    let escaped = json!(bin).to_string();
-    let calls_this = |t: &str| t.contains(&*bin) || t.contains(escaped.trim_matches('"'));
     let mut parts = Vec::new();
     for name in ["hooks", "plugin", "mcp"] {
         let of: Vec<&Wanted> = files.iter().filter(|f| f.part == name).collect();
@@ -310,12 +352,7 @@ pub fn status(tool: Tool, exe: &Path, installed: bool) -> Integration {
             ("missing", "not installed".to_string())
         } else if of.iter().all(|f| f.is_current()) {
             ("ok", "up to date".to_string())
-        } else if name != "plugin"
-            && of
-                .iter()
-                .filter_map(|f| f.before.as_ref())
-                .any(|b| !calls_this(b))
-        {
+        } else if name != "plugin" && of.iter().any(|f| f.wrong_binary(&bin)) {
             ("outdated", "calls a different hall binary".to_string())
         } else {
             ("outdated", "from another version of hall".to_string())
@@ -516,13 +553,24 @@ pub fn merge_mcp(text: &str, exe: &str) -> Merge<String> {
 
 /// Whether a hook handler is `<any hall> hook …`.
 fn is_ours(handler: &Value) -> bool {
-    let cmd = handler["command"].as_str().unwrap_or_default();
-    let Some((bin, _)) = cmd.split_once(" hook ") else {
-        return false;
-    };
+    hook_binary(handler).is_some()
+}
+
+fn hook_binary(handler: &Value) -> Option<&str> {
+    let (bin, _) = handler.get("command")?.as_str()?.split_once(" hook ")?;
     let bin = bin.trim().trim_matches('"');
     let name = bin.rsplit(['/', '\\']).next().unwrap_or(bin);
-    name == "hall" || name.eq_ignore_ascii_case("hall.exe")
+    (name == "hall" || name.eq_ignore_ascii_case("hall.exe")).then_some(bin)
+}
+
+fn stale_hook(v: &Value, bin: &str) -> bool {
+    match v {
+        Value::Array(a) => a.iter().any(|h| stale_hook(h, bin)),
+        Value::Object(o) => {
+            hook_binary(v).is_some_and(|b| b != bin) || o.values().any(|h| stale_hook(h, bin))
+        }
+        _ => false,
+    }
 }
 
 /// Puts one group per event under `hooks`, in the place an older one had,

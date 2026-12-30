@@ -1051,7 +1051,15 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
     let env = Env::initialized();
     // No real CLI is started by the check below.
     let missing = env.root.join("no-codex-here").display().to_string();
-    let web = start_with(&env, &[("HALL_CODEX", &missing)]);
+    let web = start_with(
+        &env,
+        &[
+            ("HALL_CODEX", &missing),
+            ("HALL_ANTIGRAVITY", &missing),
+            ("HALL_OPENCODE", &missing),
+            ("HALL_GEMINI", &missing),
+        ],
+    );
 
     // `hall config list` includes defaults, and `config get` / `engines roles` work via /api/run
     // while `engines key set` is refused from the web app (ADR 0104).
@@ -1088,9 +1096,20 @@ fn setup_wizard_words_match_config_and_autosave_behaves() {
         let (code, r) = web.run(&path(&env), args);
         assert_eq!(code, 200, "{args:?}: {r}");
     }
-    let (code, check) = web.run(&path(&env), &["engines", "check", "codex"]);
-    assert_eq!(code, 200, "{check}");
-    assert_eq!(check["reply"]["checks"][0]["name"], "codex", "{check}");
+    for engine in ["claude", "antigravity", "codex", "gemini", "opencode"] {
+        let (code, setup) = web.run(&path(&env), &["setup", engine]);
+        assert_eq!(code, 200, "{setup}");
+        if engine == "claude" {
+            assert!(setup["reply"]["error"]["message"].is_string(), "{setup}");
+        } else {
+            assert_eq!(setup["reply"]["target"], engine, "{setup}");
+        }
+        let (code, check) = web.run(&path(&env), &["engines", "check", engine]);
+        assert_eq!(code, 200, "{check}");
+        let c = &check["reply"]["checks"][0];
+        assert_eq!(c["name"], engine, "{check}");
+        assert_eq!(c["integration"]["ok"], engine != "claude", "{check}");
+    }
 
     // Notifications go to the user's file until the repo has a [notify].
     assert_eq!(cfg.json["notify_file"], cfg.json["user_file"]);
@@ -1323,11 +1342,14 @@ global.hall = async (args) => {{
 
   // 8b. A card says what the engine has of Hallmark; its button sets it up
   // and asks again, and a failure is shown on the card.
-  const card = (state, detail) => ({{ name: 'codex', title: 'OpenAI Codex', state: 'ready', detail: '', steps: [], integration: {{ ok: state === 'ok', parts: ['hooks', 'plugin', 'mcp'].map((name) => ({{ name, state, detail }})) }} }});
-  SU.checks = [card('outdated', 'calls a different hall binary')];
+  const integrationCard = (state, detail) => ({{ name: 'codex', title: 'OpenAI Codex', state: 'ready', detail: '', steps: [], integration: {{ ok: state === 'ok', parts: ['hooks', 'plugin', 'mcp'].map((name) => ({{ name, state, detail }})) }} }});
+  SU.checks = [integrationCard('outdated', 'calls a different hall binary')];
   for (const w of ['Hooks', 'Plugin and skills', 'MCP tools', 'calls a different hall binary', 'data-setup-engine="codex"']) assert(engineCard(SU.checks[0]).includes(w), w);
   let ran = [];
-  global.hall = async (args) => {{ ran.push(args.join(' ')); return {{ reply: {{ checks: [card('ok', '')] }} }}; }};
+  SU.checking.add('codex');
+  assert.match(integrationRows(SU.checks[0]), /data-setup-engine="codex" disabled/);
+  SU.checking.delete('codex');
+  global.hall = async (args) => {{ ran.push(args.join(' ')); return {{ reply: {{ checks: [integrationCard('ok', '')] }} }}; }};
   await setupEngine('codex');
   assert.deepEqual(ran.filter((x) => /^(setup|engines check)/.test(x)), ['setup codex', 'engines check codex']);
   assert(SU.checks[0].integration.ok);
