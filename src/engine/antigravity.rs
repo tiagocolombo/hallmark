@@ -912,14 +912,30 @@ pub(crate) fn run_with_bin(req: &RunRequest, bin: &str) -> RunOutcome {
 }
 
 fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) -> RunOutcome {
-    run_checked_with_nix(req, bin, sandbox_works, || crate::gh::which("nix"))
+    run_checked_with_nix(
+        req,
+        bin,
+        sandbox_works,
+        || crate::gh::which("nix"),
+        Instant::now(),
+    )
 }
 
+/// The program a bare name starts on the host: the first executable in an
+/// absolute directory of `path`.
+fn host_program(name: &str, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    let dirs = std::env::split_paths(path).filter(|d| d.is_absolute());
+    crate::gh::which_in(name, dirs)
+}
+
+/// `start` is when the run began: its time limit covers the preload and the
+/// engine together.
 fn run_checked_with_nix(
     req: &RunRequest,
     bin: &str,
     sandbox_works: impl Fn() -> bool,
     find_nix: impl FnOnce() -> Option<std::path::PathBuf>,
+    start: Instant,
 ) -> RunOutcome {
     // Auto mode outside a working sandbox would run any command (ADR 0078).
     if is_writer(req) && !req.sandbox_off && !sandbox_works() {
@@ -938,7 +954,6 @@ fn run_checked_with_nix(
     }
     let prompt = compose_prompt(req, false);
     let via_stdin = prompt.len() > ARG_PROMPT_MAX;
-    let start = Instant::now();
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
 
     let schema_file = match req.json_schema.as_deref().map(write_schema).transpose() {
@@ -975,7 +990,7 @@ fn run_checked_with_nix(
 
     // Resolve bare engine names before giving the child the shell's PATH.
     let engine = if nix_shim.is_some() && !bin.contains('/') {
-        let Some(path) = crate::gh::which(bin).filter(|p| p.is_absolute()) else {
+        let Some(path) = std::env::var_os("PATH").and_then(|p| host_program(bin, &p)) else {
             return failed_with_stream(
                 req,
                 Failure::Error {
@@ -2548,6 +2563,44 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUC
 
     #[cfg(unix)]
     #[test]
+    fn merge_paths_keeps_only_absolute_entries() {
+        let merged = merge_paths(
+            "/tmp/shim",
+            "./bin::/nix/bin:.:tools:../up",
+            Some(":bin:/usr/bin:.:./host:..:"),
+        );
+        assert_eq!(merged, "/tmp/shim:/nix/bin:/usr/bin");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_host_program_is_the_first_executable_in_an_absolute_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let [plain, folder, real] = ["plain", "folder", "real"].map(|d| dir.path().join(d));
+        for d in [&plain, &folder, &real] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(plain.join("agy"), "not a program").unwrap();
+        std::fs::create_dir(folder.join("agy")).unwrap();
+        script(&real.join("agy"), "exit 0\n");
+        let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+        assert_eq!(
+            host_program("agy", &path(&[&plain, &folder, &real])),
+            Some(real.join("agy"))
+        );
+        assert_eq!(host_program("agy", &path(&[&plain, &folder])), None);
+
+        // A relative directory is skipped even when it has the program.
+        let relative = Path::new("target/host-program-test");
+        std::fs::create_dir_all(relative).unwrap();
+        script(&relative.join("agy"), "exit 0\n");
+        let found = host_program("agy", &path(&[relative, &real]));
+        std::fs::remove_dir_all(relative).unwrap();
+        assert_eq!(found, Some(real.join("agy")));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn rebase_paths_moves_whole_paths_only() {
         assert_eq!(
             rebase_paths("/src/app/bin:/src/app-2/bin:/src/app", "/src/app", "/wt"),
@@ -2638,6 +2691,7 @@ exec "$@"
             agy.to_str().unwrap(),
             || true,
             || Some(f.nix.clone()),
+            Instant::now(),
         )
     }
 
@@ -2673,7 +2727,13 @@ exec "$@"
         std::fs::create_dir(&bin).unwrap();
         script(&bin.join("true"), "touch hijacked");
         script(&f.dir.path().join("tools/true"), "touch hijacked");
-        let o = run_checked_with_nix(&f.req, "true", || true, || Some(f.nix.clone()));
+        let o = run_checked_with_nix(
+            &f.req,
+            "true",
+            || true,
+            || Some(f.nix.clone()),
+            Instant::now(),
+        );
         assert_eq!(o.exit_code, Some(0));
         assert!(!f.req.cwd.join("hijacked").exists());
     }
@@ -2716,6 +2776,58 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'"#,
             );
             let args = std::fs::read_to_string(f.req.cwd.join("args.txt")).unwrap();
             assert!(!args.contains("command(mytool check"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_direct_retry_clears_a_refused_gate_after_a_preload() {
+        let f = nix_fixture();
+        let o = run_fixture(
+            &f,
+            r#"echo "$@" > args.txt
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","parameters":{"CommandLine":"nix develop --command mytool check"},"error":"Permission denied"}}}'
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","parameters":{"CommandLine":"mytool check"},"output":"ok"}}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'"#,
+        );
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+        let args = std::fs::read_to_string(f.req.cwd.join("args.txt")).unwrap();
+        assert!(args.contains("command(mytool check"), "{args}");
+    }
+
+    /// The run began 54 of its 60 seconds ago, so each wait has at most 6 left.
+    /// Either one given the full limit again would outlast the 30-second sleep.
+    #[cfg(unix)]
+    #[test]
+    fn the_preload_and_the_engine_wait_only_for_what_is_left_of_the_run() {
+        for (hangs, launched) in [("nix", false), ("agy", true)] {
+            let f = nix_fixture();
+            if hangs == "nix" {
+                script(&f.nix, "exec sleep 30\n");
+            }
+            let agy = f.dir.path().join("agy");
+            script(
+                &agy,
+                r#"touch launched
+sleep 30
+echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'
+"#,
+            );
+            let now = Instant::now();
+            let o = run_checked_with_nix(
+                &f.req,
+                agy.to_str().unwrap(),
+                || true,
+                || Some(f.nix.clone()),
+                now - Duration::from_secs(54),
+            );
+            assert!(
+                matches!(o.failure, Some(Failure::Timeout)),
+                "{hangs}: {:?}",
+                o.failure
+            );
+            assert!(now.elapsed() < Duration::from_secs(25), "{hangs}");
+            assert_eq!(f.req.cwd.join("launched").exists(), launched, "{hangs}");
         }
     }
 
@@ -2846,6 +2958,7 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUC
             agy.to_str().unwrap(),
             || true,
             || Some(f.nix.clone()),
+            Instant::now(),
         );
         assert!(o.failure.is_none(), "{:?}", o.failure);
         let read = |n: &str| std::fs::read_to_string(f.req.cwd.join(n)).unwrap();

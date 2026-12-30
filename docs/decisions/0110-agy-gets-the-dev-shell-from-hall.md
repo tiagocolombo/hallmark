@@ -34,8 +34,16 @@ There is no setting to skip these conditions.
 with other options, goes to the real `nix`.
 
 The run keeps its own temporary directories, because the shell's are outside
-the sandbox. Paths into the main checkout are changed to the worktree's. The
-shell's programs come before the host's.
+the sandbox. In every other variable but `PATH`, paths into the main checkout
+are changed to the worktree's, so `$PWD/target` is the item's own.
+
+`PATH` also decides what starts on the host, so a branch must not add to it:
+
+- it keeps the main checkout's directories: `$PWD/bin` from a `shellHook` is
+  the main checkout's `bin`, never the worktree's;
+- entries that aren't absolute, such as `./bin`, are dropped;
+- the shell's programs come before the host's;
+- `agy` itself is looked up on the host's own `PATH`, not the shell's.
 
 ## Consequences
 
