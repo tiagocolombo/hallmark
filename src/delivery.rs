@@ -683,8 +683,8 @@ fn finish(
     }
     s.push_str(&crate::leftovers::section(left));
     s.push_str(
-        "\nChange nothing else. Don't push, don't rebase, and don't run `hall ready`. A script \
-         checks that the worktree is clean, then rebases the branch.",
+        "\nCommit the finished changes. Change nothing else. Don't push, don't rebase, and \
+         don't run `hall ready`. A script checks that the worktree is clean, then rebases the branch.",
     );
     dev_run(
         ctx,

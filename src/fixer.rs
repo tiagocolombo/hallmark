@@ -74,6 +74,11 @@ pub struct FixBrief {
     /// finish and commit.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_uncommitted: Vec<String>,
+    /// The commit the engine's own check of its diff starts from: the last
+    /// reviewed one, or the branch's fork point (ADR 0114).
+    pub diff_from: String,
+    /// What to check in that diff before submitting.
+    pub self_check: String,
 }
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
@@ -131,13 +136,21 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         crate::leftovers::refuse(repo, &now, &left.theirs)?;
         return Ok(res);
     }
+    let Some(from) = diff_from(repo, item) else {
+        let reason = format!(
+            "Cannot find a fork point for {}. Fetch origin or restore {} with shared history, then retry.",
+            item.branch, item.base
+        );
+        hold(repo, id, HoldKind::Other, reason.clone())?;
+        return Ok(Progress::worked(format!("{id} held: {reason}")));
+    };
     let ledger = Ledger::from_events(&events);
     repo.hall
         .live(&format!("{id} fixer started (round {})", item.round));
     if is_claude(&repo.config.fixer) {
-        run_claude(ctx, item, &events, &ledger, &wt, &left.ours)
+        run_claude(ctx, item, &events, &ledger, &wt, &left.ours, &from)
     } else {
-        run_external(repo, item, &events, &ledger, &wt, left.ours)
+        run_external(repo, item, &events, &ledger, &wt, left.ours, from)
     }
 }
 
@@ -154,6 +167,7 @@ fn run_claude(
     ledger: &Ledger,
     wt: &Path,
     left: &[String],
+    from: &str,
 ) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
@@ -161,9 +175,10 @@ fn run_claude(
         repo,
         Role::Fixer,
         Some("fixer"),
-        prompt(repo, item, events, ledger, left),
+        prompt(repo, item, events, ledger, left, from, false),
         wt,
     )?;
+    req.mediated_prompt = Some(prompt(repo, item, events, ledger, left, from, true));
     req.json_schema = Some(crate::plugin::file("schemas/fix.json").to_string());
     req.permission_mode = Some("acceptEdits".into());
     req.allowed_tools = tools(&repo.config.run_commands());
@@ -221,6 +236,7 @@ fn run_external(
     ledger: &Ledger,
     wt: &Path,
     left: Vec<String>,
+    from: String,
 ) -> Result<Progress> {
     let id = item.id;
     if let Err(stop) = crate::budget::check(repo, Some(id), Role::Fixer.as_str()) {
@@ -243,6 +259,8 @@ fn run_external(
         report_file: crate::paths::display(&out_file),
         said: crate::words::pending(events, "fixer").map(|w| w.section),
         left_uncommitted: left,
+        self_check: self_check(&from),
+        diff_from: from,
     };
     std::fs::write(&file, serde_json::to_string_pretty(&brief)?)?;
     let cmd = crate::commands::new::fill_shell(
@@ -647,12 +665,14 @@ pub fn gate_tail(
 
 /// The fixer's prompt: everything it needs, since the agent replaces the
 /// default system prompt (docs/spikes.md, spike 3).
-pub fn prompt(
+fn prompt(
     repo: &Repo,
     item: &Item,
     events: &[Event],
     ledger: &Ledger,
     left: &[String],
+    from: &str,
+    mediated: bool,
 ) -> String {
     let id = item.id;
     let mut s = format!(
@@ -681,7 +701,7 @@ pub fn prompt(
         s.push_str(&format!(
             "\n## Previous fix attempt failed\n\n\
              Attempt {attempt} failed: {reason}\n\
-             Don't repeat that failure: address the root cause, commit your changes, and resubmit.\n"
+             Don't repeat that failure: address the root cause before submitting.\n"
         ));
     }
     s.push_str(&crate::leftovers::section(left));
@@ -711,8 +731,9 @@ pub fn prompt(
             }
         }
     }
-    s.push_str(&open_findings_section(ledger, id, !failing.is_empty()));
-    prompt_end(repo, item, ledger, !failing.is_empty(), s)
+    let gate_failed = !failing.is_empty();
+    s.push_str(&open_findings_section(ledger, id, gate_failed && !mediated));
+    prompt_end(repo, item, ledger, gate_failed, s, from, mediated)
 }
 
 /// The prompt's open findings, most severe first, pre-existing ones marked.
@@ -803,6 +824,46 @@ fn finding_block(t: &Tracked) -> String {
     s
 }
 
+/// Where the fixer's check of its own diff starts (ADR 0114): the last
+/// reviewed commit, so fixes no review has seen yet are in it. Without one in
+/// the branch's history (no review yet, or a rewritten branch), the fork point
+/// from the base, as the reviewer computes it.
+fn diff_from(repo: &Repo, item: &Item) -> Option<String> {
+    let wt = Path::new(&item.worktree);
+    let head = git::head(wt).ok()?;
+    let in_history = |sha: &str| git::ok(wt, &["merge-base", "--is-ancestor", sha, &head]);
+    if let Some(sha) = &item.reviewed_sha
+        && in_history(sha)
+    {
+        return Some(sha.clone());
+    }
+    if let Ok(base) = crate::assayer::base::Base::resolve(repo, &item.base) {
+        let fork = crate::assayer::prompt::fork_point(repo, item, &base.sha, &head);
+        if in_history(&fork) {
+            return Some(fork);
+        }
+    }
+    let remote = format!("refs/remotes/origin/{}", item.base);
+    git::run(wt, &["merge-base", &remote, &head]).ok()
+}
+
+/// The fixer's check of its own diff before it submits (ADR 0114). The diff
+/// is against the working tree, so it reads the same whether the fixer commits
+/// or Hallmark commits for it.
+fn self_check(from: &str) -> String {
+    format!(
+        "Check your whole diff once, in this run, before you submit: \
+         `git diff {from}` shows every change no review has seen, uncommitted edits \
+         included. Run `git status --short --untracked-files=all`. Read every new file it lists. Check that:\n\
+         \x20  - every behaviour the fix adds or changes has a test that fails without it;\n\
+         \x20  - the same mistake is fixed in sibling callers and code paths, not only on \
+         the reported line;\n\
+         \x20  - the docs and repo rules the fix touches still hold.\n\
+         \x20  Repair what you find in this run before submitting. Leave \
+         alone what the fix and the findings don't concern."
+    )
+}
+
 /// The rest of the prompt: the repo's skill, extensions, and the closing steps.
 fn prompt_end(
     repo: &Repo,
@@ -810,6 +871,8 @@ fn prompt_end(
     ledger: &Ledger,
     gate_failed: bool,
     mut s: String,
+    from: &str,
+    mediated: bool,
 ) -> String {
     let id = item.id;
     // The repo's own hallmark-fix skill (ADR 0037), from the base: the
@@ -836,10 +899,14 @@ fn prompt_end(
     }
     let gates: Vec<String> = repo.config.gates.iter().map(|g| format!("`{g}`")).collect();
     s.push_str("\n## When you are done\n\n");
-    s.push_str(
-        "1. Commit each fix with git in this worktree; name the finding IDs in the message \
-         (\"fix F1: …\").\n",
-    );
+    if mediated {
+        s.push_str("1. Finish your edits. Hallmark will commit the reported files.\n");
+    } else {
+        s.push_str(
+            "1. Commit each fix with git in this worktree; name the finding IDs in the message \
+             (\"fix F1: …\").\n",
+        );
+    }
     if gates.is_empty() {
         s.push_str("2. This repo has no configured gates; run its tests if you can.\n");
     } else {
@@ -849,20 +916,30 @@ fn prompt_end(
              what you touched: a test gate narrowed by adding arguments to the end of its \
              command (a test's name, a file). Run it whole only when it can't be narrowed. A \
              gate that failed: rerun it, narrowed to what failed when you can, until that \
-             passes. Before you record the fix, run the quick gates (format, lint, types) \
+             passes. Before submitting, run the quick gates (format, lint, types) \
              in full.\n",
             gates.join(", ")
         ));
     }
-    s.push_str(&format!(
-        "3. Record the fix: `hall fixed <ids you fixed> --item {id}` (or `hall fixed --item {id}` \
+    s.push_str(&format!("3. {}\n", self_check(from)));
+    if mediated {
+        s.push_str(
+            "4. Complete the check and repairs before returning your fix report. \
+             Give a concrete reason for each dispute.\n\n",
+        );
+    } else {
+        s.push_str(&format!(
+            "4. Record the fix: `hall fixed <ids you fixed> --item {id}` (or `hall fixed --item {id}` \
          if you only fixed failing checks). Dispute a finding only with \
          a concrete reason: `hall fixed --dispute <id> --reason \"…\" --item {id}`.\n\
-         4. Return the fix report: summary, fixed, disputed.\n\n\
-         Never push, never open a PR, never run `hall ready`: you can't approve, only the next \
+         5. Return the fix report: summary, fixed, disputed.\n\n"
+        ));
+    }
+    s.push_str(
+        "Never push, never open a PR, never run `hall ready`: you can't approve, only the next \
          review can. Hallmark notes may say this item is in the review loop and not to edit it: \
-         that is for development sessions. You are the loop's fixer.\n"
-    ));
+         that is for development sessions. You are the loop's fixer.\n",
+    );
     s
 }
 
@@ -1018,6 +1095,26 @@ mod tests {
         let r = request(&events).unwrap();
         assert!(r.contains("Added scope: Cap retries at 6"), "{r}");
         assert!(r.contains("- stops after 6 attempts"), "{r}");
+    }
+
+    #[test]
+    fn the_skill_and_the_agent_describe_the_prompts_self_check() {
+        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let prompt = flat(&self_check("abc"));
+        for file in ["skills/hallmark-fix/SKILL.md", "agents/fixer.md"] {
+            let text = flat(crate::plugin::file(file));
+            for s in [
+                "every behaviour the fix adds or changes has a test that fails without it",
+                "the same mistake is fixed in sibling callers and code paths, not only on \
+                 the reported line",
+                "the docs and repo rules the fix touches still hold",
+                "`git status --short --untracked-files=all`. Read every new file it lists",
+                "Repair what you find in this run before submitting.",
+            ] {
+                assert!(prompt.contains(s), "{s} in {prompt}");
+                assert!(text.contains(s), "{s} in {file}");
+            }
+        }
     }
 
     #[test]

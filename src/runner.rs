@@ -73,6 +73,10 @@ pub struct RunRequest {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
     pub prompt: String,
+    /// Selected only after routing, since a fallback may use a different
+    /// submission protocol from the first engine.
+    #[serde(skip)]
+    pub mediated_prompt: Option<String>,
     /// The JSON Schema text for `--json-schema`. A run with a schema that
     /// returns no `structured_output` has failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,6 +306,7 @@ pub fn request(
         system_prompt,
         read_only,
         prompt,
+        mediated_prompt: None,
         json_schema: None,
         max_budget_usd: resolved.max_usd,
         timeout_secs: resolved.timeout_secs,
@@ -1603,6 +1608,7 @@ pub fn run_metered(
             return Err(e);
         }
         let mut run = candidate.clone();
+        let writer = writer::Writer::prepare(repo, item, &mut run)?;
         if let Some(it) = fixing.as_ref().filter(|_| attempts > 0) {
             let left = crate::leftovers::sort(repo, it)?.ours;
             if !named.is_empty() {
@@ -1613,7 +1619,6 @@ pub fn run_metered(
         attempts += 1;
         run.env.extend(cache_env(&run));
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
-        let writer = writer::Writer::prepare(repo, item, &mut run)?;
         // Recorded before the report is checked: a refused one leaves its
         // edits to the next run (ADR 0105).
         let (mut result, snap) = match &fixing {

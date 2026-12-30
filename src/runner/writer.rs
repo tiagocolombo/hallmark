@@ -78,6 +78,14 @@ impl Writer {
         run.json_schema = Some(schema.to_string());
         run.allowed_tools.retain(|t| !is_forbidden_tool(t));
         run.denied_tools = MEDIATED.map(String::from).to_vec();
+        if let Some(prompt) = run.mediated_prompt.take() {
+            run.prompt = prompt;
+            if let Some(system) = &mut run.system_prompt
+                && let Some(at) = system.find("\n## Direct submission\n")
+            {
+                system.truncate(at);
+            }
+        }
         run.prompt.push_str("\n\nMediated submission protocol (overrides instructions to commit or submit): edit files in the worktree and run tests where the sandbox allows. Do not stage, commit, or run hall fixed or propose-ready. Hall validates the worktree, commits the reported files, and runs the full gates after your report. List every changed file to commit, including deletions and earlier partial work for this task. Return complete=false if blocked.");
         if run.role == "fixer" {
             run.prompt.push_str(" Findings you fixed or dispute are submitted even when others stay open, so list only those whose edits are finished.");
