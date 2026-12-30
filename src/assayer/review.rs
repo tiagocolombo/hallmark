@@ -54,6 +54,7 @@ pub fn run(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
     let _cleanup = Cleanup(repo, item.id);
     match runner::run_metered(repo, ctx.runner, Some(item.id), &req)? {
         Metered::Blocked(stop) => Ok(stop.progress()),
+        Metered::Resting(_) => Ok(Progress::Idle),
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..

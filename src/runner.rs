@@ -586,6 +586,10 @@ pub enum Failure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<Timestamp>,
     },
+    /// No engine finished, and one is only resting after a failure of its own
+    /// (ADR 0113). The work waits until then. It says nothing about the
+    /// account, so other roles and repositories go on.
+    CoolingDown { until: Timestamp, reason: String },
     /// A session took the item over (ADR 0084), and the run was stopped.
     /// Not a failure of the run: it isn't recorded as one.
     TakenOver,
@@ -608,6 +612,10 @@ impl Failure {
                 )
             }
             Failure::RateLimited { until: None } => "rate limited".into(),
+            Failure::CoolingDown { until, reason } => format!(
+                "waiting for an engine until {}: {reason}",
+                until.display_with_offset(jiff::tz::Offset::UTC)
+            ),
             Failure::TakenOver => "stopped: a session took the item over".into(),
             Failure::NoStructuredOutput => {
                 "no structured_output: the result did not match the schema".into()
@@ -1526,6 +1534,22 @@ pub enum Metered {
     },
     /// A budget cap stopped it before it started.
     Blocked(crate::budget::Stop),
+    /// Nothing started: every engine of the role is resting, at least one
+    /// after a failure of its own. A later tick asks again.
+    Resting(Rest),
+}
+
+/// Until when a role has no engine to run on, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rest {
+    pub until: Timestamp,
+    pub reason: String,
+}
+
+/// [`Metered::Resting`], known before the work for a run is prepared. `None`
+/// too when only plan limits are in the way: those pause the daemon.
+pub(crate) fn resting(repo: &Repo, role: crate::config::Role) -> Option<Rest> {
+    routing::resting(repo, role)
 }
 
 /// Checks the budgets, runs (streaming into the item's `runs/`), records
@@ -1557,6 +1581,9 @@ pub fn run_metered(
             )?;
         }
         return Ok(Metered::Blocked(stop));
+    }
+    if let Some(rest) = routing::resting_for(repo, req) {
+        return Ok(Metered::Resting(rest));
     }
     let payer = crate::bench::Payer::from_env()?;
     // Each run streams into a file of its own in the item's `runs/`
@@ -1684,9 +1711,12 @@ pub fn run_metered(
         req.role,
         failure.describe()
     ));
-    // Neither is the item's fault: for a rate limit the daemon pauses, and
-    // an item a session took over is the session's.
-    if matches!(failure, Failure::RateLimited { .. } | Failure::TakenOver) {
+    // None is the item's fault: for a rate limit the daemon pauses, a resting
+    // engine will be back, and an item a session took over is the session's.
+    if matches!(
+        failure,
+        Failure::RateLimited { .. } | Failure::CoolingDown { .. } | Failure::TakenOver
+    ) {
         return Ok(Metered::Failed {
             outcome,
             failure,
@@ -1741,6 +1771,7 @@ pub fn run_metered(
                 Body::held_recoverable(
                     HoldKind::RunFailed,
                     format!("the {} run failed twice: {}", req.role, failure.describe()),
+                    &req.role,
                     avail,
                 )
             }

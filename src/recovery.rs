@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::config::Role;
 use crate::error::Result;
 use crate::event::{Body, Event};
 use crate::git;
@@ -31,9 +30,6 @@ pub const MAX_AUTO_RELEASES: u32 = 3;
 /// Cooldowns (in seconds) before each successive automatic hold release:
 /// 5 min, 15 min, 30 min.
 pub const AUTO_RELEASE_COOLDOWNS_SECS: [i64; 3] = [300, 900, 1800];
-
-/// Maximum bytes of a single untracked file archived into a recovery diff.
-const MAX_UNTRACKED_DIFF_BYTES: usize = 512 * 1024;
 
 static DIFF_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -154,6 +150,8 @@ pub fn ensure_worktree(repo: &Repo, item: &Item, actor: &str) -> Result<Worktree
 /// Archives a diff of `files` (and rebase conflict state, if any) under
 /// `items/<id>/recovery/` and appends a `worktree_recovered` journal event.
 /// Returns the archived diff path relative to the item's journal directory.
+/// Does nothing when the last archive for `action` holds the same: a run that
+/// can't start finds the same edits on every tick.
 pub fn archive_worktree_diff(
     repo: &Repo,
     id: ItemId,
@@ -164,6 +162,29 @@ pub fn archive_worktree_diff(
     reason: String,
 ) -> Result<Option<String>> {
     let diff_text = build_diff(wt, files);
+    let last = repo
+        .hall
+        .read_item(id)?
+        .into_iter()
+        .rev()
+        .find_map(|e| match e.body {
+            Body::WorktreeRecovered {
+                action: a,
+                files,
+                diff,
+                ..
+            } if a == action => Some((files, diff)),
+            _ => None,
+        });
+    if let Some((before, rel)) = last {
+        let text = rel
+            .as_ref()
+            .map(|r| fs::read_to_string(repo.hall.item_dir(id).join(r)).unwrap_or_default())
+            .unwrap_or_default();
+        if before == files && text == diff_text {
+            return Ok(rel);
+        }
+    }
     let rel = if !diff_text.trim().is_empty() {
         let dir = repo.hall.item_recovery(id);
         fs::create_dir_all(&dir)?;
@@ -276,63 +297,14 @@ fn build_diff(wt: &Path, files: &[String]) -> String {
             out.push('\n');
         }
     }
-    // Include untracked files from `files` (or all untracked if `files` is empty).
+    // New files are named, never copied. They are still in the worktree, and
+    // one may be a secret like `.env` whose ignore rule is gone.
     let status = git::changed_status(wt, true).unwrap_or_default();
     let wanted: HashSet<&str> = files.iter().map(String::as_str).collect();
-    // A changed ignore rule can bring a file to light that was here before the
-    // run, such as `.env`: its content doesn't belong in the journal.
-    let ignore = |f: &str| f == ".gitignore" || f.ends_with("/.gitignore");
-    let uncovered = status.iter().any(|(_, f)| ignore(f));
     for (tracked, file) in status {
-        if tracked {
-            continue;
-        }
-        if !wanted.is_empty() && !wanted.contains(file.as_str()) {
-            continue;
-        }
-        let full = wt.join(&file);
-        out.push_str(&format!("--- /dev/null\n+++ b/{file}\n"));
-        if uncovered {
-            out.push_str("# not copied: ignore rules changed\n");
-            continue;
-        }
-        match fs::symlink_metadata(&full) {
-            Ok(m) if m.file_type().is_symlink() => {
-                if let Ok(target) = fs::read_link(&full) {
-                    out.push_str(&format!("+symlink -> {}\n", target.to_string_lossy()));
-                }
-            }
-            Ok(m) if m.is_file() => match fs::read(&full) {
-                Ok(bytes) => {
-                    let truncated = bytes.len() > MAX_UNTRACKED_DIFF_BYTES;
-                    let slice = &bytes[..bytes.len().min(MAX_UNTRACKED_DIFF_BYTES)];
-                    match std::str::from_utf8(slice) {
-                        Ok(text) => {
-                            let lines: Vec<&str> = text.lines().collect();
-                            out.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
-                            for line in lines {
-                                out.push('+');
-                                out.push_str(line);
-                                out.push('\n');
-                            }
-                            if truncated {
-                                out.push_str(&format!(
-                                    "# ... truncated ({} bytes total)\n",
-                                    bytes.len()
-                                ));
-                            }
-                        }
-                        Err(_) => {
-                            out.push_str(&format!(
-                                "# binary untracked file ({} bytes)\n",
-                                bytes.len()
-                            ));
-                        }
-                    }
-                }
-                Err(_) => out.push_str("# unreadable untracked file\n"),
-            },
-            _ => out.push_str("# non-regular untracked entry\n"),
+        if !tracked && (wanted.is_empty() || wanted.contains(file.as_str())) {
+            let size = fs::symlink_metadata(wt.join(&file)).map_or(0, |m| m.len());
+            out.push_str(&format!("# new file, not copied: {file} ({size} bytes)\n"));
         }
     }
     out
@@ -340,19 +312,13 @@ fn build_diff(wt: &Path, files: &[String]) -> String {
 
 // --- 3. Recoverable holds and bounded auto-release --------------------------
 
-/// Whether a legacy `RunFailed` hold (recorded without an explicit
-/// `recoverable` flag) looks like a human-decision hold (budget cap or human
-/// worktree edits) rather than an infra/engine failure.
-fn is_human_run_failed_reason(reason: &str) -> bool {
-    let lower = reason.to_ascii_lowercase();
-    lower.contains("per-run cap")
-        || lower.contains("--max-budget-usd")
-        || lower.contains("budget")
-        || lower.contains("uncommitted changes")
-        || lower.contains("someone is changing")
-        || lower.contains("committed nothing")
-        || lower.contains("could not submit")
-        || lower.contains("ended without `hall propose-ready`")
+/// Whether an older hall held an item because an engine failed. Its holds
+/// don't say, so only a failure that is surely an engine's counts: any other
+/// reason may be waiting for a person.
+fn is_engine_failure(reason: &str) -> bool {
+    reason
+        .split_once(" run failed twice: ")
+        .is_some_and(|(_, why)| crate::runner::routing::is_engine_error(why))
 }
 
 /// True only when `item` is currently held for a recoverable infra/engine
@@ -371,7 +337,7 @@ pub fn is_recoverable_hold(item: &Item) -> bool {
     }
     match hold.recoverable {
         Some(flag) => flag,
-        None => !is_human_run_failed_reason(&hold.reason),
+        None => is_engine_failure(&hold.reason),
     }
 }
 
@@ -390,21 +356,6 @@ pub fn auto_releases_since_progress(events: &[Event]) -> u32 {
         }
     }
     count
-}
-
-/// The model role that would run next for `item`.
-pub fn role_for_item(item: &Item) -> Role {
-    match item.state {
-        State::Development
-            if item.rebase.is_some() || item.feedback.is_some() || item.ci_fix.is_some() =>
-        {
-            Role::Fixer
-        }
-        State::Development => Role::Builder,
-        State::Fixing => Role::Fixer,
-        State::Review | State::Checks => Role::Reviewer,
-        _ => Role::Fixer,
-    }
 }
 
 /// Evaluates whether `item`'s hold should be auto-released at `now` under
@@ -438,10 +389,14 @@ pub fn release_trigger(
         ));
     }
 
-    // Trigger 2: a configured fallback engine is now available that was not
-    // available when the hold was recorded.
-    let role = role_for_item(item);
-    let now_fallbacks = crate::runner::routing::available_fallbacks(repo, role, now);
+    // Trigger 2: a fallback engine of the role that failed is now available
+    // that was not when the hold was recorded.
+    let now_fallbacks = hold
+        .role
+        .as_deref()
+        .and_then(crate::budget::role_of)
+        .map(|role| crate::runner::routing::available_fallbacks(repo, role, now))
+        .unwrap_or_default();
     if let Some(newly_available) = now_fallbacks
         .iter()
         .find(|eng| !hold.available_fallbacks.contains(*eng))
@@ -544,18 +499,47 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_never_copies_a_file_that_was_ignored() {
+    fn an_archive_names_new_files_and_never_copies_them() {
         let (_tmp, repo) = init_repo();
         let wt = &repo.main_root;
         fs::write(wt.join(".gitignore"), ".env\n").unwrap();
         git::run(wt, &["add", ".gitignore"]).unwrap();
         git::run(wt, &["commit", "-qm", "ignore"]).unwrap();
         fs::write(wt.join(".env"), "TOKEN=secret\n").unwrap();
-        fs::write(wt.join("new.rs"), "fn new() {}\n").unwrap();
-        assert!(build_diff(wt, &[]).contains("+fn new() {}"));
-        fs::write(wt.join(".gitignore"), "").unwrap();
-        let diff = build_diff(wt, &[]);
-        assert!(diff.contains("b/.env"), "{diff}");
-        assert!(!diff.contains("secret"), "{diff}");
+        // The rule goes, uncommitted and then in a commit.
+        fs::write(wt.join(".gitignore"), "# none\n").unwrap();
+        for commit in [false, true] {
+            if commit {
+                git::run(wt, &["commit", "-qam", "drop the rule"]).unwrap();
+            }
+            let diff = build_diff(wt, &[]);
+            assert_eq!(diff.contains("+# none"), !commit, "{diff}");
+            assert!(diff.contains("not copied: .env (13 bytes)"), "{diff}");
+            assert!(!diff.contains("secret"), "{diff}");
+        }
+    }
+
+    #[test]
+    fn the_same_leftovers_are_archived_once() {
+        let (_tmp, repo) = init_repo();
+        let id = ItemId(1);
+        let wt = &repo.main_root;
+        fs::write(wt.join("new.rs"), "one").unwrap();
+        let files = ["new.rs".to_string()];
+        let held = Body::held(HoldKind::Other, "an event to start from".into());
+        let started = Event::new("test", Some(id), held);
+        repo.hall.append_item(id, &started).unwrap();
+        let archive = |action: &str| {
+            archive_worktree_diff(&repo, id, "delivery", action, wt, &files, "why".into())
+                .unwrap()
+                .unwrap()
+        };
+        let first = archive("delivery_leftovers");
+        assert_eq!(archive("delivery_leftovers"), first);
+        assert_ne!(archive("delivery_rebase"), first);
+        assert_eq!(archive("delivery_leftovers"), first);
+        fs::write(wt.join("new.rs"), "one more").unwrap();
+        assert_ne!(archive("delivery_leftovers"), first);
+        assert_eq!(repo.hall.read_item(id).unwrap().len(), 4);
     }
 }

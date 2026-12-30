@@ -521,6 +521,18 @@ pub fn distill(repo: &Repo, runner: &dyn Runner, id: ItemId) -> Result<Distill> 
                 error: runner::run_error("librarian", &failure),
             });
         }
+        Metered::Resting(rest) => {
+            return Ok(Distill::Stopped {
+                progress: Progress::Idle,
+                error: runner::run_error(
+                    "librarian",
+                    &Failure::CoolingDown {
+                        until: rest.until,
+                        reason: rest.reason,
+                    },
+                ),
+            });
+        }
         Metered::Blocked(stop) => {
             return Ok(Distill::Stopped {
                 progress: stop.progress(),

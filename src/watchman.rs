@@ -172,6 +172,7 @@ mod tests {
             since: now,
             recoverable: Some(false),
             hall_version: None,
+            role: None,
             available_fallbacks: Vec::new(),
         });
         assert!(!is_stuck(&held, after, now), "held items are in the inbox");

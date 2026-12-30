@@ -539,7 +539,9 @@ Hall tries the role's fallbacks and then the repository's fallbacks in order.
 It does the same when a model is unavailable, an engine's CLI can't start, its
 output can't be read, or a harness, sandbox, or permission error occurs. The
 failing engine is placed on bounded per-engine backoff and skipped without
-spawning its CLI until its cooldown expires or `hall` upgrades. When an
+spawning its CLI until its cooldown expires or `hall` upgrades. While a role has
+no other engine, only its work in that repository waits; a plan limit pauses the
+model workers everywhere. When an
 unattended Builder, fixer or Delivery run fails over, the next engine goes on
 from the commits and uncommitted edits it finds, and is told which files those
 are. Hall undoes none of them: a person may have written to the same worktree.

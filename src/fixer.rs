@@ -78,6 +78,9 @@ pub struct FixBrief {
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
+    if is_claude(&repo.config.fixer) && runner::resting(repo, Role::Fixer).is_some() {
+        return Ok(Progress::Idle);
+    }
     let ttl =
         jiff::SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
     let Some((item, claim)) = lease::claim_next(repo, "fixer", &ctx.holder, ttl, None)? else {
@@ -188,6 +191,7 @@ fn run_claude(
     }
     match runner::run_metered(repo, ctx.runner, Some(id), &req)? {
         Metered::Blocked(stop) => Ok(stop.progress()),
+        Metered::Resting(_) => Ok(Progress::Idle),
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..

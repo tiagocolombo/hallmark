@@ -401,6 +401,7 @@ fn run(
             Ran::Failed(reason, setting)
         }
         Ok(Metered::Blocked(stop)) => Ran::Skipped(format!("{who} did not run: {}", stop.reason)),
+        Ok(Metered::Resting(rest)) => Ran::Skipped(format!("{who} did not run: {}", rest.reason)),
         Err(e) => Ran::Skipped(format!("{who} could not run: {}", e.message)),
     }
 }

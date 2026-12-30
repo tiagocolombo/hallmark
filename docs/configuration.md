@@ -869,12 +869,15 @@ from the commits and uncommitted edits in the worktree; Hall undoes none of
 them. An
 engine in per-engine backoff is skipped without spawning its CLI until its
 cooldown expires or `hall` upgrades to a newer version. Hall skips other models
-on the same limited engine. When the chain runs out and any engine in it is
-merely cooling down (rate-limited or in backoff), Hall pauses model workers
-until the earliest reset without recording an item failure; only when no engine
-succeeds and none is merely cooling down does the item record a failure. A
-missing reset uses a 30-minute retry interval.
-The pause appears in the inbox and follows the budget notification route.
+on the same limited engine. When the chain runs out and an engine in it was already cooling down, the item
+records no failure and waits. If only plan limits are in the way, Hall pauses
+the model workers of every repository until the earliest reset; a missing reset
+uses a 30-minute retry interval. If an engine is in backoff after its own
+failure, only the roles that depend on it wait, in that repository: checks,
+other roles and other repositories go on, and `hall doctor` says why the engine
+rests. When every engine of the chain failed in the same run, the item records
+a failure.
+A pause appears in the inbox and follows the budget notification route.
 Use `hall daemon resume` to retry early after a top-up.
 
 Recoverable infra/engine `run_failed` holds are distinguished from
@@ -925,9 +928,10 @@ Each role has a table with the same keys: `[budget.review]`, `[budget.fix]`,
 Architect),
 `[budget.librarian]` and `[budget.build]` (the Builder). A table's
 `model` wins over `<role>_model`, and its `fallback` is used when `model` is
-unavailable (a run that fails fast without tokens is retried once with it),
-overloaded or rate-limited, when the engine's CLI can't start or its output
-can't be read, or when its sandbox refuses a gate.
+unavailable (a run that fails fast without tokens is retried once with it) or
+overloaded. A fallback on another engine is also used when the engine is
+rate-limited, its CLI can't start, its output can't be read, or its sandbox
+refuses a gate; a second model on the same engine would fail the same way.
 
 Every run has a per-run cap, `max_usd`, passed to Claude as
 `--max-budget-usd`. When a role's table doesn't set it, the default applies:

@@ -92,6 +92,7 @@ fn read_state_at(hall: &crate::journal::Hall, now: Timestamp) -> State {
     state
 }
 
+#[cfg(test)]
 fn read_state(hall: &crate::journal::Hall) -> State {
     read_state_at(hall, crate::worker::now())
 }
@@ -158,9 +159,54 @@ pub(crate) fn available_fallbacks(
     out
 }
 
+/// Whether every engine in `chain` is out of service for now, at least one of
+/// them only after a failure of its own.
+fn rest(state: &State, chain: &[Target], now: Timestamp) -> Option<super::Rest> {
+    let until = chain
+        .iter()
+        .map(|t| cooling_until(state, &t.engine, now))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .min()?;
+    let limited = |engine: &str| state.limits.get(engine).is_some_and(|u| *u > now);
+    let resting = chain.iter().find(|t| !limited(&t.engine))?;
+    Some(super::Rest {
+        until,
+        reason: why_resting(&state.backoffs, &resting.engine),
+    })
+}
+
+fn why_resting(backoffs: &BTreeMap<String, EngineBackoff>, engine: &str) -> String {
+    match backoffs.get(engine).and_then(|b| b.reason.as_deref()) {
+        Some(why) => format!("{engine} failed ({why})"),
+        None => format!("{engine} failed"),
+    }
+}
+
+pub(super) fn resting(repo: &Repo, role: crate::config::Role) -> Option<super::Rest> {
+    let r = crate::engine::resolve_role(&repo.config, role);
+    let chain = targets_for(
+        &repo.config,
+        &r.engine,
+        &r.model,
+        &r.fallbacks,
+        r.fallback_model.as_deref(),
+    );
+    let now = crate::worker::now();
+    rest(&read_state_at(&repo.hall, now), &chain, now)
+}
+
+pub(super) fn resting_for(repo: &Repo, req: &RunRequest) -> Option<super::Rest> {
+    let now = crate::worker::now();
+    rest(&read_state_at(&repo.hall, now), &targets(repo, req), now)
+}
+
 #[derive(Default)]
 pub(crate) struct EngineStatus {
+    /// The end of a plan limit.
     pub until: Option<Timestamp>,
+    /// The end of a rest after the engine's own failure, and the failure.
+    pub backoff: Option<(Timestamp, String)>,
     pub exhausted_roles: Vec<&'static str>,
 }
 
@@ -197,7 +243,8 @@ pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<EngineProbe, E
         return engines;
     };
     let config = &repo.config;
-    let state = read_state(&repo.hall);
+    let now = crate::worker::now();
+    let state = read_state_at(&repo.hall, now);
     for name in config.engines.custom.keys() {
         engines.entry(Cli(name.to_ascii_lowercase())).or_default();
     }
@@ -220,9 +267,11 @@ pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<EngineProbe, E
             r.fallback_model.as_deref(),
         );
         // The record stays until the role next succeeds; it holds only while
-        // every engine in the chain is still limited, as in `role_states`.
+        // every engine in the chain is still out, as in `role_states`.
         let exhausted = state.exhausted.contains(role.as_str())
-            && chain.iter().all(|t| state.limits.contains_key(&t.engine));
+            && chain
+                .iter()
+                .all(|t| cooling_until(&state, &t.engine, now).is_some());
         for target in chain {
             let probe = if is_cli(&target.engine, config) {
                 Cli(target.engine.clone())
@@ -242,6 +291,15 @@ pub(crate) fn configured_engines(repo: Option<&Repo>) -> BTreeMap<EngineProbe, E
         status.until = status
             .until
             .max(state.limits.get(&probe.label(config)).copied());
+        // An API provider's rest is kept under the name its role gives it.
+        let names: &[&str] = match probe {
+            Cli(name) => &[name],
+            Api(name) => &[name, "api"],
+        };
+        status.backoff = names.iter().find_map(|name| {
+            let b = state.backoffs.get(*name).filter(|b| b.until > now)?;
+            Some((b.until, b.reason.clone().unwrap_or_default()))
+        });
     }
     engines
 }
@@ -476,7 +534,8 @@ pub(super) fn run(
             backoffs.extend(b);
         }
         if is_cooling(&target.engine, &limits, &backoffs, now_step) {
-            skipped_cooling = true;
+            // An engine that failed in this very run isn't one to wait for.
+            skipped_cooling |= !chain[..idx].iter().any(|t| t.engine == target.engine);
             continue;
         }
         // An engine edits only under this run's own claim, which lasts longer
@@ -653,13 +712,24 @@ pub(super) fn run(
             message.push_str(&format!(" ({})", crate::output::clip(e, 120)));
         }
         // Only when no engine succeeded and none is merely cooling down does
-        // the item record a failure; if any engine is cooling down, pause.
-        // A blocked gate is no exception: its reason is in the message.
+        // the item record a failure. A blocked gate is no exception: its
+        // reason is in the message. Plan limits alone pause the daemon; an
+        // engine that failed by itself makes only this work wait.
         if let Some(kept) = blocked {
             result = kept;
         }
         if let Some(reset) = earliest {
-            result.failure = Some(Failure::RateLimited { until: Some(reset) });
+            let failed = chain.iter().find(|t| {
+                limits.get(&t.engine).is_none_or(|u| *u <= now_end)
+                    && backoffs.get(&t.engine).is_some_and(|b| b.until > now_end)
+            });
+            result.failure = Some(match failed {
+                Some(t) => Failure::CoolingDown {
+                    until: reset,
+                    reason: why_resting(&backoffs, &t.engine),
+                },
+                None => Failure::RateLimited { until: Some(reset) },
+            });
             message.push_str(&format!(". Retry at {reset}"));
         }
         if !lone_error
@@ -754,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cooling_fallback_pauses_when_primary_hits_an_engine_error() {
+    fn work_waits_for_a_limited_fallback_when_the_primary_breaks() {
         for cooling_before in [true, false] {
             let (_tmp, repo) = init_repo();
             let req = request(&repo, &["codex:gpt-5"], true);
@@ -772,7 +842,8 @@ mod tests {
             })
             .unwrap();
             assert!(
-                matches!(&out.failure, Some(Failure::RateLimited { until: Some(_) })),
+                matches!(&out.failure, Some(Failure::CoolingDown { reason, .. })
+                    if reason.starts_with("claude failed (could not run ")),
                 "cooling before: {cooling_before}: {:?}",
                 out.failure
             );
@@ -874,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cooling_engine_pauses_whatever_the_next_one_fails_with() {
+    fn only_plan_limits_pause_whatever_the_next_engine_fails_with() {
         for unavailable in [true, false] {
             let (_tmp, repo) = init_repo();
             let req = request(&repo, &["codex:gpt-5"], true);
@@ -888,8 +959,10 @@ mod tests {
                 })
             })
             .unwrap();
+            let limited = matches!(out.failure, Some(Failure::RateLimited { until: Some(_) }));
+            let waits = matches!(out.failure, Some(Failure::CoolingDown { .. }));
             assert!(
-                matches!(out.failure, Some(Failure::RateLimited { until: Some(_) })),
+                if unavailable { limited } else { waits },
                 "{:?}",
                 out.failure
             );
@@ -1041,7 +1114,7 @@ mod tests {
         .unwrap();
         // The item waits and keeps its retries; the reason is still kept.
         assert!(
-            matches!(out.failure, Some(Failure::RateLimited { until: Some(_) })),
+            matches!(out.failure, Some(Failure::CoolingDown { .. })),
             "{:?}",
             out.failure
         );
@@ -1089,7 +1162,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 1);
-        assert!(matches!(out.failure, Some(Failure::RateLimited { .. })));
+        assert!(matches!(out.failure, Some(Failure::CoolingDown { .. })));
         assert_eq!(read_state(&repo.hall).backoffs["codex"].failures, 2);
     }
 
@@ -1331,5 +1404,60 @@ base_url = "http://127.0.0.1:1"
                 until: Some(limit_until),
             })
         );
+    }
+
+    #[test]
+    fn a_broken_engine_with_two_models_is_a_failure_not_a_wait() {
+        for message in [
+            format!("{PERMISSION_DENIED}read_file"),
+            format!("{GATE_BLOCKED}`cargo test`: operation not permitted"),
+            "could not run claude: not found".into(),
+        ] {
+            let (_tmp, repo) = init_repo();
+            let mut req = request(&repo, &[], false);
+            req.fallback_model = Some("sonnet".into());
+            let mut calls = 0;
+            let out = run(&repo, Some(ItemId(1)), &req, |_| {
+                calls += 1;
+                Ok(failed(Failure::Error {
+                    message: message.clone(),
+                }))
+            })
+            .unwrap();
+            assert_eq!(calls, 1);
+            assert_eq!(out.failure, Some(Failure::Error { message }));
+        }
+    }
+
+    #[test]
+    fn a_role_rests_only_after_a_failure_and_while_no_engine_can_run() {
+        let (_tmp, repo) = init_repo();
+        let req = request(&repo, &["codex:gpt-5"], true);
+        let now = crate::worker::now();
+        let soon = now + SignedDuration::from_mins(5);
+        let later = now + SignedDuration::from_hours(3);
+        update(&repo.hall, |s| {
+            s.limits.insert("claude".into(), later);
+        });
+        assert_eq!(resting_for(&repo, &req), None, "codex can run");
+        update(&repo.hall, |s| {
+            s.limits.insert("codex".into(), later);
+        });
+        assert_eq!(resting_for(&repo, &req), None, "plan limits pause instead");
+        update(&repo.hall, |s| {
+            s.limits.remove("codex");
+            let b = s.backoffs.entry("codex".into()).or_default();
+            b.until = soon;
+            b.reason = Some("permission denied".into());
+        });
+        let rest = resting_for(&repo, &req).unwrap();
+        assert_eq!(rest.until, soon);
+        assert_eq!(rest.reason, "codex failed (permission denied)");
+        let probe = EngineProbe::Cli("codex".into());
+        let mut repo = repo;
+        repo.config.engines.fallback = vec!["codex:gpt-5".into()];
+        let status = &configured_engines(Some(&repo))[&probe];
+        assert_eq!(status.until, None);
+        assert_eq!(status.backoff, Some((soon, "permission denied".into())));
     }
 }

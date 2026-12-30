@@ -180,6 +180,7 @@ fn an_interrupted_rebase_keeps_what_a_person_resolved_since() {
         }
         // Failed runs leave it too, and the second one asks the person.
         for held in [0, 1] {
+            assert_eq!(env.fake_calls().len(), held + 1, "each tick ran an engine");
             assert_eq!(events(&env, &id, "held").len(), held);
             assert!(hallmark::git::rebase_in_progress(&wt));
             assert_eq!(
@@ -189,6 +190,61 @@ fn an_interrupted_rebase_keeps_what_a_person_resolved_since() {
             if held == 0 {
                 run_worker_at(&env, "delivery", &script, Timestamp::now());
             }
+        }
+    }
+}
+
+/// After a resumed run that couldn't finish, the rebase is still Hallmark's,
+/// until someone changes a file.
+#[cfg(unix)]
+#[test]
+fn a_resumed_rebase_stays_ours_until_a_person_changes_it() {
+    for touched in [false, true] {
+        let env = Env::initialized();
+        let (id, wt, _) =
+            reopened_delivery_item(&env, "Retry webhooks", "https://github.com/acme/app/pull/1");
+        commit_file(&env.repo, "retry.rs", "fn retry() { main_side(); }\n");
+        append(
+            &env,
+            &id,
+            "delivery",
+            Body::RebaseRequested {
+                onto: "main".into(),
+                reason: "conflicts with main".into(),
+                files: vec!["retry.rs".into()],
+            },
+        );
+        let _ = std::process::Command::new("git")
+            .current_dir(&wt)
+            .args(["rebase", "main"])
+            .output()
+            .unwrap();
+        let round = hall(&env).load_item(id.parse().unwrap()).unwrap().round;
+        died(&env, &id, round);
+        let limited = env.script(json!([{"role": "fixer", "fail": "rate_limit"}]));
+        let step = run_worker_at(&env, "delivery", &limited, Timestamp::now());
+        assert_eq!(step["progress"], "pause", "{step}");
+        assert!(hallmark::git::rebase_in_progress(&wt));
+
+        if touched {
+            std::fs::write(wt.join("retry.rs"), "fn retry() { by_hand(); }\n").unwrap();
+        }
+        let script = env.script(json!([{
+            "role": "fixer",
+            "files": {"retry.rs": "fn retry() { both(); }\n"},
+            "run": ["git add retry.rs", "GIT_EDITOR=true git rebase --continue"],
+            "result": "resolved"
+        }]));
+        let later = Timestamp::now() + SignedDuration::from_hours(2);
+        run_worker_at(&env, "delivery", &script, later);
+        assert_eq!(events(&env, &id, "held").len(), usize::from(touched));
+        assert_eq!(hallmark::git::rebase_in_progress(&wt), touched);
+        assert_eq!(env.fake_calls().len(), 1 + usize::from(!touched));
+        if touched {
+            let kept = std::fs::read_to_string(wt.join("retry.rs")).unwrap();
+            assert_eq!(kept, "fn retry() { by_hand(); }\n");
+        } else {
+            assert_eq!(state(&env, &id), "checks");
         }
     }
 }
@@ -288,6 +344,20 @@ fn delivery_feedback_and_ci_fix_interrupted_runs_archive_diff_and_retry() {
         run_worker_at(&env, "delivery", &s1, Timestamp::now());
         assert!(events(&env, &id, "held").is_empty(), "{mode}");
 
+        // While no engine can run, the ticks archive the edits once.
+        let limits = hall(&env).root.join("engine-limits.json");
+        let until = Timestamp::now() + SignedDuration::from_hours(3);
+        let limited = json!({"limits": {"claude": until}, "last": {}});
+        std::fs::write(&limits, limited.to_string()).unwrap();
+        for _ in 0..3 {
+            run_worker_at(&env, "delivery", &s1, Timestamp::now());
+        }
+        assert_eq!(events(&env, &id, "worktree_recovered").len(), 1, "{mode}");
+        let dir = hall(&env).item_recovery(id.parse().unwrap());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "{mode}");
+        assert_eq!(env.fake_calls().len(), 1, "{mode}");
+        std::fs::remove_file(&limits).unwrap();
+
         // Second run finishes and commits without holding; diff is archived first.
         let s2 = env.script(json!([{
             "role": "fixer",
@@ -317,7 +387,11 @@ fn delivery_feedback_and_ci_fix_interrupted_runs_archive_diff_and_retry() {
             std::fs::read_to_string(hall(&env).item_dir(id.parse().unwrap()).join(diff_rel))
                 .unwrap();
         assert!(diff_body.contains("partial();"), "{mode}: {diff_body}");
-        assert!(diff_body.contains("wip note"), "{mode}: {diff_body}");
+        assert!(
+            diff_body.contains("scratch.txt (9 bytes)"),
+            "{mode}: {diff_body}"
+        );
+        assert!(!diff_body.contains("wip note"), "{mode}: {diff_body}");
     }
 }
 
@@ -699,7 +773,17 @@ fn cli_adapter_failures_back_off_and_succeed_without_item_failures() {
 
 #[test]
 fn engine_backoff_skips_cli_until_cooldown_and_only_counts_failure_when_none_cooling() {
+    // Alone, and with a second model on the same broken engine.
+    for second_model in [false, true] {
+        engine_backoff(second_model);
+    }
+}
+
+fn engine_backoff(second_model: bool) {
     let env = Env::initialized();
+    if second_model {
+        set_config(&env, "roles.fix.fallback", r#"["haiku"]"#);
+    }
     let (id, _wt, _) = fixing_item(&env, "No fallback item");
     let t0 = Timestamp::now();
 
@@ -714,7 +798,7 @@ fn engine_backoff_skips_cli_until_cooldown_and_only_counts_failure_when_none_coo
     // its CLI and without incrementing item run_failed count!
     let s2 = env.script(json!([{"role": "fixer", "fail": "permission_denied"}]));
     let step2 = run_worker_at(&env, "fixer", &s2, t0 + SignedDuration::from_secs(120));
-    assert_eq!(step2["progress"], "pause", "{step2}");
+    assert_eq!(step2["progress"], "idle", "{step2}");
     assert_eq!(
         env.fake_calls().len(),
         1,
@@ -750,6 +834,7 @@ fn recoverable_hold_auto_releases_at_exact_cooldown_and_stops_at_retry_cap() {
             Body::held_recoverable(
                 HoldKind::RunFailed,
                 "the fixer run failed twice: agy permission denied".into(),
+                "fixer",
                 vec![],
             ),
         );
@@ -784,6 +869,7 @@ fn recoverable_hold_auto_releases_at_exact_cooldown_and_stops_at_retry_cap() {
         Body::held_recoverable(
             HoldKind::RunFailed,
             "the fixer run failed twice: persistent error".into(),
+            "fixer",
             vec![],
         ),
     );
@@ -815,6 +901,7 @@ fn recoverable_hold_auto_releases_when_fallback_becomes_available_or_hall_upgrad
         Body::held_recoverable(
             HoldKind::RunFailed,
             "the fixer run failed twice: agy permission denied".into(),
+            "fixer",
             vec![],
         ),
     );
@@ -854,6 +941,7 @@ fn recoverable_hold_auto_releases_when_fallback_becomes_available_or_hall_upgrad
             reason: "the fixer run failed twice: agy permission denied".into(),
             recoverable: Some(true),
             hall_version: Some("0.3.80".into()),
+            role: Some("fixer".into()),
             available_fallbacks: vec![],
         },
     );
@@ -905,6 +993,7 @@ fn human_decision_holds_are_never_auto_released_by_any_trigger() {
                 reason: (*reason).into(),
                 recoverable: Some(false),
                 hall_version: Some("0.3.80".into()),
+                role: Some("fixer".into()),
                 available_fallbacks: vec![],
             },
         );
@@ -950,6 +1039,138 @@ fn human_decision_holds_are_never_auto_released_by_any_trigger() {
         );
     }
     assert_eq!(state(&env, &esc_id), "escalated");
+}
+
+/// Holds from before `recoverable` was recorded: only a failure that is surely
+/// an engine's lets go of them.
+#[test]
+fn older_holds_are_released_only_for_an_engine_failure() {
+    let env = Env::initialized();
+    set_config(&env, "engines.fallback", r#"["codex:gpt-5"]"#);
+    let t0 = Timestamp::now();
+    let twice = "the fixer run failed twice: ";
+    let cases = [
+        (
+            "the writer did not finish the change: A person must choose",
+            false,
+        ),
+        ("reached its $1.00 per-run cap; raise it", false),
+        ("reached --max-budget-usd", false),
+        ("the working changes do not match the writer report", false),
+        ("timed out", false),
+        ("agy permission denied in headless mode: read_file", true),
+    ];
+    for (why, released) in cases {
+        for (after, version) in [
+            (SignedDuration::from_hours(48), "0.0.1"),
+            (SignedDuration::from_secs(1), "99.0.0"),
+        ] {
+            let (id, _, _) = fixing_item(&env, why);
+            let item: ItemId = id.parse().unwrap();
+            let mut ev = Event::new(
+                "fixer",
+                Some(item),
+                Body::Held {
+                    kind: HoldKind::RunFailed,
+                    reason: format!("{twice}{why}"),
+                    recoverable: None,
+                    hall_version: None,
+                    role: None,
+                    available_fallbacks: vec![],
+                },
+            );
+            ev.t = t0;
+            hall(&env).append_item(item, &ev).unwrap();
+            hall(&env).refresh_item_json(item).unwrap();
+            let repo = Repo::discover(&env.repo).unwrap();
+            let got = auto_release_holds_at(&repo, t0 + after, version).unwrap();
+            // An older hold has no version or role: only time lets it go.
+            let expected = released && after > SignedDuration::from_hours(1);
+            assert_eq!(got.contains(&id), expected, "{why} after {after}");
+            env.hall(&env.repo, &["drop", &id, "--reason", "done"]);
+        }
+    }
+}
+
+/// The Architect runs on the Front Desk's engines, not the Builder's.
+#[test]
+fn a_hold_compares_the_fallbacks_of_the_role_that_failed() {
+    for (role, at_once) in [("architect", false), ("resume", false), ("builder", true)] {
+        let env = Env::initialized();
+        set_config(&env, "roles.build.fallback", r#"["codex:gpt-5"]"#);
+        let (id, _) = env.new_item("Held in development");
+        let item: ItemId = id.parse().unwrap();
+        let why = format!("the {role} run failed twice: timed out");
+        let held = Body::held_recoverable(HoldKind::RunFailed, why, role, vec![]);
+        append(&env, &id, role, held);
+        let repo = Repo::discover(&env.repo).unwrap();
+        let since = repo.hall.load_item(item).unwrap().hold.unwrap().since;
+        let release = |secs| {
+            let at = since + SignedDuration::from_secs(secs);
+            auto_release_holds_at(&repo, at, hall_version()).unwrap()
+        };
+        assert_eq!(!release(299).is_empty(), at_once, "{role}");
+        assert_eq!(!release(300).is_empty(), !at_once, "{role}");
+    }
+}
+
+/// An engine that fails in one repository rests there only.
+#[test]
+fn a_resting_engine_leaves_other_repositories_and_the_checks_alone() {
+    let env = Env::initialized();
+    let other = env.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    commit_file(&other, "README.md", "# other\n");
+    assert_eq!(env.hall(&other, &["init"]).code, 0);
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-q", "-m", "Adopt Hallmark"]);
+
+    // Here: a broken engine, one item to fix, one to review, one to check.
+    let (fixing, _, _) = fixing_item(&env, "To fix");
+    let ready = |dir: &Path, title: &str| {
+        let r = env.hall(dir, &["new", title, "--no-split"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        let wt = PathBuf::from(r.json["worktree"].as_str().unwrap());
+        commit_file(&wt, "a.rs", "fn a() {}\n");
+        assert_eq!(env.hall(&wt, &["ready"]).code, 0);
+        r.json["id"].as_str().unwrap().to_string()
+    };
+    let reviewed = ready(&env.repo, "To review");
+    let t0 = Timestamp::now();
+    let empty = env.script(json!([]));
+    run_worker_at(&env, "assayer", &empty, t0);
+    assert_eq!(state(&env, &reviewed), "review");
+    let script = env.script(json!([{"role": "fixer", "fail": "permission_denied"}]));
+    run_worker_at(&env, "fixer", &script, t0);
+    assert_eq!(events(&env, &fixing, "run_failed").len(), 1);
+    let checked = ready(&env.repo, "To check");
+    // There: one item to check.
+    ready(&other, "Elsewhere");
+
+    let script = env.script(json!([]));
+    let r = env.hall_fake_at(
+        &env.root,
+        &script,
+        t0 + SignedDuration::from_secs(60),
+        &["daemon", "run", "--once"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    let steps = r.json["steps"].as_array().unwrap();
+    assert!(
+        steps.iter().all(|s| s["progress"] != "pause"),
+        "{}",
+        r.stdout
+    );
+    let assayed = |repo: &str| {
+        steps
+            .iter()
+            .any(|s| s["repo"] == repo && s["worker"] == "assayer" && s["progress"] == "worked")
+    };
+    assert!(assayed("other"), "{}", r.stdout);
+    assert!(assayed("app"), "checks need no engine: {}", r.stdout);
+    assert_eq!(state(&env, &checked), "review");
+    assert_eq!(env.fake_calls().len(), 1, "only the fixer's failed run");
 }
 
 // --- Criterion 5: Missing worktree recreation in fixer, builder, delivery ----
@@ -1131,6 +1352,7 @@ fn concurrent_hold_auto_release_never_releases_the_same_hold_twice() {
         Body::held_recoverable(
             HoldKind::RunFailed,
             "the fixer run failed twice: timeout".into(),
+            "fixer",
             vec![],
         ),
     );
@@ -1505,6 +1727,7 @@ fn already_available_fallback_does_not_bypass_hold_cooldown() {
         Body::held_recoverable(
             HoldKind::RunFailed,
             "the fixer run failed twice: timeout".into(),
+            "fixer",
             vec!["codex".into()],
         ),
     );

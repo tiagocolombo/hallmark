@@ -432,6 +432,14 @@ fn resume_one(ctx: &WorkerCtx, ix: &Index) -> Result<Option<Progress>> {
     );
     match runner::run_metered(repo, ctx.runner, p.q.item, &req)? {
         Metered::Blocked(stop) => Ok(Some(stop.progress())),
+        Metered::Resting(_) => Ok(Some(Progress::Idle)),
+        Metered::Failed {
+            failure: failure @ Failure::CoolingDown { .. },
+            ..
+        } => Ok(Some(Progress::worked(format!(
+            "{} while resuming {what}",
+            failure.describe()
+        )))),
         Metered::Done(_) => {
             if let Some(id) = p.q.item
                 && let Some((w, read)) = &said

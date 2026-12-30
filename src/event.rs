@@ -416,7 +416,10 @@ pub enum Body {
         /// The `hall` version that recorded this hold.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hall_version: Option<String>,
-        /// Configured fallback engines that were already available when this
+        /// The role whose run failed, for a recoverable hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        /// That role's fallback engines that were already available when this
         /// hold was recorded.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         available_fallbacks: Vec<String>,
@@ -719,6 +722,7 @@ impl Body {
             reason,
             recoverable: Some(false),
             hall_version: Some(crate::recovery::hall_version().to_string()),
+            role: None,
             available_fallbacks: Vec::new(),
         }
     }
@@ -728,6 +732,7 @@ impl Body {
     pub fn held_recoverable(
         kind: HoldKind,
         reason: String,
+        role: &str,
         available_fallbacks: Vec<String>,
     ) -> Body {
         Body::Held {
@@ -735,6 +740,7 @@ impl Body {
             reason,
             recoverable: Some(true),
             hall_version: Some(crate::recovery::hall_version().to_string()),
+            role: Some(role.into()),
             available_fallbacks,
         }
     }
@@ -1486,6 +1492,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 reason,
                 recoverable,
                 hall_version,
+                role,
                 available_fallbacks,
             } => {
                 if *kind == HoldKind::MergeFailed {
@@ -1497,6 +1504,7 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                     since: e.t,
                     recoverable: *recoverable,
                     hall_version: hall_version.clone(),
+                    role: role.clone(),
                     available_fallbacks: available_fallbacks.clone(),
                 })
             }

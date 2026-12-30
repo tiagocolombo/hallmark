@@ -541,7 +541,10 @@ pub struct Hold {
     /// The `hall` version active when this hold was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hall_version: Option<String>,
-    /// Configured fallback engines that were already available when this hold
+    /// The role whose run failed, for a recoverable hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// That role's fallback engines that were already available when this hold
     /// was recorded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub available_fallbacks: Vec<String>,

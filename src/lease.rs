@@ -369,8 +369,19 @@ pub fn claim_next(
     ttl: SignedDuration,
     only: Option<ItemId>,
 ) -> Result<Option<(Item, Lease)>> {
+    claim_next_where(repo, role, holder, ttl, |i| only.is_none_or(|o| o == i.id))
+}
+
+/// [`claim_next`] among the items that `wanted` accepts.
+pub fn claim_next_where(
+    repo: &Repo,
+    role: &str,
+    holder: &str,
+    ttl: SignedDuration,
+    wanted: impl Fn(&Item) -> bool,
+) -> Result<Option<(Item, Lease)>> {
     for cand in candidates(repo, role, holder)? {
-        if only.is_some_and(|o| o != cand.id) {
+        if !wanted(&cand) {
             continue;
         }
         // Re-check the phase limit under the lock: other slots may have

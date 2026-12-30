@@ -158,6 +158,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     let run = runner::run_metered(repo, ctx.runner, Some(id), &req)?;
     match &run {
         Metered::Blocked(stop) => return Ok(stop.progress()),
+        Metered::Resting(_) => return Ok(Progress::Idle),
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..
@@ -218,6 +219,7 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
             )
         }
         Metered::Blocked(stop) => Ok(stop.progress()),
+        Metered::Resting(_) => Ok(Progress::Idle),
     }
 }
 

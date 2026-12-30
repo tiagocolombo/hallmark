@@ -31,8 +31,9 @@ still wedge on transient local or engine failures that need no human decision:
    Hall died, nothing tells the run's resolutions from those a person made
    since. The run is told to keep them, and if it fails the rebase stays as it
    is. A rebase no run left, and a file that changed after the run ended, are a
-   person's and hold the item. When ignore rules changed, new files are named
-   in the diff but not copied, since one may be a `.env` that was ignored.
+   person's and hold the item. New files are named in the archive but not copied,
+   since one may be a `.env` whose ignore rule is gone, and the same leftovers
+   are archived once, however often a tick finds them.
 2. **A failover undoes nothing.** The next engine goes on from the commits and
    uncommitted edits it finds, as it already did after a rate limit, and its
    prompt names the uncommitted files. For the Builder, Hall unstages them when
@@ -44,15 +45,19 @@ still wedge on transient local or engine failures that need no human decision:
    expires (or a newer `hall` version clears stale backoffs). Failing over to a
    succeeding fallback records zero item `run_failed` events; only when no
    engine succeeds and none is merely cooling down does the item record a
-   failure. A blocked gate (ADR 0103) is no exception: while another engine
+   failure. An engine that failed in the same run isn't one to wait for, so a second
+   model on it doesn't hide the failure. Waiting for an engine in backoff makes
+   only that role's work in that repository wait. The daemon-wide pause is for
+   plan limits, which belong to the account. A blocked gate (ADR 0103) is no exception: while another engine
    cools down the item waits, and the refusal is the backoff's reason. Failures
    are counted, and the engines' state is read again before each launch, in the
    shared file, so a run doesn't start an engine that another run just found
    broken.
 4. **Recoverable vs human-decision holds.** `Held` events record whether the
    hold is recoverable (`recoverable: Some(true)` for non-budget infra/engine
-   `run_failed` holds) alongside the recording `hall` version and fallback
-   engines already available at hold time. A writer that ran and reported it
+   `run_failed` holds) alongside the recording `hall` version, the role
+   that failed and its fallback engines already available at hold time. An older
+   hold without these is released only when its reason is an engine's failure. A writer that ran and reported it
    can't finish is not an engine failure: that hold waits for a person. Other human-decision holds (escalations,
    budget caps including per-run USD caps, repeated semantic conflicts,
    `lit`/approval holds, `checks` holds, PR feedback/CI holds, and human

@@ -246,15 +246,30 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
 fn rebase_next(ctx: &WorkerCtx) -> Result<Option<Progress>> {
     let repo = ctx.repo;
     let ttl = SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
-    let Some((item, held_lease)) = lease::claim_next(repo, ACTOR, &ctx.holder, ttl, None)? else {
+    let resting = runner::resting(repo, Role::Fixer).is_some();
+    let Some((item, held_lease)) = lease::claim_next_where(repo, ACTOR, &ctx.holder, ttl, |i| {
+        !resting || needs_no_run(i)
+    })?
+    else {
         return Ok(None);
     };
-    let r = work(ctx, &item, &held_lease);
+    let r = work(ctx, &item, &held_lease, resting);
     let _ = lease::release_claim(&repo.hall, &held_lease);
     r.map(Some)
 }
 
-fn work(ctx: &WorkerCtx, item: &Item, held_lease: &lease::Lease) -> Result<Progress> {
+/// A rebase that isn't known to conflict: git may do it alone.
+fn needs_no_run(item: &Item) -> bool {
+    item.rebase.as_ref().is_some_and(|r| r.files.is_empty())
+}
+
+/// `resting`: the dev run has no engine to run on for now.
+fn work(
+    ctx: &WorkerCtx,
+    item: &Item,
+    held_lease: &lease::Lease,
+    resting: bool,
+) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
     if item.rebase.is_none() && item.feedback.is_none() && item.ci_fix.is_none() {
@@ -303,6 +318,9 @@ fn work(ctx: &WorkerCtx, item: &Item, held_lease: &lease::Lease) -> Result<Progr
                 ),
             );
         };
+        if resting {
+            return Ok(Progress::Idle);
+        }
         // Finished, not aborted: since the run stopped, a person may have
         // resolved some of the conflicts, and nothing can tell.
         let conflicted = git::conflicted(&wt);
@@ -358,6 +376,9 @@ fn work(ctx: &WorkerCtx, item: &Item, held_lease: &lease::Lease) -> Result<Progr
         return Ok(res);
     }
     if !left.ours.is_empty() {
+        if resting {
+            return Ok(Progress::Idle);
+        }
         let mode = if item.rebase.is_some() {
             "rebase"
         } else if item.feedback.is_some() {
@@ -462,6 +483,10 @@ fn resolve(
         Metered::Blocked(stop) => {
             undo();
             Ok(stop.progress())
+        }
+        Metered::Resting(_) => {
+            undo();
+            Ok(Progress::Idle)
         }
         Metered::Failed {
             failure: Failure::RateLimited { until },
@@ -958,6 +983,7 @@ fn dev_run(
     req.lease = Some(lease::Watch::new(&repo.hall, held_lease));
     let said = match runner::run_metered(repo, ctx.runner, Some(id), &req)? {
         Metered::Blocked(stop) => return Ok(stop.progress()),
+        Metered::Resting(_) => return Ok(Progress::Idle),
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..

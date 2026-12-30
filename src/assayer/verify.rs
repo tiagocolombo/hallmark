@@ -242,6 +242,16 @@ pub fn verify(
                 },
             ));
         }
+        Metered::Resting(rest) => {
+            return Ok((
+                mv,
+                Verification {
+                    checked,
+                    skipped: Some(format!("didn't run: {}", rest.reason)),
+                    ..Default::default()
+                },
+            ));
+        }
         Metered::Failed { failure, .. } => {
             return Ok((
                 mv,

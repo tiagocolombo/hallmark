@@ -273,6 +273,7 @@ pub fn work(
     let outcome = match run {
         Metered::Done(o) => o,
         Metered::Blocked(stop) => return Ok(stop.progress()),
+        Metered::Resting(_) => return Ok(Progress::Idle),
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..
