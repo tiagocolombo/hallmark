@@ -1,6 +1,6 @@
 # 0103. Headless agy runs can run the gates, or say they couldn't
 
-Accepted. Amends ADR 0101.
+Accepted. Amends ADR 0101. Amended by ADR 0110.
 
 `agy`'s sandbox refused to start `nix` (`zsh:1: operation not permitted:
 nix`), so fixer and Delivery runs edited blind. They then stopped without a

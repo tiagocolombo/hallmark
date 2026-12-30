@@ -655,8 +655,12 @@ and, for a Builder or fixer whose changes Hall commits, `git add`,
 `allow_read`, `allow_write`, `unix_sockets` and `domains`, and what the run's
 permitted gates and `dev_commands` need for `nix` and `cargo`; a read-only run
 permitted none of those commands gets only the read rules
-([ADR 0103](decisions/0103-agy-runs-the-gates.md)). When the sandbox still
-refuses a gate, a writer's run fails and the next engine goes on from its
+([ADR 0103](decisions/0103-agy-runs-the-gates.md)). For a
+`nix develop --command` gate, Hall loads the dev shell on the host first, only
+from the main checkout and only when the worktree's flake is identical; the
+gate itself runs in the sandbox
+([ADR 0110](decisions/0110-agy-gets-the-dev-shell-from-hall.md)). When the
+sandbox still refuses a gate, a writer's run fails and the next engine goes on from its
 edits. Codex gets no extra writable directories. Hall checks the lease, worktree, Git
 directory, branch, HEAD and reported paths before it commits the worktree
 changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).

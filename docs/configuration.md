@@ -768,7 +768,10 @@ that uses `nix` or `cargo` also opens the Nix store, the Nix daemon's socket,
 here or not. Hosts aren't added: list the ones a command downloads from.
 `local_binding` isn't passed to `agy`: it applies only to Claude's sandbox. A
 read-only run that is permitted no gate or `dev_command` gets only the read
-rules. If the
+rules. `nix develop --command` gates get their dev shell from Hall, loaded from
+the main checkout, while the worktree's `flake.nix` and `flake.lock` are
+identical to it
+([ADR 0110](decisions/0110-agy-gets-the-dev-shell-from-hall.md)). If the
 sandbox still refuses a gate, a Builder, fixer or Delivery run fails with
 "could not run a gate in the engine's sandbox", and a fallback engine goes on
 from its edits.

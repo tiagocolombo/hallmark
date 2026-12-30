@@ -28,7 +28,12 @@ pub fn find() -> Option<PathBuf> {
 
 /// Searches PATH (with PATHEXT on Windows).
 pub fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    which_in(name, std::env::split_paths(&std::env::var_os("PATH")?))
+}
+
+/// The first program called `name` in `dirs`. As in a shell, a file that can't
+/// be executed is passed over.
+pub fn which_in(name: &str, dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT")
             .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
@@ -39,15 +44,28 @@ pub fn which(name: &str) -> Option<PathBuf> {
     } else {
         vec![String::new()]
     };
-    for dir in std::env::split_paths(&path) {
+    for dir in dirs {
         for ext in &exts {
             let p = dir.join(format!("{name}{ext}"));
-            if p.is_file() {
+            if p.is_file() && executable(&p) {
                 return Some(p);
             }
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        // SAFETY: `p` is a valid, NUL-terminated string for the whole call.
+        .is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) } == 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_path: &Path) -> bool {
+    true
 }
 
 /// PATH with the directory of the `gh` Hallmark found in front, so

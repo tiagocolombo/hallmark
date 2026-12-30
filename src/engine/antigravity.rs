@@ -167,10 +167,43 @@ fn program_of(cmd: &str) -> Option<&str> {
     cmd.split_whitespace().find(|w| !w.contains('='))
 }
 
+fn take_word<'a>(cursor: &mut &'a str) -> Option<&'a str> {
+    let trimmed = cursor.trim_start();
+    let word = trimmed.split_whitespace().next()?;
+    *cursor = &trimmed[word.len()..];
+    Some(word)
+}
+
+/// The inner command wrapped by a default-shell `nix develop --command <inner>`
+/// (or `-c`, optionally with `.` as the flake target), past any leading
+/// `VAR=value` assignments. Non-default targets (such as `.#ci`) return `None`.
+fn nix_develop_inner(cmd: &str) -> Option<&str> {
+    let mut cursor = unassigned(cmd);
+    let prog = take_word(&mut cursor)?;
+    if Path::new(prog).file_name().and_then(|f| f.to_str()) != Some("nix") {
+        return None;
+    }
+    if take_word(&mut cursor)? != "develop" {
+        return None;
+    }
+    let flag = match take_word(&mut cursor)? {
+        "." => take_word(&mut cursor)?,
+        w => w,
+    };
+    if matches!(flag, "--command" | "-c") {
+        let inner = cursor.trim();
+        (!inner.is_empty()).then_some(inner)
+    } else {
+        None
+    }
+}
+
 /// What the sandbox must open for `req`'s commands: the repo's `[sandbox]`
 /// lists, as Claude Code gets them, and what its permitted gates and
 /// `dev_commands` need to start. `agy`'s sandbox takes its paths, sockets and
-/// hosts from the permission rules. Nothing is run to find out.
+/// hosts from the permission rules. Nothing is run here to find out (the
+/// optional Nix dev-shell pre-load in [`prepare_nix_shim`] is separate; ADR
+/// 0110).
 fn sandbox_rules(req: &RunRequest, s: &crate::config::Sandbox) -> Vec<String> {
     let mut read: Vec<&str> = s.allow_read.iter().map(String::as_str).collect();
     let mut write: Vec<&str> = s.allow_write.iter().map(String::as_str).collect();
@@ -246,40 +279,76 @@ fn unassigned(part: &str) -> &str {
     rest
 }
 
-/// The permitted command that `line`, what the model typed, runs: the longest
-/// that starts it or one of its parts (`cd x && cargo test 2>&1 | tail`),
-/// whatever variables are set in front.
-fn gate_in<'a>(req: &'a RunRequest, line: &str) -> Option<&'a str> {
+fn line_runs_command(line: &str, cmd: &str) -> bool {
     let starts = |part: &str, cmd: &str| {
         part.strip_prefix(cmd)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
     };
     let runs = |part: &str, cmd: &str| starts(part.trim(), cmd) || starts(unassigned(part), cmd);
+    runs(line, cmd)
+        || line
+            .split(['&', ';', '|', '\n'])
+            .any(|part| runs(part, cmd))
+}
+
+/// The permitted command that `line`, what the model typed, runs: the longest
+/// that starts it or one of its parts (`cd x && cargo test 2>&1 | tail`),
+/// whatever variables are set in front. Only a loaded default shell makes
+/// its inner command equivalent to the configured Nix gate.
+fn gate_in<'a>(req: &'a RunRequest, line: &str, loaded: bool) -> Option<&'a str> {
     permitted_commands(req)
-        .filter(|cmd| {
-            runs(line, cmd)
-                || line
-                    .split(['&', ';', '|', '\n'])
-                    .any(|part| runs(part, cmd))
+        .filter_map(|cmd| {
+            if line_runs_command(line, cmd) {
+                Some((cmd.len(), cmd))
+            } else if loaded
+                && let Some(inner) = nix_develop_inner(cmd)
+                && line_runs_command(line, inner)
+            {
+                Some((inner.len(), cmd))
+            } else {
+                None
+            }
         })
-        .max_by_key(|cmd| cmd.len())
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, cmd)| cmd)
+}
+
+/// Programs started by permitted commands, including the inner program of any
+/// default-shell `nix develop --command <inner>` gate.
+fn permitted_programs(req: &RunRequest, loaded: bool) -> Vec<&str> {
+    let mut progs = Vec::new();
+    for cmd in permitted_commands(req) {
+        if let Some(p) = program_of(cmd) {
+            progs.push(p);
+        }
+        if loaded && let Some(p) = nix_develop_inner(cmd).and_then(program_of) {
+            progs.push(p);
+        }
+    }
+    progs
 }
 
 /// The programs that start a permitted command, and that `line` starts too or
 /// the shell's `refusal` names: a gate typed some other way (`nix develop -c`).
-fn gate_programs<'a>(req: &'a RunRequest, line: &str, refusal: Option<&str>) -> Vec<&'a str> {
-    let mut typed: Vec<&str> = line
-        .split(['&', ';', '|', '\n'])
-        .filter_map(program_of)
-        .collect();
+fn gate_programs<'a>(permitted: &[&'a str], line: &str, refusal: Option<&str>) -> Vec<&'a str> {
+    let mut typed: Vec<&str> = Vec::new();
+    for part in line.split(['&', ';', '|', '\n']) {
+        if let Some(p) = program_of(part) {
+            typed.push(p);
+        }
+        if let Some(p) = nix_develop_inner(part).and_then(program_of) {
+            typed.push(p);
+        }
+    }
     typed.extend(
         refusal
             .into_iter()
             .flat_map(|r| r.split(':'))
             .map(str::trim),
     );
-    permitted_commands(req)
-        .filter_map(program_of)
+    permitted
+        .iter()
+        .copied()
         .filter(|p| {
             let name = Path::new(p).file_name();
             typed.iter().any(|t| Path::new(t).file_name() == name)
@@ -330,7 +399,12 @@ fn sandbox_refusal<'a>(output: &'a str, programs: &[&str]) -> Option<&'a str> {
 
 /// Notes in `blocked` whether a finished tool call was a gate the sandbox or
 /// the permissions refused. A later call that does run clears it.
-fn note_gate<'a>(req: &'a RunRequest, blocked: &mut BTreeMap<&'a str, String>, info: &Value) {
+fn note_gate<'a>(
+    req: &'a RunRequest,
+    blocked: &mut BTreeMap<&'a str, String>,
+    info: &Value,
+    loaded: bool,
+) {
     let text = |key: &str| info.get(key).and_then(Value::as_str);
     let Some(line) = info
         .pointer("/parameters/CommandLine")
@@ -338,25 +412,29 @@ fn note_gate<'a>(req: &'a RunRequest, blocked: &mut BTreeMap<&'a str, String>, i
     else {
         return;
     };
-    let gate = gate_in(req, line);
+    let gate = gate_in(req, line, loaded);
     // `agy` puts its own refusal of a call first in the error. It counts only
     // for a command as configured: others are denied on purpose.
     let denied = || {
         let configured = gate?;
+        let inner = nix_develop_inner(configured);
         line.split(['&', ';', '|', '\n'])
-            .any(|part| part.trim().starts_with(configured))
+            .any(|part| {
+                let trimmed = part.trim();
+                trimmed.starts_with(configured) || inner.is_some_and(|i| trimmed.starts_with(i))
+            })
             .then_some(())?;
         text("error")?
             .lines()
             .next()
             .filter(|l| l.to_ascii_lowercase().contains("permission denied"))
     };
-    let started: Vec<&str> = permitted_commands(req).filter_map(program_of).collect();
+    let started = permitted_programs(req, loaded);
     let sandboxed = [text("output"), text("error")]
         .into_iter()
         .flatten()
         .find_map(|output| sandbox_refusal(output, &started));
-    let programs = gate_programs(req, line, sandboxed);
+    let programs = gate_programs(&started, line, sandboxed);
     match sandboxed.or_else(denied) {
         Some(why) => {
             if let Some(key) = gate.or_else(|| programs.first().copied()) {
@@ -369,6 +447,13 @@ fn note_gate<'a>(req: &'a RunRequest, blocked: &mut BTreeMap<&'a str, String>, i
         None => {
             for key in gate.into_iter().chain(programs) {
                 blocked.remove(key);
+            }
+            // If `nix develop --command <inner>` was blocked earlier and a
+            // later call ran `<inner>` directly without refusal, clear it.
+            if loaded {
+                blocked.retain(|k, _| {
+                    !nix_develop_inner(k).is_some_and(|inner| line_runs_command(line, inner))
+                });
             }
         }
     }
@@ -431,6 +516,15 @@ fn is_windows_11(ver: &str) -> bool {
 /// with `=` after all other flags; prompts over `ARG_PROMPT_MAX` switch to
 /// `--input-format stream-json` and stream the user event over stdin.
 pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<String> {
+    args_with_extra(req, prompt, schema_path, None)
+}
+
+fn args_with_extra(
+    req: &RunRequest,
+    prompt: &str,
+    schema_path: Option<&Path>,
+    extra_allow: Option<&[String]>,
+) -> Vec<String> {
     let mut a = Vec::new();
     if let Some(m) = &req.model
         && !m.trim().is_empty()
@@ -487,14 +581,22 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
         }
     }
     allow.extend(req.allowed_tools.iter().flat_map(|t| command_rules(t)));
+    if extra_allow.is_some() {
+        for inner in permitted_commands(req).filter_map(nix_develop_inner) {
+            allow.extend(command_rules(&format!("Bash({inner}:*)")));
+        }
+    }
     deny.extend(req.denied_tools.iter().flat_map(|t| command_rules(t)));
     if !req.sandbox_off
         && let Some(s) = &req.sandbox
     {
         allow.extend(sandbox_rules(req, s));
+        allow.extend(extra_allow.unwrap_or_default().iter().cloned());
         // No command may ask to run outside the sandbox.
         deny.push("unsandboxed(*)".into());
     }
+    let mut seen = std::collections::HashSet::new();
+    allow.retain(|r| seen.insert(r.clone()));
     deny.extend(
         req.deny_read
             .iter()
@@ -518,6 +620,289 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     a
 }
 
+/// Host-resolved Nix dev-shell environment and a read-only `nix` shim for
+/// sandboxed `agy` runs (ADR 0110).
+///
+/// `agy --sandbox` (macOS Seatbelt) cannot connect to Unix domain sockets such
+/// as `/nix/var/nix/daemon-socket/socket` via `write_file(...)` rules, so
+/// `nix develop --command <cmd>` fails inside the sandbox even when `/nix/store`
+/// is readable. Pre-entering the dev shell on the host from the trusted main
+/// checkout and installing a small `nix` shim lets default-shell
+/// `nix develop --command <cmd>` exec `<cmd>` directly inside `agy --sandbox`
+/// with the Nix toolchain already on `PATH` and no sandbox bypass.
+struct NixShim {
+    #[cfg(unix)]
+    _dir: tempfile::TempDir,
+    allow_rules: Vec<String>,
+    env: Vec<(String, String)>,
+    path: String,
+}
+
+#[cfg(unix)]
+const NIX_SHIM_TIMEOUT_SECS: u64 = 120;
+#[cfg(unix)]
+const NIX_ENV_SENTINEL: &[u8] = b"\0__HALL_NIX_ENV_START__\0";
+
+#[cfg(unix)]
+fn flakes_match(trusted_dir: &Path, cwd: &Path) -> bool {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    fn regular(path: &Path) -> std::io::Result<std::fs::File> {
+        if !path.symlink_metadata()?.is_file() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let file = std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(file)
+    }
+
+    for name in ["flake.nix", "flake.lock"] {
+        match (regular(&trusted_dir.join(name)), regular(&cwd.join(name))) {
+            (Ok(mut trusted), Ok(branch)) => {
+                let mut expected = Vec::new();
+                let mut actual = Vec::new();
+                if trusted.read_to_end(&mut expected).is_err()
+                    || branch
+                        .take(expected.len() as u64 + 1)
+                        .read_to_end(&mut actual)
+                        .is_err()
+                    || actual != expected
+                {
+                    return false;
+                }
+            }
+            (Err(a), Err(b))
+                if name == "flake.lock"
+                    && a.kind() == ErrorKind::NotFound
+                    && b.kind() == ErrorKind::NotFound => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[cfg(unix)]
+fn parse_nix_env(stdout: &[u8], env_remove: &[String]) -> Option<(Vec<(String, String)>, String)> {
+    let pos = stdout
+        .windows(NIX_ENV_SENTINEL.len())
+        .position(|w| w == NIX_ENV_SENTINEL)?;
+    let env_bytes = &stdout[pos + NIX_ENV_SENTINEL.len()..];
+    let mut env = Vec::new();
+    let mut nix_path = String::new();
+    for entry in env_bytes.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Ok(s) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((k, v)) = s.split_once('=') else {
+            continue;
+        };
+        if k.is_empty() || k.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0)) {
+            continue;
+        }
+        // `nix develop` points the temporary directories at one of its own,
+        // which the sandbox can't write; the run keeps its own.
+        if matches!(
+            k,
+            "PWD"
+                | "OLDPWD"
+                | "SHLVL"
+                | "_"
+                | "TMPDIR"
+                | "TMP"
+                | "TEMP"
+                | "TEMPDIR"
+                | "NIX_BUILD_TOP"
+        ) || env_remove.iter().any(|r| r == k)
+        {
+            continue;
+        }
+        if k == "PATH" {
+            nix_path = v.to_string();
+        } else {
+            env.push((k.to_string(), v.to_string()));
+        }
+    }
+    Some((env, nix_path))
+}
+
+/// `value` with every path in `from` moved to the same place in `to`: a
+/// `shellHook` that exports `$PWD/target` names the main checkout, and the run
+/// works in its own worktree.
+#[cfg(unix)]
+fn rebase_paths(value: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find(from) {
+        let (before, found) = rest.split_at(at);
+        let after = &found[from.len()..];
+        out.push_str(before);
+        // `/src/app` is not a part of `/src/app-2`.
+        let whole = after.is_empty() || after.starts_with(['/', ':', ' ', ';', '"', '\'']);
+        out.push_str(if whole { to } else { from });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn remaining(req: &RunRequest, start: Instant) -> Option<Duration> {
+    (req.timeout_secs > 0)
+        .then(|| Duration::from_secs(req.timeout_secs).saturating_sub(start.elapsed()))
+}
+
+#[cfg(all(test, unix))]
+fn prepare_nix_shim_with_bin(req: &RunRequest, nix_bin: &Path) -> Option<NixShim> {
+    preload(req, nix_bin, Instant::now())
+}
+
+#[cfg(not(unix))]
+fn preload(_req: &RunRequest, _nix_bin: &Path, _start: Instant) -> Option<NixShim> {
+    None
+}
+
+#[cfg(unix)]
+fn preload(req: &RunRequest, nix_bin: &Path, start: Instant) -> Option<NixShim> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if req.sandbox_off || req.sandbox.is_none() {
+        return None;
+    }
+    if !permitted_commands(req).any(|c| nix_develop_inner(c).is_some()) {
+        return None;
+    }
+    let trusted_root = req.trusted_root.as_deref()?;
+    if !flakes_match(trusted_root, &req.cwd) {
+        return None;
+    }
+
+    let req_path = req
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.as_str());
+
+    let mut cmd = crate::process::command(nix_bin);
+    cmd.args([
+        "develop",
+        "--no-write-lock-file",
+        "--command",
+        "sh",
+        "-c",
+        r#"printf '\000__HALL_NIX_ENV_START__\000'; exec env -0"#,
+    ])
+    .current_dir(trusted_root)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    for k in &req.env_remove {
+        cmd.env_remove(k);
+    }
+    if let Some(p) = req_path {
+        cmd.env("PATH", p);
+    }
+
+    let cap = Duration::from_secs(NIX_SHIM_TIMEOUT_SECS);
+    if remaining(req, start).is_some_and(|left| left.is_zero()) {
+        return None;
+    }
+    let child = spawn_group(&mut cmd).ok()?;
+    let limit = remaining(req, start).unwrap_or(cap).min(cap);
+    let waited = wait_output_with_limit(child, Some(limit), req.lease.as_ref()).ok()?;
+    if let Some(stop) = waited.stopped {
+        eprintln!("hallmark: skipping nix shim: {stop:?}");
+        return None;
+    }
+    if !waited.output.status.success() {
+        let stderr = String::from_utf8_lossy(&waited.output.stderr);
+        let detail = crate::output::clip(stderr.trim(), 200);
+        eprintln!(
+            "hallmark: skipping nix shim (exit {:?}): {detail}",
+            waited.output.status.code()
+        );
+        return None;
+    }
+
+    let (mut env, nix_path) = parse_nix_env(&waited.output.stdout, &req.env_remove)?;
+    let (from, to) = (
+        crate::paths::display(trusted_root),
+        crate::paths::display(&req.cwd),
+    );
+    let from = from.trim_end_matches('/');
+    if !from.is_empty() {
+        // PATH also starts host processes. Keep the trusted checkout's tools.
+        for (_, v) in &mut env {
+            *v = rebase_paths(v, from, &to);
+        }
+    }
+
+    let dir = tempfile::Builder::new()
+        .prefix("hallmark-nix-shim-")
+        .tempdir()
+        .ok()?;
+    let real_nix = crate::paths::display(nix_bin).replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"${{1:-}}\" = \"develop\" ]; then\n\
+           if {{ [ \"${{2:-}}\" = \"--command\" ] || [ \"${{2:-}}\" = \"-c\" ]; }} && [ \"$#\" -ge 3 ]; then\n\
+             shift 2\n\
+             exec \"$@\"\n\
+           fi\n\
+           if [ \"${{2:-}}\" = \".\" ] && {{ [ \"${{3:-}}\" = \"--command\" ] || [ \"${{3:-}}\" = \"-c\" ]; }} && [ \"$#\" -ge 4 ]; then\n\
+             shift 3\n\
+             exec \"$@\"\n\
+           fi\n\
+         fi\n\
+         exec '{real_nix}' \"$@\"\n"
+    );
+    let shim_path = dir.path().join("nix");
+    std::fs::write(&shim_path, script).ok()?;
+    std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755)).ok()?;
+
+    let mut allow_rules = Vec::new();
+    let raw_dir = crate::paths::display(dir.path());
+    allow_rules.extend(path_rules("read_file", &raw_dir));
+    if let Ok(canon) = dunce::canonicalize(dir.path()) {
+        let canon_str = crate::paths::display(&canon);
+        if canon_str != raw_dir {
+            allow_rules.extend(path_rules("read_file", &canon_str));
+        }
+    }
+
+    let path = merge_paths(&raw_dir, &nix_path, req_path);
+
+    Some(NixShim {
+        _dir: dir,
+        allow_rules,
+        env,
+        path,
+    })
+}
+
+#[cfg(unix)]
+fn merge_paths(shim_dir: &str, nix_path: &str, req_path: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for seg in std::iter::once(shim_dir)
+        .chain(nix_path.split(':'))
+        .chain(req_path.into_iter().flat_map(|p| p.split(':')))
+    {
+        if Path::new(seg).is_absolute() && seen.insert(seg) {
+            parts.push(seg);
+        }
+    }
+    parts.join(":")
+}
+
 pub fn run(req: &RunRequest) -> RunOutcome {
     run_with_bin(req, &Tool::Antigravity.command())
 }
@@ -527,6 +912,31 @@ pub(crate) fn run_with_bin(req: &RunRequest, bin: &str) -> RunOutcome {
 }
 
 fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) -> RunOutcome {
+    run_checked_with_nix(
+        req,
+        bin,
+        sandbox_works,
+        || crate::gh::which("nix"),
+        Instant::now(),
+    )
+}
+
+/// The program a bare name starts on the host: the first executable in an
+/// absolute directory of `path`.
+fn host_program(name: &str, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    let dirs = std::env::split_paths(path).filter(|d| d.is_absolute());
+    crate::gh::which_in(name, dirs)
+}
+
+/// `start` is when the run began: its time limit covers the preload and the
+/// engine together.
+fn run_checked_with_nix(
+    req: &RunRequest,
+    bin: &str,
+    sandbox_works: impl Fn() -> bool,
+    find_nix: impl FnOnce() -> Option<std::path::PathBuf>,
+    start: Instant,
+) -> RunOutcome {
     // Auto mode outside a working sandbox would run any command (ADR 0078).
     if is_writer(req) && !req.sandbox_off && !sandbox_works() {
         return failed_with_stream(
@@ -544,7 +954,6 @@ fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) ->
     }
     let prompt = compose_prompt(req, false);
     let via_stdin = prompt.len() > ARG_PROMPT_MAX;
-    let start = Instant::now();
     let ms = |s: Instant| s.elapsed().as_millis() as u64;
 
     let schema_file = match req.json_schema.as_deref().map(write_schema).transpose() {
@@ -562,9 +971,41 @@ fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) ->
         }
     };
 
-    let argv = args(req, &prompt, schema_file.as_ref().map(|t| t.path()));
+    let nix_shim = find_nix().and_then(|nix_bin| preload(req, &nix_bin, start));
+    if req.lease.as_ref().is_some_and(|l| l.lost()) {
+        return failed_with_stream(
+            req,
+            Failure::TakenOver,
+            String::new(),
+            String::new(),
+            ms(start),
+        );
+    }
+    let argv = args_with_extra(
+        req,
+        &prompt,
+        schema_file.as_ref().map(|t| t.path()),
+        nix_shim.as_ref().map(|s| s.allow_rules.as_slice()),
+    );
 
-    let mut cmd = crate::process::command(bin);
+    // Resolve bare engine names before giving the child the shell's PATH.
+    let engine = if nix_shim.is_some() && !bin.contains('/') {
+        let Some(path) = std::env::var_os("PATH").and_then(|p| host_program(bin, &p)) else {
+            return failed_with_stream(
+                req,
+                Failure::Error {
+                    message: format!("could not find {bin} on the host PATH"),
+                },
+                String::new(),
+                String::new(),
+                ms(start),
+            );
+        };
+        path
+    } else {
+        bin.into()
+    };
+    let mut cmd = crate::process::command(engine);
     cmd.args(&argv)
         .current_dir(&req.cwd)
         .stdout(Stdio::piped())
@@ -574,13 +1015,33 @@ fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) ->
         } else {
             Stdio::null()
         });
+    if let Some(shim) = &nix_shim {
+        for (k, v) in &shim.env {
+            cmd.env(k, v);
+        }
+    }
     for k in &req.env_remove {
         cmd.env_remove(k);
     }
     for (k, v) in &req.env {
+        if nix_shim.is_some() && k == "PATH" {
+            continue;
+        }
         cmd.env(k, v);
     }
+    if let Some(shim) = &nix_shim {
+        cmd.env("PATH", &shim.path);
+    }
 
+    if remaining(req, start).is_some_and(|left| left.is_zero()) {
+        return failed_with_stream(
+            req,
+            Failure::Timeout,
+            String::new(),
+            String::new(),
+            ms(start),
+        );
+    }
     let mut child = match spawn_group(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
@@ -603,7 +1064,7 @@ fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) ->
         });
     }
 
-    let waited = wait_output(child, req);
+    let waited = wait_output_with_limit(child, remaining(req, start), req.lease.as_ref());
 
     let elapsed = ms(start);
     let waited = match waited {
@@ -623,12 +1084,13 @@ fn run_checked(req: &RunRequest, bin: &str, sandbox_works: impl Fn() -> bool) ->
 
     let stdout = String::from_utf8_lossy(&waited.output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&waited.output.stderr).into_owned();
-    let outcome = waited.mark(parse_stream(
+    let outcome = waited.mark(parse_stream_with_shell(
         req,
         &stdout,
         &stderr,
         waited.output.status.code(),
         elapsed,
+        nix_shim.is_some(),
     ));
     write_stream_file(req, &outcome);
     outcome
@@ -642,6 +1104,17 @@ pub fn parse_stream(
     stderr: &str,
     exit_code: Option<i32>,
     duration_ms: u64,
+) -> RunOutcome {
+    parse_stream_with_shell(req, stdout, stderr, exit_code, duration_ms, false)
+}
+
+fn parse_stream_with_shell(
+    req: &RunRequest,
+    stdout: &str,
+    stderr: &str,
+    exit_code: Option<i32>,
+    duration_ms: u64,
+    loaded: bool,
 ) -> RunOutcome {
     let mut model = req.model.clone().unwrap_or_else(|| "gemini".into());
     let mut session_id: Option<String> = None;
@@ -718,7 +1191,7 @@ pub fn parse_stream(
                 if payload.get("step_type").and_then(Value::as_str) == Some("tool") {
                     if payload.get("state").and_then(Value::as_str) != Some("ACTIVE") {
                         let info = payload.get("tool_info").unwrap_or(payload);
-                        note_gate(req, &mut blocked, info);
+                        note_gate(req, &mut blocked, info, loaded);
                     }
                     // Emit once when the tool finishes so parameters and output stay paired.
                     if payload.get("state").and_then(Value::as_str) == Some("DONE") {
@@ -999,11 +1472,19 @@ fn kill_group(child: &std::process::Child) {
 /// Waits for the child and collects its output, for every CLI engine. A child
 /// that outlives its time limit or its lease is killed; the lease is looked
 /// at every few seconds, and once more when the child ends.
-pub(crate) fn wait_output(Group(mut child): Group, req: &RunRequest) -> std::io::Result<Waited> {
+pub(crate) fn wait_output(child: Group, req: &RunRequest) -> std::io::Result<Waited> {
+    let limit = (req.timeout_secs > 0).then(|| Duration::from_secs(req.timeout_secs));
+    wait_output_with_limit(child, limit, req.lease.as_ref())
+}
+
+fn wait_output_with_limit(
+    Group(mut child): Group,
+    limit: Option<Duration>,
+    lease: Option<&crate::lease::Watch>,
+) -> std::io::Result<Waited> {
     use std::io::Read;
     use wait_timeout::ChildExt;
     let start = Instant::now();
-    let limit = (req.timeout_secs > 0).then(|| Duration::from_secs(req.timeout_secs));
 
     // The readers fill shared buffers, so a descendant that still holds the
     // pipes after a stop cannot hold the wait: what was read is taken.
@@ -1027,7 +1508,16 @@ pub(crate) fn wait_output(Group(mut child): Group, req: &RunRequest) -> std::io:
     let out_h = child.stdout.take().map(reader);
     let err_h = child.stderr.take().map(reader);
 
-    let lost = || req.lease.as_ref().is_some_and(|l| l.lost());
+    let lost = || lease.is_some_and(|l| l.lost());
+    let stop_reason = || {
+        if lost() {
+            Some(Failure::TakenOver)
+        } else if limit.is_some_and(|l| start.elapsed() >= l) {
+            Some(Failure::Timeout)
+        } else {
+            None
+        }
+    };
     let mut stopped = None;
     let status = loop {
         let left = match limit {
@@ -1038,12 +1528,12 @@ pub(crate) fn wait_output(Group(mut child): Group, req: &RunRequest) -> std::io:
             None => crate::runner::LEASE_POLL,
         };
         // Without a lease and without a limit, wait as long as it takes.
-        let slice = if req.lease.is_some() {
+        let slice = if lease.is_some() {
             left.min(crate::runner::LEASE_POLL)
         } else {
             left
         };
-        let waited = if limit.is_none() && req.lease.is_none() {
+        let waited = if limit.is_none() && lease.is_none() {
             child.wait().map(Some)?
         } else {
             child.wait_timeout(slice)?
@@ -1054,26 +1544,31 @@ pub(crate) fn wait_output(Group(mut child): Group, req: &RunRequest) -> std::io:
             }
             break s;
         }
-        let gone = lost();
-        if gone || limit.is_some_and(|l| start.elapsed() >= l) {
-            stopped = Some(if gone {
-                Failure::TakenOver
-            } else {
-                Failure::Timeout
-            });
+        if let Some(reason) = stop_reason() {
+            stopped = Some(reason);
             kill_group(&child);
             let _ = child.kill();
             break child.wait()?;
         }
     };
     // After a stop, give the readers a moment, then take what they have.
-    let grace = Instant::now() + Duration::from_secs(2);
+    let mut grace = Instant::now() + Duration::from_secs(2);
     let mut left_running = None;
     let mut take = |h: Option<(Shared, std::thread::JoinHandle<()>)>| {
         let Some((buf, h)) = h else {
             return Vec::new();
         };
-        while !h.is_finished() && (stopped.is_none() || Instant::now() < grace) {
+        while !h.is_finished() {
+            if stopped.is_some() {
+                if Instant::now() >= grace {
+                    break;
+                }
+            } else if let Some(reason) = stop_reason() {
+                // A successful launcher may leave a descendant holding either pipe.
+                stopped = Some(reason);
+                kill_group(&child);
+                grace = Instant::now() + Duration::from_secs(2);
+            }
             crate::daemon::nap(Duration::from_millis(10));
         }
         if !h.is_finished() {
@@ -1600,7 +2095,7 @@ mod tests {
             "usage":{"input_tokens":10,"output_tokens":5}}}),
         );
         let stream: Vec<String> = lines.iter().map(Value::to_string).collect();
-        parse_stream(req, &stream.join("\n"), "", Some(0), 10)
+        parse_stream_with_shell(req, &stream.join("\n"), "", Some(0), 10, true)
     }
 
     const TEST: &str = "nix develop --command cargo test";
@@ -1936,5 +2431,549 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUC
             "{:?}",
             denied.failure
         );
+    }
+
+    #[test]
+    fn extracts_nix_develop_inner_commands_and_allows_them() {
+        assert_eq!(
+            nix_develop_inner("nix develop --command cargo fmt --check"),
+            Some("cargo fmt --check")
+        );
+        assert_eq!(
+            nix_develop_inner("INSTA_UPDATE=always nix develop --command cargo test"),
+            Some("cargo test")
+        );
+        assert_eq!(
+            nix_develop_inner("/nix/var/nix/profiles/default/bin/nix develop . -c cargo clippy"),
+            Some("cargo clippy")
+        );
+        assert_eq!(nix_develop_inner("nix flake check"), None);
+        assert_eq!(nix_develop_inner("cargo test"), None);
+
+        let req = RunRequest {
+            cwd: PathBuf::from("/wt"),
+            permission_mode: Some("acceptEdits".into()),
+            commands: vec!["nix develop --command cargo fmt --check".into()],
+            allowed_tools: vec!["Bash(nix develop --command cargo fmt --check:*)".into()],
+            sandbox: Some(crate::config::Sandbox::default()),
+            ..Default::default()
+        };
+        let argv = args_with_extra(&req, "hi", None, Some(&[]));
+        let settings_idx = argv.iter().position(|a| a == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&argv[settings_idx + 1]).unwrap();
+        let allow: Vec<&str> = settings["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(allow.contains(&"command(cargo fmt --check)"), "{allow:?}");
+        assert!(allow.contains(&"command(cargo fmt --check *)"), "{allow:?}");
+    }
+
+    #[test]
+    fn direct_inner_command_clears_blocked_nix_develop_gate() {
+        let req = RunRequest {
+            cwd: PathBuf::from("/wt"),
+            permission_mode: Some("acceptEdits".into()),
+            commands: vec!["nix develop --command cargo fmt --check".into()],
+            allowed_tools: vec!["Bash(nix develop --command cargo fmt --check:*)".into()],
+            ..Default::default()
+        };
+        let mut blocked = BTreeMap::new();
+        note_gate(
+            &req,
+            &mut blocked,
+            &json!({
+                "parameters": { "CommandLine": "nix develop --command cargo fmt --check" },
+                "output": "error: cannot connect to socket at '/nix/var/nix/daemon-socket/socket': Operation not permitted"
+            }),
+            true,
+        );
+        assert!(blocked.contains_key("nix develop --command cargo fmt --check"));
+
+        note_gate(
+            &req,
+            &mut blocked,
+            &json!({
+                "parameters": { "CommandLine": "cargo fmt --check && cargo clippy" },
+                "output": "Finished"
+            }),
+            true,
+        );
+        assert!(blocked.is_empty(), "{blocked:?}");
+    }
+
+    #[test]
+    fn a_non_default_nix_shell_is_not_unwrapped() {
+        for cmd in [
+            "nix develop .#ci --command cargo test",
+            "nix develop --impure --command cargo test",
+            "nix develop --command",
+            "nix develop --help",
+            "nix develop",
+        ] {
+            assert_eq!(nix_develop_inner(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_refused_inner_command_blocks_its_nix_develop_gate() {
+        let req = own_writer(crate::fixer::tools);
+        let blocked = |calls: &[(&str, &str, &str)]| {
+            let o = after_calls(&req, calls);
+            assert!(
+                matches!(&o.failure, Some(Failure::Error { message })
+                    if message.starts_with(GATE_BLOCKED) && message.contains(TEST)),
+                "{calls:?}: {:?}",
+                o.failure
+            );
+        };
+        // The inner command alone, refused by cargo or by the shell.
+        let lock = "error: opening lock file '/x.lock': Operation not permitted";
+        blocked(&[("cargo test", "output", lock)]);
+        let shell = "zsh:1: operation not permitted: cargo\n126";
+        blocked(&[("cargo test; echo $?", "output", shell)]);
+        // A refused inner retry doesn't clear the gate it stands for.
+        blocked(&[
+            (TEST, "output", REFUSED),
+            ("cargo test; echo $?", "output", shell),
+        ]);
+        // One that ran does.
+        let o = after_calls(
+            &req,
+            &[(TEST, "output", REFUSED), ("cargo test", "output", "ok")],
+        );
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_paths_puts_shim_then_nix_then_req_without_duplicates() {
+        let merged = merge_paths(
+            "/tmp/shim",
+            "/nix/store/cargo/bin:/usr/bin:/bin",
+            Some("/hall/bin:/usr/bin"),
+        );
+        assert_eq!(
+            merged,
+            "/tmp/shim:/nix/store/cargo/bin:/usr/bin:/bin:/hall/bin"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_paths_keeps_only_absolute_entries() {
+        let merged = merge_paths(
+            "/tmp/shim",
+            "./bin::/nix/bin:.:tools:../up",
+            Some(":bin:/usr/bin:.:./host:..:"),
+        );
+        assert_eq!(merged, "/tmp/shim:/nix/bin:/usr/bin");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_host_program_is_the_first_executable_in_an_absolute_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let [plain, folder, real] = ["plain", "folder", "real"].map(|d| dir.path().join(d));
+        for d in [&plain, &folder, &real] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(plain.join("agy"), "not a program").unwrap();
+        std::fs::create_dir(folder.join("agy")).unwrap();
+        script(&real.join("agy"), "exit 0\n");
+        let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+        assert_eq!(
+            host_program("agy", &path(&[&plain, &folder, &real])),
+            Some(real.join("agy"))
+        );
+        assert_eq!(host_program("agy", &path(&[&plain, &folder])), None);
+
+        // A relative directory is skipped even when it has the program.
+        let relative = Path::new("target/host-program-test");
+        std::fs::create_dir_all(relative).unwrap();
+        script(&relative.join("agy"), "exit 0\n");
+        let found = host_program("agy", &path(&[relative, &real]));
+        std::fs::remove_dir_all(relative).unwrap();
+        assert_eq!(found, Some(real.join("agy")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rebase_paths_moves_whole_paths_only() {
+        assert_eq!(
+            rebase_paths("/src/app/bin:/src/app-2/bin:/src/app", "/src/app", "/wt"),
+            "/wt/bin:/src/app-2/bin:/wt"
+        );
+    }
+
+    #[cfg(unix)]
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A trusted checkout, a worktree with the same flake, and a stub `nix`
+    /// whose shell prints a banner, adds a tool to `PATH` and exports values.
+    #[cfg(unix)]
+    struct NixFixture {
+        dir: tempfile::TempDir,
+        nix: PathBuf,
+        req: RunRequest,
+    }
+
+    #[cfg(unix)]
+    fn nix_fixture() -> NixFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let (main, wt, tools, host) = (
+            root.join("main"),
+            root.join("wt"),
+            root.join("tools"),
+            root.join("host"),
+        );
+        for d in [&main, &wt, &tools, &host] {
+            std::fs::create_dir(d).unwrap();
+        }
+        for d in [&main, &wt] {
+            std::fs::write(d.join("flake.nix"), "{ }").unwrap();
+            std::fs::write(d.join("flake.lock"), "{}").unwrap();
+        }
+        script(&tools.join("mytool"), "echo \"dev shell: $*\"\n");
+        script(&host.join("mytool"), "echo \"host: $*\"\n");
+        let nix = root.join("nix");
+        script(
+            &nix,
+            &format!(
+                r#"echo "$PWD|$*|home=${{HOME+set}}" >> '{log}'
+if [ "$1" != develop ] || [ "$2" != --no-write-lock-file ]; then echo "real nix: $*"; exit 0; fi
+echo "Entering the dev shell: A=b"
+export FROM_SHELL=yes TARGET="$PWD/target" TMPDIR=/nix-tmp OVERRIDDEN=shell HOOK_TOKEN=leak
+export PATH="$PWD/bin":'{tools}':"$PATH"
+shift 3
+exec "$@"
+"#,
+                log = root.join("nix.log").display(),
+                tools = tools.display(),
+            ),
+        );
+        let gate = "nix develop --command mytool check";
+        let req = RunRequest {
+            cwd: wt,
+            trusted_root: Some(main),
+            commands: vec![gate.into()],
+            allowed_tools: vec![format!("Bash({gate}:*)")],
+            sandbox: Some(crate::config::Sandbox::default()),
+            env: vec![
+                ("PATH".into(), format!("{}:/usr/bin:/bin", host.display())),
+                ("OVERRIDDEN".into(), "run".into()),
+            ],
+            env_remove: vec!["HOOK_TOKEN".into()],
+            timeout_secs: 60,
+            ..Default::default()
+        };
+        NixFixture { dir, nix, req }
+    }
+
+    #[cfg(unix)]
+    fn nix_log(f: &NixFixture) -> String {
+        std::fs::read_to_string(f.dir.path().join("nix.log")).unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    fn run_fixture(f: &NixFixture, body: &str) -> RunOutcome {
+        let agy = f.dir.path().join("agy");
+        script(&agy, body);
+        run_checked_with_nix(
+            &f.req,
+            agy.to_str().unwrap(),
+            || true,
+            || Some(f.nix.clone()),
+            Instant::now(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preload_filters_inherited_variables_in_production_requests() {
+        let f = nix_fixture();
+        let main = f.req.trusted_root.as_ref().unwrap();
+        crate::git::run(main, &["init", "-q"]).unwrap();
+        let repo = crate::repo::Repo::discover(main).unwrap();
+        let mut req = crate::runner::request(
+            &repo,
+            crate::config::Role::Fixer,
+            None,
+            String::new(),
+            &f.req.cwd,
+        )
+        .unwrap();
+        assert_eq!(req.trusted_root.as_ref(), Some(main));
+        req.commands = f.req.commands.clone();
+        req.allowed_tools = f.req.allowed_tools.clone();
+        assert!(std::env::var_os("HOME").is_some());
+        req.env_remove.push("HOME".into());
+        prepare_nix_shim_with_bin(&req, &f.nix).unwrap();
+        assert!(nix_log(&f).trim_end().ends_with("|home="));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preload_never_selects_a_worktree_engine() {
+        let f = nix_fixture();
+        let bin = f.req.cwd.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        script(&bin.join("true"), "touch hijacked");
+        script(&f.dir.path().join("tools/true"), "touch hijacked");
+        let o = run_checked_with_nix(
+            &f.req,
+            "true",
+            || true,
+            || Some(f.nix.clone()),
+            Instant::now(),
+        );
+        assert_eq!(o.exit_code, Some(0));
+        assert!(!f.req.cwd.join("hijacked").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preload_rejects_symlinks_even_to_identical_files() {
+        for name in ["flake.nix", "flake.lock"] {
+            let f = nix_fixture();
+            let file = f.req.cwd.join(name);
+            std::fs::remove_file(&file).unwrap();
+            let main = f.req.trusted_root.as_ref().unwrap();
+            std::os::unix::fs::symlink(main.join(name), file).unwrap();
+            assert!(!flakes_match(main, &f.req.cwd));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preload_failure_keeps_a_gate_blocked_after_a_host_retry() {
+        for divergent in [true, false] {
+            let f = nix_fixture();
+            if divergent {
+                std::fs::write(f.req.cwd.join("flake.lock"), "changed").unwrap();
+            } else {
+                script(&f.nix, "exit 1");
+            }
+            let o = run_fixture(
+                &f,
+                r#"echo "$@" > args.txt
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","parameters":{"CommandLine":"nix develop --command mytool check"},"error":"Permission denied"}}}'
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","parameters":{"CommandLine":"mytool check"},"output":"ok"}}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'"#,
+            );
+            assert!(
+                matches!(&o.failure, Some(Failure::Error { message })
+                    if message.starts_with(GATE_BLOCKED)),
+                "{:?}",
+                o.failure
+            );
+            let args = std::fs::read_to_string(f.req.cwd.join("args.txt")).unwrap();
+            assert!(!args.contains("command(mytool check"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_direct_retry_clears_a_refused_gate_after_a_preload() {
+        let f = nix_fixture();
+        let o = run_fixture(
+            &f,
+            r#"echo "$@" > args.txt
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","parameters":{"CommandLine":"nix develop --command mytool check"},"error":"Permission denied"}}}'
+echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"run_command","parameters":{"CommandLine":"mytool check"},"output":"ok"}}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'"#,
+        );
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+        let args = std::fs::read_to_string(f.req.cwd.join("args.txt")).unwrap();
+        assert!(args.contains("command(mytool check"), "{args}");
+    }
+
+    /// The run began 54 of its 60 seconds ago, so each wait has at most 6 left.
+    /// Either one given the full limit again would outlast the 30-second sleep.
+    #[cfg(unix)]
+    #[test]
+    fn the_preload_and_the_engine_wait_only_for_what_is_left_of_the_run() {
+        for (hangs, launched) in [("nix", false), ("agy", true)] {
+            let f = nix_fixture();
+            if hangs == "nix" {
+                script(&f.nix, "exec sleep 30\n");
+            }
+            let agy = f.dir.path().join("agy");
+            script(
+                &agy,
+                r#"touch launched
+sleep 30
+echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'
+"#,
+            );
+            let now = Instant::now();
+            let o = run_checked_with_nix(
+                &f.req,
+                agy.to_str().unwrap(),
+                || true,
+                || Some(f.nix.clone()),
+                now - Duration::from_secs(54),
+            );
+            assert!(
+                matches!(o.failure, Some(Failure::Timeout)),
+                "{hangs}: {:?}",
+                o.failure
+            );
+            assert!(now.elapsed() < Duration::from_secs(25), "{hangs}");
+            assert_eq!(f.req.cwd.join("launched").exists(), launched, "{hangs}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preload_budget_includes_descendants_and_prevents_engine_launch() {
+        for body in ["sleep 10", "sleep 10 &\nexit 0"] {
+            let mut f = nix_fixture();
+            f.req.timeout_secs = 1;
+            script(&f.nix, body);
+            let start = Instant::now();
+            let o = run_fixture(&f, "touch launched");
+            assert!(start.elapsed() < Duration::from_secs(6));
+            assert!(!f.req.cwd.join("launched").exists());
+            assert!(matches!(o.failure, Some(Failure::Timeout)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_nix_shim_runs_the_default_shell_and_leaves_the_rest_to_nix() {
+        let f = nix_fixture();
+        let shim = prepare_nix_shim_with_bin(&f.req, &f.nix).expect("a shim");
+        // It ran in the main checkout, not in the worktree.
+        let main = f.req.trusted_root.as_ref().unwrap();
+        assert!(nix_log(&f).starts_with(&format!("{}|develop", main.display())));
+        let get = |k: &str| {
+            shim.env
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert!(!std::env::split_paths(&shim.path).any(|p| p.starts_with(&f.req.cwd)));
+        assert_eq!(get("FROM_SHELL"), Some("yes"));
+        let target = f.req.cwd.join("target");
+        assert_eq!(get("TARGET"), target.to_str());
+        assert_eq!(get("TMPDIR"), None);
+        assert_eq!(get("HOOK_TOKEN"), None);
+        assert!(!shim.env.iter().any(|(k, _)| k.contains('\n')));
+
+        let run = |args: &[&str]| {
+            let o = crate::process::command("nix")
+                .args(args)
+                .env("PATH", &shim.path)
+                .output()
+                .unwrap();
+            String::from_utf8(o.stdout).unwrap().trim().to_string()
+        };
+        for args in [
+            &["develop", "--command", "mytool", "a b", "c"][..],
+            &["develop", "-c", "mytool", "a b", "c"],
+            &["develop", ".", "--command", "mytool", "a b", "c"],
+        ] {
+            assert_eq!(run(args), "dev shell: a b c", "{args:?}");
+        }
+        for args in [
+            &["develop", "--help"][..],
+            &["develop", "--command"],
+            &["develop", ".#ci", "--command", "mytool"],
+            &["flake", "check"],
+        ] {
+            assert_eq!(run(args), format!("real nix: {}", args.join(" ")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nix_is_not_run_on_the_host_for_a_flake_that_is_not_the_main_checkouts() {
+        type Change = fn(&mut RunRequest);
+        let changes: [(&str, Change); 7] = [
+            ("another flake.nix", |r| {
+                std::fs::write(r.cwd.join("flake.nix"), "{ evil = 1; }").unwrap()
+            }),
+            ("another flake.lock", |r| {
+                std::fs::write(r.cwd.join("flake.lock"), "{ }").unwrap()
+            }),
+            ("no flake.lock", |r| {
+                std::fs::remove_file(r.cwd.join("flake.lock")).unwrap()
+            }),
+            ("untrusted configuration", |r| r.trusted_root = None),
+            ("the sandbox is off", |r| r.sandbox_off = true),
+            ("no permitted nix command", |r| r.allowed_tools.clear()),
+            ("another shell", |r| {
+                r.commands = vec!["nix develop .#ci --command mytool".into()];
+                r.allowed_tools = vec!["Bash(nix develop .#ci --command mytool:*)".into()];
+            }),
+        ];
+        for (name, change) in changes {
+            let mut f = nix_fixture();
+            change(&mut f.req);
+            assert!(
+                prepare_nix_shim_with_bin(&f.req, &f.nix).is_none(),
+                "{name}"
+            );
+            assert_eq!(nix_log(&f), "", "{name}: nix ran");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dev_shell_that_fails_or_hangs_gives_no_shim() {
+        let mut f = nix_fixture();
+        script(&f.nix, "echo 'error: no' >&2; exit 1\n");
+        assert!(prepare_nix_shim_with_bin(&f.req, &f.nix).is_none());
+        script(&f.nix, "sleep 60\n");
+        f.req.timeout_secs = 1;
+        let start = Instant::now();
+        assert!(prepare_nix_shim_with_bin(&f.req, &f.nix).is_none());
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agy_run_gets_the_dev_shell_and_may_read_the_shim() {
+        let f = nix_fixture();
+        let agy = f.dir.path().join("agy");
+        script(
+            &agy,
+            r#"printf '%s\n' "$@" > args.txt
+nix develop --command mytool check > gate.txt
+env > env.txt
+command -v nix > shim.txt
+printf '%s\n' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ok","num_turns":1,"usage":{"input_tokens":10,"output_tokens":5}}}'
+"#,
+        );
+        let o = run_checked_with_nix(
+            &f.req,
+            agy.to_str().unwrap(),
+            || true,
+            || Some(f.nix.clone()),
+            Instant::now(),
+        );
+        assert!(o.failure.is_none(), "{:?}", o.failure);
+        let read = |n: &str| std::fs::read_to_string(f.req.cwd.join(n)).unwrap();
+        assert_eq!(read("gate.txt").trim(), "dev shell: check");
+        let env = read("env.txt");
+        assert!(env.lines().any(|l| l == "FROM_SHELL=yes"), "{env}");
+        assert!(env.lines().any(|l| l == "OVERRIDDEN=run"), "{env}");
+        assert!(!env.contains("HOOK_TOKEN"), "{env}");
+        assert!(!env.contains("/nix-tmp"), "{env}");
+        let shim = read("shim.txt");
+        let dir = shim.trim().strip_suffix("/nix").unwrap();
+        let args = read("args.txt");
+        assert!(args.contains(&format!("read_file({dir}/*)")), "{args}");
+        assert!(!args.contains(&format!("write_file({dir}")), "{args}");
+        // The shim goes with the run.
+        assert!(!Path::new(dir).exists());
     }
 }
