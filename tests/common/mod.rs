@@ -125,6 +125,8 @@ impl Env {
             .env("HALL_GH", self.root.join("no-gh-here"))
             // Desktop notifications go to a file, never to the screen.
             .env("HALL_NOTIFY_LOG", self.root.join("notify.log"))
+            // The login service, for a hall that would touch yours.
+            .env("HALL_DAEMON_SERVICE_DIR", self.root.join("login"))
             // Sessions never look up hall's releases on the network.
             .env("HALL_UPDATE_CHECK", "off")
             .env_remove("HALL_RUNNER")

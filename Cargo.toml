@@ -37,6 +37,7 @@ httpdate = "1"
 jiff = { version = "0.2.46", features = ["serde"] }
 notify = "8.2.2"
 notify-rust = "4.19.0"
+plist = "1.11.0"
 ratatui = "0.30.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 schemars = { version = "1.2.3", features = ["jiff02"] }

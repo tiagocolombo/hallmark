@@ -35,6 +35,11 @@ pub struct DaemonState {
     /// What it is doing now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
+    /// The hall `hall update` asked the daemon to restart on: the loop ends
+    /// once its runs do, and starts this one. `hall daemon stop` withdraws
+    /// it (ADR 0111).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<String>,
     /// When the loop last exited cleanly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<Timestamp>,
@@ -81,6 +86,23 @@ pub fn dir() -> PathBuf {
 
 pub fn path() -> PathBuf {
     dir().join("state.json")
+}
+
+/// Old loops discard unknown state fields. Keep the waiting child's pid
+/// separately, changing it only under state.lock.
+pub(crate) fn replacement() -> PathBuf {
+    dir().join("replacement")
+}
+
+pub(crate) fn awaiting_replacement() -> bool {
+    std::fs::read_to_string(replacement()).is_ok_and(|p| p == std::process::id().to_string())
+}
+
+pub(crate) fn cancel_replacement() -> Result<()> {
+    match std::fs::remove_file(replacement()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Held by the running loop for its whole life.

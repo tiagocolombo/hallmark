@@ -6,6 +6,7 @@
 pub mod pause;
 pub mod run;
 pub mod service;
+pub mod service_file;
 pub mod spawn;
 pub mod state;
 pub mod targets;

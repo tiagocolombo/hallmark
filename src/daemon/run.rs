@@ -10,7 +10,9 @@
 //! - A heartbeat (and what it is doing now) every few seconds, also while
 //!   a long pass runs, so the inbox only flags a daemon that is really gone.
 //! - It reads the state file every second and exits cleanly once `wanted`
-//!   is false (`hall daemon stop`): no signals, so it works on every OS.
+//!   is false (`hall daemon stop`) or `restart` is set (`hall update`): no
+//!   signals, so it works on every OS.
+//! - Every few minutes it looks at the login service (ADR 0111).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
@@ -38,6 +40,47 @@ pub struct Options {
     /// Only this repository; else every registered one, re-read each pass.
     pub repo: Option<Target>,
     pub poll: Duration,
+    /// Start only if the daemon is still asked to restart.
+    pub restart: bool,
+}
+
+/// How many poll intervals lie between two looks at the login service: five
+/// minutes by default.
+const LOGIN_CHECK_POLLS: u32 = 60;
+
+fn login_if_due(last: &mut Option<Instant>, now: Instant, poll: Duration, inspect: impl FnOnce()) {
+    if last.is_none_or(|t| now.duration_since(t) >= poll.saturating_mul(LOGIN_CHECK_POLLS)) {
+        inspect();
+        *last = Some(now);
+    }
+}
+
+/// Looks at the login service, repairs a broken one and logs what was wrong.
+/// Deduplicate persistent diagnostics, but log every repair (ADR 0111).
+fn check_login(said: &mut Option<String>) {
+    use super::service::{self, Login};
+    if !service::turned_on() {
+        return;
+    }
+    let news = match service::check() {
+        Ok(Login::Absent | Login::LeftAlone(_) | Login::Healthy(_)) => None,
+        Ok(Login::Repaired { faults, program }) => {
+            log(&format!(
+                "repaired the login service: it named {faults}; it runs {program} now"
+            ));
+            None
+        }
+        Ok(Login::Faulty { faults, why }) => Some(format!(
+            "the login service names {faults}; not repaired: {why}"
+        )),
+        Err(e) => Some(e.message),
+    };
+    if news != *said {
+        if let Some(n) = &news {
+            log(n);
+        }
+        *said = news;
+    }
 }
 
 /// `HALL_DAEMON_POLL` ("250ms", "2s", "1m", or seconds), else 5s.
@@ -142,7 +185,7 @@ impl Ctl {
         match state::load_strict() {
             Ok(Some(s)) => {
                 self.misses = 0;
-                if !s.wanted || s.pid != self.pid {
+                if !s.wanted || s.restart.is_some() || s.pid != self.pid {
                     self.stop = true;
                 }
             }
@@ -161,13 +204,62 @@ impl Ctl {
     }
 }
 
+/// The waiter `hall update` left behind waits for the old loop to end, long
+/// after the updater exited. True when this process is to take its place;
+/// false when the person stopped the daemon or the old loop restarts itself.
+///
+/// A loop that dropped the request predates it, and is ended by putting our
+/// pid in the state: it finishes its runs, then exits. `wanted` stays as it
+/// is, so false always means that a person stopped the daemon, also with a
+/// hall that knows nothing of this waiter (ADR 0111).
+fn wait_for_old_loop() -> Result<bool> {
+    let me = std::process::id();
+    let mut old: Option<u32> = None;
+    loop {
+        let (ours, running) = state::update(|s| -> Result<_> {
+            let running = state::instance_running();
+            // A slow modern loop still owns its restart (including its repo
+            // and worker options).
+            let restarts_itself =
+                old.is_none() && s.restart.is_some() && (s.stopped_at.is_some() || !running);
+            if state::awaiting_replacement() && (!s.wanted || restarts_itself) {
+                state::cancel_replacement()?;
+            }
+            let ours = state::awaiting_replacement();
+            if !ours {
+                // Hand the state back, so the old loop records its exit.
+                if let Some(pid) = old.filter(|_| s.pid == me) {
+                    s.pid = pid;
+                }
+            } else if old.is_none() && s.restart.is_none() {
+                old = Some(std::mem::replace(&mut s.pid, me));
+            }
+            Ok((ours, running))
+        })??;
+        if !ours || !running {
+            return Ok(ours);
+        }
+        super::nap(CHECK);
+    }
+}
+
 /// Runs passes until `hall daemon stop`. Returns the final state.
 pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     let raised = raise_open_files();
+    // Synchronize with the updater publishing the waiting child's pid.
+    if opts.restart && state::update(|_| state::awaiting_replacement())? && !wait_for_old_loop()? {
+        return Ok(DaemonState::default());
+    }
     let lock = acquire()?;
     let pid = std::process::id();
     let started = Timestamp::now();
-    state::update(|s| {
+    let called_off = state::update(|s| -> Result<_> {
+        // Whoever starts the loop takes the request, so it starts only one.
+        if opts.restart && !(s.wanted && (state::awaiting_replacement() || s.restart.is_some())) {
+            return Ok(Some(s.clone()));
+        }
+        state::cancel_replacement()?;
+        s.restart = None;
         s.pid = pid;
         s.started_at = Some(started);
         s.heartbeat = Some(started);
@@ -175,7 +267,12 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
         s.stopped_at = None;
         s.current = None;
         s.passes = 0;
-    })?;
+        Ok(None)
+    })??;
+    if let Some(st) = called_off {
+        log("the restart was withdrawn: not starting");
+        return Ok(st);
+    }
     log(&format!(
         "daemon started (pid {pid}, a pass every {}ms)",
         opts.poll.as_millis()
@@ -209,8 +306,15 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     let mut targets: Vec<(Target, crate::config::Parallel)> = Vec::new();
     let mut skips = targets::Skips::default();
     let mut refreshed: Option<Instant> = None;
+    let mut login_checked: Option<Instant> = None;
+    let mut login_said = None;
     loop {
         ctl.check();
+        if !ctl.stop {
+            login_if_due(&mut login_checked, Instant::now(), opts.poll, || {
+                check_login(&mut login_said);
+            });
+        }
         // The registry and each repo's [parallel] are read again every poll
         // interval, so a repo added with `hall init` joins without a restart.
         // Each repo is opened once here: one that's gone or not set up gets
@@ -520,6 +624,24 @@ fn progress_lines(o: &Outcome) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_check_cadence() {
+        let start = Instant::now();
+        let mut last = None;
+        let mut reads = 0;
+        for second in 0..=600 {
+            login_if_due(
+                &mut last,
+                start + Duration::from_secs(second),
+                DEFAULT_POLL,
+                || {
+                    reads += 1;
+                },
+            );
+            assert_eq!(reads, 1 + second / 300);
+        }
+    }
 
     /// A login service's 256 open files are raised, up to the hard limit.
     #[allow(clippy::unnecessary_cast)]

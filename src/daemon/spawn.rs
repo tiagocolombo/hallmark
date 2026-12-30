@@ -11,6 +11,7 @@
 //! otherwise stay open until the daemon exits).
 
 use std::fs::OpenOptions;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use crate::error::{ErrorCode, HallError, Result};
@@ -28,7 +29,10 @@ const SCRUB: &[&str] = &[
 ];
 
 pub fn launch() -> Result<Child> {
-    let exe = std::env::current_exe()?;
+    launch_on(&std::env::current_exe()?, false)
+}
+
+pub(crate) fn launch_on(exe: &Path, restart: bool) -> Result<Child> {
     std::fs::create_dir_all(state::dir())?;
     let log = OpenOptions::new()
         .create(true)
@@ -41,6 +45,9 @@ pub fn launch() -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(err);
+    if restart {
+        cmd.arg("--restart");
+    }
     for v in SCRUB {
         cmd.env_remove(v);
     }
@@ -52,6 +59,51 @@ pub fn launch() -> Result<Child> {
         )
         .next(["hall daemon run"])
     })
+}
+
+/// Becomes `exe daemon run --restart <args>`, once the loop has ended and
+/// released its lock.
+///
+/// On Unix this process turns into it (`exec`), so nothing can be left
+/// running twice, and a login service's manager, which stops what its job
+/// leaves behind, keeps it. Windows can't: it starts one and returns.
+pub fn restart(exe: &Path, args: &[String]) -> Result<()> {
+    let mut cmd = crate::process::command(exe);
+    cmd.args(["daemon", "run", "--restart"])
+        .args(args)
+        .current_dir(state::dir());
+    for v in SCRUB {
+        cmd.env_remove(v);
+    }
+    become_or_spawn(cmd).map_err(|e| {
+        HallError::new(
+            ErrorCode::CommandFailed,
+            format!(
+                "could not restart the daemon on {}: {e}",
+                crate::paths::display(exe)
+            ),
+        )
+        .next(["hall daemon start"])
+    })
+}
+
+#[cfg(unix)]
+fn become_or_spawn(mut cmd: Command) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    Err(cmd.exec())
+}
+
+#[cfg(not(unix))]
+fn become_or_spawn(mut cmd: Command) -> std::io::Result<()> {
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state::log_path())?;
+    cmd.stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    detach(&mut cmd);
+    cmd.spawn().map(|_| ())
 }
 
 #[cfg(unix)]

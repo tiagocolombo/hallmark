@@ -22,7 +22,7 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0014](0014-daemon-workers-and-leases.md) | The daemon is a loop of workers, with leases | Accepted; amended by 0084 |
 | [0015](0015-verdicts-findings-and-approval.md) | Verdicts, findings, and who decides approval | Accepted; amended by 0039, 0059 |
 | [0016](0016-budgets-holds-and-pauses.md) | Budgets, holds and pauses | Accepted |
-| [0017](0017-daemon-process-and-pauses.md) | The daemon process: one instance, stop by file, pauses for everyone | Accepted; amended by 0054 |
+| [0017](0017-daemon-process-and-pauses.md) | The daemon process: one instance, stop by file, pauses for everyone | Accepted; amended by 0054, 0111 |
 | [0018](0018-the-assay-office.md) | The Assay Office: checks, then an isolated review | Accepted; amended by 0090 |
 | [0019](0019-fixer-and-shipper.md) | The fixer, the shipper, and the record | Accepted; amended by 0039, 0053, 0105 |
 | [0020](0020-notifications-resume-and-budget-accounting.md) | Notifications, resuming on an answer, and what budgets count | Accepted; amended by 0086 |
@@ -121,3 +121,4 @@ a decision, add a new record that supersedes the old one. Don't edit the old one
 | [0108](0108-hallmark-in-every-engine.md) | Hooks, skills, instructions and MCP for Antigravity, Codex, Gemini CLI and OpenCode, installed at user level by `hall setup <engine>` and checked by comparing files | Accepted; amends 0009, 0079, 0104 |
 | [0109](0109-foundations-stay-in-the-sandbox.md) | A new project's foundation stays in the sandbox: only a sandboxed Claude Code builds it, with its stack's own commands and registries, private package caches (`[sandbox] private_caches`), and gates that run only there | Accepted; amends 0053, 0080, 0099 |
 | [0110](0110-agy-gets-the-dev-shell-from-hall.md) | Hall loads the Nix dev shell for sandboxed agy runs: it runs `nix develop` on the host only in the main checkout, only when the worktree's flake is identical, and a read-only `nix` script starts the gate inside the sandbox | Accepted; amends 0103 |
+| [0111](0111-the-daemon-comes-back-by-itself.md) | The daemon comes back by itself: `hall update` leaves a restart request the loop follows once its runs end; only your own installed hall touches the login service, and a broken one is repaired | Accepted; amends 0017 |

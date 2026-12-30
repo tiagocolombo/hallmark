@@ -660,31 +660,30 @@ fn refresh_plugin(exe: &Path) -> Step {
     }
 }
 
-/// A running daemon still runs the old code: stop it and start the new one.
+/// A running daemon still runs the old code: have it restart on the new hall
+/// once its runs end. One that was stopped stays stopped.
 fn restart_daemon(exe: &Path) -> Step {
+    use super::daemon::Restart;
     let command = "restart the daemon".to_string();
     if !crate::daemon::state::instance_running() {
         return step(command, "skipped", Some("not running".into()));
     }
-    match run_new(exe, &["daemon", "stop"]) {
-        Ok(v) if v["running"] == true => {
-            return step(
-                command,
-                "warn",
-                Some(
-                    "it is finishing its current pass on the old hall; \
-                     run `hall daemon start` once it exits"
-                        .into(),
-                ),
-            );
-        }
-        Ok(_) => {}
-        Err(e) => return step(command, "failed", Some(e)),
-    }
-    match run_new(exe, &["daemon", "start"]) {
-        Ok(_) => step(command, "done", Some("running the new hall".into())),
-        Err(e) => step(command, "failed", Some(e)),
-    }
+    let (status, detail) = match super::daemon::restart_on(exe) {
+        Ok(Restart::Done) => ("done", "running the new hall".to_string()),
+        Ok(Restart::Waiting) => (
+            "done",
+            "it is finishing its current run on the old hall, and restarts on \
+             the new one by itself once that ends"
+                .into(),
+        ),
+        Ok(Restart::Stopped) => ("skipped", "you stopped it; it stays stopped".into()),
+        Ok(Restart::Failed) => (
+            "failed",
+            "it stopped, and the new hall's didn't start; daemon.log says why".into(),
+        ),
+        Err(e) => ("failed", e.message),
+    };
+    step(command, status, Some(detail))
 }
 
 /// Runs the newly installed hall and returns its JSON reply, or the error

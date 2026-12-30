@@ -310,7 +310,8 @@ fn restarts_a_running_daemon_on_the_new_hall() {
     let started = run(&["daemon", "start"]);
     let _stop = StopOnDrop(&run);
     assert_eq!(started.json["running"], true, "{}", started.stdout);
-    let before = started.json["state"]["pid"].as_u64().unwrap();
+    // Not the pid: on Unix the old daemon turns into the new one.
+    let before = started.json["state"]["started_at"].clone();
 
     let r = run(&["update", "--source", &src]);
     assert_eq!(r.code, 0, "{}", r.stdout);
@@ -319,7 +320,484 @@ fn restarts_a_running_daemon_on_the_new_hall() {
 
     let after = run(&["daemon", "status"]);
     assert_eq!(after.json["running"], true, "{}", after.stdout);
-    assert_ne!(after.json["state"]["pid"].as_u64().unwrap(), before);
+    assert_ne!(after.json["state"]["started_at"], before);
+    let log = std::fs::read_to_string(env.home.join("daemon/daemon.log")).unwrap();
+    assert!(log.contains(&format!("restarting on {}", p(&exe))), "{log}");
+}
+
+/// An installed `hall` whose daemon is in the middle of a run: a gate that
+/// waits for the test.
+#[cfg(unix)]
+struct Busy {
+    env: Env,
+    exe: PathBuf,
+    cargo: PathBuf,
+    script: PathBuf,
+    src: String,
+}
+
+#[cfg(unix)]
+impl Busy {
+    fn new() -> Busy {
+        let b = Self::prepared();
+        let r = b.run(&["daemon", "start"]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        b.until("the gate runs", || b.env.root.join("began").exists());
+        b
+    }
+
+    fn prepared() -> Busy {
+        let env = Env::initialized();
+        let (src, _) = source(&env);
+        let exe = installed(&env);
+        let cargo = fake_cargo(&env, &exe, 0);
+        let script = env.script(serde_json::json!([]));
+        let at = |f: &str| env.root.join(f).display().to_string();
+        let gate = format!(
+            "echo x >> '{}'; until [ -f '{}' ]; do sleep 0.1; done; echo x >> '{}'",
+            at("began"),
+            at("release"),
+            at("ended")
+        );
+        let cfg = env.repo.join(".hallmark.toml");
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        let text = text
+            .lines()
+            .map(|l| match l.starts_with("gates") {
+                true => format!("gates = [\"{gate}\"]"),
+                false => l.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&cfg, text).unwrap();
+        git(&env.repo, &["commit", "-qam", "gates"]);
+        let (_, wt) = env.new_item("Slow gate");
+        crate::common::commit_file(&wt, "work.txt", "x");
+        assert_eq!(env.hall(&wt, &["ready"]).code, 0);
+        Busy {
+            env,
+            exe,
+            cargo,
+            script,
+            src,
+        }
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = self.env.cmd_exe(&self.exe, &self.env.root);
+        c.env("HALL_CARGO", &self.cargo)
+            .env("HALL_RUNNER", format!("fake:{}", self.script.display()))
+            .env("HALL_DAEMON_POLL", "200ms")
+            .env("HALL_DAEMON_SERVICE_DRY", "1")
+            .env_remove("HALL_UPDATE_SOURCE")
+            .args(args);
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Reply {
+        reply(output(&mut self.cmd(args)))
+    }
+
+    /// The update's daemon step.
+    fn update(&self) -> serde_json::Value {
+        let r = self.run(&["update", "--source", &self.src]);
+        assert_eq!(r.code, 0, "{}", r.stdout);
+        assert!(!r.stdout.contains("hall daemon start"), "{}", r.stdout);
+        r.json["steps"][2].clone()
+    }
+
+    /// `hall daemon stop`, which waits for the run: ends it once asked.
+    fn stop_during_the_run(&self) {
+        std::thread::scope(|s| {
+            let stop = s.spawn(|| self.run(&["daemon", "stop"]));
+            self.until("stop is asked", || self.state()["wanted"] == false);
+            self.release();
+            assert_eq!(stop.join().unwrap().json["running"], false);
+        });
+    }
+
+    fn release(&self) {
+        std::fs::write(self.env.root.join("release"), "").unwrap();
+    }
+
+    fn state(&self) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.env.home.join("daemon/state.json"));
+        serde_json::from_str(&text.unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// How many daemons ever started here.
+    fn starts(&self) -> usize {
+        std::fs::read_to_string(self.env.home.join("daemon/daemon.log"))
+            .unwrap()
+            .matches("daemon started")
+            .count()
+    }
+
+    fn ended(&self) -> bool {
+        self.env.root.join("ended").exists()
+    }
+
+    fn until(&self, what: &str, f: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !f() {
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            hallmark::daemon::nap(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Long enough for a daemon that shouldn't start to do so.
+    fn stays_stopped(&self) {
+        hallmark::daemon::nap(std::time::Duration::from_secs(2));
+        let st = self.run(&["daemon", "status"]);
+        assert_eq!(st.json["running"], false, "{}", st.stdout);
+        assert!(st.json["state"]["restart"].is_null(), "{}", st.stdout);
+        assert_eq!(self.starts(), 1);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.release();
+        self.run(&["daemon", "stop"]);
+    }
+}
+
+/// Who stops the daemon while the waiter waits for a legacy loop.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    Nobody,
+    /// This hall, once the old loop was told to finish.
+    New,
+    /// A hall from before the restart request, which can't remove the
+    /// waiter's marker: before the old loop's first heartbeat, or once it
+    /// was told to finish.
+    LegacyBeforeHeartbeat,
+    LegacyWhileDraining,
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_restart_waits_for_the_old_lock() {
+    legacy_restart(Stop::Nobody, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_restart_survives_a_heartbeat_after_update_exits() {
+    legacy_restart(Stop::Nobody, true);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_restart_can_be_cancelled() {
+    legacy_restart(Stop::New, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_restart_honors_a_legacy_stop_before_the_first_heartbeat() {
+    legacy_restart(Stop::LegacyBeforeHeartbeat, true);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_restart_honors_a_legacy_stop_while_draining() {
+    legacy_restart(Stop::LegacyWhileDraining, true);
+}
+
+#[cfg(unix)]
+fn legacy_restart(stop: Stop, delayed: bool) {
+    use hallmark::daemon::state::DaemonState;
+    let b = Busy::prepared();
+    let dir = b.env.home.join("daemon");
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock = std::fs::File::create(dir.join("daemon.lock")).unwrap();
+    fs4::FileExt::lock(&lock).unwrap();
+    let path = dir.join("state.json");
+    let marker = dir.join("replacement");
+    let me = std::process::id();
+    // A legacy hall's read-modify-write: it drops the unknown request.
+    let legacy = |change: &dyn Fn(&mut DaemonState)| {
+        let guard = std::fs::File::create(dir.join("state.lock")).unwrap();
+        fs4::FileExt::lock(&guard).unwrap();
+        let mut state: DaemonState = std::fs::read(&path)
+            .map(|t| serde_json::from_slice(&t).unwrap())
+            .unwrap_or_default();
+        state.restart = None;
+        change(&mut state);
+        let tmp = path.with_extension("json.legacy.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&state).unwrap()).unwrap();
+        std::fs::rename(tmp, &path).unwrap();
+    };
+    legacy(&|s| {
+        s.pid = me;
+        s.wanted = true;
+        s.started_at = Some(jiff::Timestamp::now());
+    });
+    std::thread::scope(|scope| {
+        let update = scope.spawn(|| b.update());
+        b.until("restart requested", || b.state()["restart"].is_string());
+        if delayed {
+            b.until("updater exited", || update.is_finished());
+            assert!(marker.exists(), "a waiter is left behind");
+        }
+        if stop == Stop::LegacyBeforeHeartbeat {
+            legacy(&|s| s.wanted = false);
+        } else {
+            let snapshot = std::fs::File::open(&path).unwrap();
+            legacy(&|s| s.heartbeat = Some(jiff::Timestamp::now()));
+            let previous: serde_json::Value = serde_json::from_reader(snapshot).unwrap();
+            assert!(
+                previous["restart"].is_string(),
+                "heartbeat overwrote an open reader"
+            );
+            // A legacy loop ends once the state names another pid.
+            b.until("old daemon draining", || b.state()["pid"] != me);
+            assert_eq!(b.state()["wanted"], true, "only a person clears it");
+            hallmark::daemon::nap(std::time::Duration::from_secs(11));
+        }
+        let step = update.join().unwrap();
+        assert_eq!(step["status"], "done", "{step}");
+        assert!(step["detail"].as_str().unwrap().contains("by itself"));
+        match stop {
+            Stop::New => assert_eq!(b.run(&["daemon", "stop"]).json["running"], true),
+            Stop::LegacyWhileDraining => legacy(&|s| s.wanted = false),
+            Stop::Nobody | Stop::LegacyBeforeHeartbeat => {}
+        }
+        if stop != Stop::Nobody {
+            b.until("the waiter gives up", || !marker.exists());
+            // The old loop is the daemon again, so its exit is recorded.
+            b.until("the old pid is back", || b.state()["pid"] == me);
+        }
+        legacy(&|s| {
+            if s.pid == me {
+                s.heartbeat = None;
+                s.stopped_at = Some(jiff::Timestamp::now());
+            }
+        });
+        drop(lock);
+    });
+    b.release();
+    let starts = || {
+        std::fs::read_to_string(dir.join("daemon.log"))
+            .unwrap_or_default()
+            .matches("daemon started")
+            .count()
+    };
+    let restarts = stop == Stop::Nobody;
+    if restarts {
+        b.until("replacement", || starts() == 1);
+    }
+    hallmark::daemon::nap(std::time::Duration::from_secs(2));
+    assert_eq!(b.run(&["daemon", "status"]).json["running"], restarts);
+    assert_eq!(b.state()["wanted"], restarts);
+    assert_eq!(starts(), usize::from(restarts));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_during_a_run_restarts_the_daemon_once_the_run_ends() {
+    let b = Busy::new();
+    let before = b.state()["started_at"].clone();
+    let step = b.update();
+    assert_eq!(step["command"], "restart the daemon");
+    assert_eq!(step["status"], "done", "{step}");
+    let detail = step["detail"].as_str().unwrap();
+    assert!(detail.contains("by itself"), "{detail}");
+    // The run goes on, on the old daemon, with the request beside it.
+    assert!(!b.ended());
+    assert_eq!(b.state()["started_at"], before);
+    assert_eq!(b.state()["restart"], p(&b.exe).as_str());
+    let status = b.run(&["daemon", "status"]);
+    assert_eq!(status.json["running"], true, "{}", status.stdout);
+
+    b.release();
+    b.until("the new daemon runs", || {
+        b.state()["started_at"] != before && b.state()["heartbeat"].is_string()
+    });
+    assert!(b.ended(), "the run wasn't interrupted");
+    hallmark::daemon::nap(std::time::Duration::from_secs(1));
+    let status = b.run(&["daemon", "status"]);
+    assert_eq!(status.json["running"], true, "{}", status.stdout);
+    assert_eq!(status.json["state"]["wanted"], true);
+    assert!(status.json["state"]["restart"].is_null());
+    assert_eq!(b.starts(), 2, "the old one and one new one");
+    let began = std::fs::read_to_string(b.env.root.join("began")).unwrap();
+    assert_eq!(began, "x\n", "the gate ran once");
+}
+
+#[cfg(unix)]
+#[test]
+fn foreground_restart_keeps_the_resolved_repo_and_workers() {
+    foreground_restart(false, false);
+}
+
+/// The updater leaves a waiter behind for a loop that gave no sign of life;
+/// the loop turns out to be a modern one, and hands off by itself.
+#[cfg(unix)]
+#[test]
+fn the_waiter_leaves_the_handoff_to_a_slow_modern_loop() {
+    foreground_restart(false, true);
+}
+
+#[cfg(unix)]
+#[test]
+fn foreground_restart_honors_stop_during_exec() {
+    foreground_restart(true, false);
+}
+
+/// Ends the loop when the test does: a failed one would leave it held back,
+/// or frozen, for good.
+#[cfg(unix)]
+struct KillOnDrop(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+fn signal(child: &std::process::Child, signal: libc::c_int) {
+    // SAFETY: signals a child this test started and hasn't waited for.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+}
+
+/// Stops a running loop between two state writes, so it gives no heartbeat
+/// and holds no state lock.
+#[cfg(unix)]
+fn freeze(b: &Busy, child: &std::process::Child) {
+    let lock = std::fs::File::create(b.env.home.join("daemon/state.lock")).unwrap();
+    b.until("the loop is frozen", || {
+        signal(child, libc::SIGSTOP);
+        let mut status = 0;
+        // SAFETY: WUNTRACED reports the stop; it doesn't reap a live child.
+        let pid = unsafe { libc::waitpid(child.id() as i32, &mut status, libc::WUNTRACED) };
+        assert_eq!(pid, child.id() as i32);
+        assert!(libc::WIFSTOPPED(status), "the loop ended: {status}");
+        let free = fs4::FileExt::try_lock(&lock).is_ok();
+        if free {
+            fs4::FileExt::unlock(&lock).unwrap();
+        } else {
+            signal(child, libc::SIGCONT);
+        }
+        free
+    });
+}
+
+#[cfg(unix)]
+fn foreground_restart(cancel: bool, slow: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let b = Busy::prepared();
+    let args = b.env.root.join("args");
+    let resume = b.env.root.join("resume");
+    let wrapper = b.env.root.join("wrapper");
+    let real = env!("CARGO_BIN_EXE_hall");
+    std::fs::write(&wrapper, format!(
+        "#!/bin/sh\nif [ \"$4\" = --only ]; then\nprintf '%s\\n' \"$@\" > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.1; done\nfi\nexec '{real}' \"$@\"\n",
+        args.display(), resume.display()
+    )).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cargo = std::fs::read_to_string(&b.cargo).unwrap();
+    std::fs::write(&b.cargo, cargo.replace(real, &p(&wrapper))).unwrap();
+    let mut old = b
+        .env
+        .std_cmd(&b.env.repo)
+        .env("HALL_RUNNER", format!("fake:{}", b.script.display()))
+        .args(["daemon", "run", "--repo", ".", "--only", "watchman"])
+        .spawn()
+        .map(KillOnDrop)
+        .unwrap();
+    b.until("first loop", || b.state()["wanted"] == true);
+    let marker = b.env.home.join("daemon/replacement");
+    if slow {
+        freeze(&b, &old.0);
+    }
+    std::thread::scope(|scope| {
+        let update = scope.spawn(|| b.update());
+        if slow {
+            b.until("updater exited", || update.is_finished());
+            assert!(marker.exists(), "a waiter is left behind");
+            assert!(b.state()["restart"].is_string());
+            signal(&old.0, libc::SIGCONT);
+        }
+        b.until("handoff", || args.exists());
+        if slow {
+            // The new loop is held back, so only the waiter can do this.
+            b.until("the waiter gives up", || !marker.exists());
+            hallmark::daemon::nap(std::time::Duration::from_secs(2));
+            assert_eq!(b.state()["wanted"], true);
+            assert!(b.state()["restart"].is_string());
+            assert_eq!(b.starts(), 1);
+        }
+        if cancel {
+            assert_eq!(b.run(&["daemon", "stop"]).json["running"], false);
+        }
+        std::fs::write(resume, "").unwrap();
+        let step = update.join().unwrap();
+        assert_eq!(
+            step["status"],
+            if cancel { "skipped" } else { "done" },
+            "{step}"
+        );
+    });
+    if cancel {
+        b.stays_stopped();
+    } else {
+        b.until("new loop", || b.starts() == 2);
+        if slow {
+            hallmark::daemon::nap(std::time::Duration::from_secs(2));
+            assert_eq!(b.starts(), 2, "one handoff");
+            assert_eq!(b.state()["pid"], old.0.id(), "the original loop's");
+        }
+        b.run(&["daemon", "stop"]);
+    }
+    assert!(old.0.wait().unwrap().success());
+    assert_eq!(
+        std::fs::read_to_string(args).unwrap(),
+        format!(
+            "daemon\nrun\n--restart\n--only\nwatchman\n--repo\n{}\n",
+            p(&b.env.repo)
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_after_the_update_withdraws_the_restart() {
+    let b = Busy::new();
+    b.update();
+    b.stop_during_the_run();
+    b.stays_stopped();
+    // Nor does a restart that was already on its way.
+    let r = b.run(&["daemon", "run", "--restart"]);
+    assert_eq!(r.code, 0, "{}", r.stdout);
+    b.stays_stopped();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_does_not_undo_a_stop() {
+    let b = Busy::new();
+    std::thread::scope(|s| {
+        let stop = s.spawn(|| b.run(&["daemon", "stop"]));
+        b.until("stop is asked", || b.state()["wanted"] == false);
+        let step = b.update();
+        assert_eq!(step["status"], "skipped", "{step}");
+        b.release();
+        stop.join().unwrap();
+    });
+    b.until("the old daemon ends", || {
+        b.run(&["daemon", "status"]).json["running"] == false
+    });
+    b.stays_stopped();
+    // Not running at all: an update leaves it that way.
+    assert_eq!(b.update()["status"], "skipped");
+    b.stays_stopped();
 }
 
 /// Stops the daemon when the test ends, even if an assertion fails.

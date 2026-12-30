@@ -730,6 +730,10 @@ pub enum DaemonAction {
         /// --once, the current one).
         #[arg(long)]
         repo: Option<String>,
+        /// Start only as the restart `hall update` asked the daemon for, and
+        /// exit if it was withdrawn (the daemon runs this itself).
+        #[arg(long, conflicts_with = "once")]
+        restart: bool,
     },
 }
 
