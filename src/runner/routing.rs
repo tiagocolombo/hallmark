@@ -257,13 +257,18 @@ fn targets_for(
 
 fn targets(repo: &Repo, req: &RunRequest) -> Vec<Target> {
     let primary = req.engine.as_deref().unwrap_or("claude");
-    targets_for(
+    let mut chain = targets_for(
         &repo.config,
         primary,
         req.model.as_deref().unwrap_or_default(),
         &req.fallbacks,
         req.fallback_model.as_deref(),
-    )
+    );
+    // The Builder holds a Codex primary before routing (ADR 0104).
+    if primary != "codex" && req.codex_requires_consent() {
+        chain.retain(|target| target.engine != "codex");
+    }
+    chain
 }
 
 /// Launch failures and unreadable CLI output mean the candidate engine could

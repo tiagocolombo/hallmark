@@ -130,6 +130,7 @@ deny_read     = ["~/.ssh", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/
                  "~/.docker/config.json", "~/.gnupg", "~/.kube", "~/.netrc", "~/.npmrc",
                  "~/.claude.json", "~/.claude/.credentials.json"]
 domains       = []          # hosts its commands may reach; none by default
+allow_codex_foundation = false # Codex can read deny_read paths and reach every host
 unix_sockets  = []          # sockets its commands may connect to
 local_binding = true        # its commands may listen on localhost
 remove_env    = ["SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
@@ -449,12 +450,14 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   lists in your `.hallmark.toml` and `hall retry` the item (see
   [a toolchain in the sandbox](#a-toolchain-in-the-sandbox)).
   `hall propose-ready`
-  checks all of those before the foundation can be proposed. A project whose
-  manifest is only in a subdirectory is refused, and one gate must print which
+  checks all of those before the foundation can be proposed. Hall ignores
+  dotfiles, hidden directories and `docs/` when checking the layout. It refuses
+  a project if all remaining new files are under one top-level directory or
+  there are none. One gate must print which
   or how many tests passed, not counting skipped ones. It must rerun them every
   time: a quiet runner such as Gradle needs test logging turned on and
-  `test --rerun`. A Codex run can't be limited to hosts, so a foundation run on
-  Codex, when the stack needs a registry, can reach **every host**. Once it merges,
+  `test --rerun`. If the stack needs a registry, Hall holds a Codex Builder and
+  skips Codex as a fallback unless you [allow it](#the-sandbox). Once it merges,
   later items use its gates and registries. The Architect runs under
   `[budget.intake]` ($0.50 per run by default), and not again once the note is
   committed. A foundation that already has code gets no Architect run, and no
@@ -741,9 +744,14 @@ change your machine (ADR 0053):
   individual rule. `PreToolUse` hooks, Hall's
   `deny_worker` checks and environment filtering still apply. On native
   Windows in `auto` mode, or anywhere in `off` mode, bare `Bash` has no OS
-  sandbox to restrict filesystem or network access. A foundation run on Codex
-  gets the package caches as `writable_roots` and, when the stack needs a
-  registry, `network_access`, which opens every host.
+  sandbox to restrict filesystem or network access.
+- **Codex foundations.** If a generator needs registry access, choose another
+  Builder or explicitly set `allow_codex_foundation = true` under `[sandbox]`
+  in the main checkout's `.hallmark.toml` and run `hall retry <id>`. This
+  grants the foundation Builder writable package caches and access to
+  **every host**. Codex can read paths in `deny_read`. A package install
+  script could read your AWS credentials or SSH keys and send them anywhere.
+  The setting defaults to false and does not authorize running gates on the host.
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.
 - **No web tools, no MCP servers.** WebFetch and WebSearch are off.

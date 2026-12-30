@@ -354,6 +354,7 @@ const REPO_SECTIONS_AFTER: &[(&str, &[(&str, &str)])] = &[
             ("sandbox.allow_read", ""),
             ("sandbox.deny_read", ""),
             ("sandbox.domains", ""),
+            ("sandbox.allow_codex_foundation", ""),
             ("sandbox.unix_sockets", ""),
             ("sandbox.local_binding", ""),
             ("sandbox.remove_env", ""),

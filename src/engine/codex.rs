@@ -112,7 +112,7 @@ pub fn args(req: &RunRequest, prompt: &str, schema_path: Option<&Path>) -> Vec<S
     // A foundation run installs from its stack's registries (ADR 0080).
     // `workspace-write` blocks the network and writes outside the worktree.
     if sandbox == "workspace-write" {
-        if req.open_network {
+        if req.open_network && !req.codex_requires_consent() {
             a.extend([
                 "-c".into(),
                 "sandbox_workspace_write.network_access=true".into(),
@@ -592,6 +592,8 @@ exit 1
 
         let mut foundation = ordinary();
         crate::runner::allow_domains(&mut foundation, &["registry.npmjs.org".into()]);
+        assert!(!args(&foundation, "hi", None).contains(&"-c".to_string()));
+        foundation.sandbox.as_mut().unwrap().allow_codex_foundation = true;
         crate::runner::allow_paths(&mut foundation, &["~/.npm".into()]);
         let got = args(&foundation, "hi", None);
         assert!(got.contains(&"sandbox_workspace_write.network_access=true".to_string()));

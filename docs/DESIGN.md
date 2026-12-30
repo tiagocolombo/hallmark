@@ -657,9 +657,9 @@ permitted gates and `dev_commands` need for `nix` and `cargo`; a read-only run
 permitted none of those commands gets only the read rules
 ([ADR 0103](decisions/0103-agy-runs-the-gates.md)). When the sandbox still
 refuses a gate, a writer's run fails and the next engine goes on from its
-edits. Codex gets no extra writable directories and no network, except on a
-foundation run: its package caches and, when the stack needs a registry,
-every host. Hall checks the lease, worktree, Git
+edits. A Codex foundation Builder that needs registries gets writable package
+caches and access to every host only with explicit permission
+([ADR 0104](decisions/0104-codex-foundations.md)). Hall checks the lease, worktree, Git
 directory, branch, HEAD and reported paths before it commits the worktree
 changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 
@@ -732,8 +732,8 @@ new` writes). `agents/builder.md`:
 - writes nothing: Hallmark commits the note as `docs/stack.md` on the item's
   branch. It first records the stack, note and registries under the item's
   journal directory, so the foundation Builder run gets the registries in its
-  sandbox before `.hallmark.toml` is on the base (Codex can't limit hosts, so
-  a foundation run on it that needs a registry can reach every host), and an
+  sandbox before `.hallmark.toml` is on the base (subject to the Codex
+  permission above), and an
   interrupted commit is redone without another run. While the branch's history
   has `docs/stack.md`, it doesn't run again;
 - the foundation Builder's prompt adds the scaffold rules (generate into

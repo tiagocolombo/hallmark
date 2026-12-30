@@ -163,6 +163,12 @@ pub struct RunRequest {
 pub(crate) const LEASE_POLL: Duration = Duration::from_secs(2);
 
 impl RunRequest {
+    /// Codex cannot restrict registry access to specific hosts or honor deny_read.
+    pub(crate) fn codex_requires_consent(&self) -> bool {
+        let sandbox = self.sandbox.as_ref();
+        self.open_network && !sandbox.is_some_and(|s| s.allow_codex_foundation)
+    }
+
     /// The `claude` arguments, prompt last after `--` (unless it goes
     /// through stdin).
     pub fn args(&self) -> Vec<String> {

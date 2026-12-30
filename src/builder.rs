@@ -139,6 +139,16 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         req.allowed_tools.push("Bash".into());
         architect::save_allow_read(repo, id, &sandbox(repo).allow_read)?;
         runner::allow_domains(&mut req, &registries);
+        if req.engine.as_deref() == Some("codex") && req.codex_requires_consent() {
+            return hold(
+                repo,
+                item,
+                "Codex needs registry access and can read credentials in deny_read paths and \
+                 send them to any host. Choose another Builder or set [sandbox] \
+                 allow_codex_foundation = true in the main checkout and retry."
+                    .into(),
+            );
+        }
         runner::allow_paths(&mut req, &architect::caches(&sandbox(repo), &registries));
         req.sandboxed_claude_suffix = "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
              gates run here inside the command sandbox.\n";

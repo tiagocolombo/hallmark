@@ -755,6 +755,9 @@ pub struct Sandbox {
     pub deny_read: Vec<String>,
     /// Hosts a run's commands may reach ("crates.io"). Empty: none.
     pub domains: Vec<String>,
+    /// Allow Codex to scaffold with registry access even though it can read
+    /// deny_read paths (including credentials) and reach every host.
+    pub allow_codex_foundation: bool,
     /// Unix sockets a run's commands may connect to, such as the Nix daemon's.
     pub unix_sockets: Vec<String>,
     /// A run's commands may listen on localhost, for tests that start a server.
@@ -810,6 +813,7 @@ impl Default for Sandbox {
                 "~/.claude/.credentials.json",
             ]),
             domains: Vec::new(),
+            allow_codex_foundation: false,
             unix_sockets: Vec::new(),
             local_binding: true,
             remove_env: s(&[

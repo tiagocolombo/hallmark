@@ -479,9 +479,8 @@ pub fn check_foundation(
         HallError::new(
             ErrorCode::Usage,
             format!(
-                "{} has no scaffolded project at the repository root (its manifest, if any, is in \
-                 a subdirectory); move the generated project up to the root and commit before \
-                 proposing",
+                "{} has no scaffolded project at the repository root; move the generated \
+                 project up to the root and commit before proposing",
                 item.id
             ),
         )
@@ -562,12 +561,15 @@ pub fn check_foundation(
         }
     }
 
-    // Stacks' root files are too many to list, so only a project left in a
-    // subdirectory is refused.
-    if !head_files
+    // Ignore metadata and docs when checking for a generator's wrapper directory.
+    let mut project = added
         .iter()
-        .any(|f| !f.contains('/') && is_manifest(f))
-        && added.iter().any(|f| nested_manifest(f))
+        .filter(|f| !f.starts_with('.') && !f.starts_with("docs/"));
+    let Some(first) = project.next() else {
+        return Err(no_root());
+    };
+    if let Some((dir, _)) = first.split_once('/')
+        && project.all(|f| f.split_once('/').is_some_and(|(d, _)| d == dir))
     {
         return Err(no_root());
     }
@@ -720,6 +722,11 @@ fn shows_passing_test(output: &str) -> bool {
         let has = |w: &str| words.contains(&w);
         let skipped = skipped(line, &words);
         let more = |n: &str, than: u64| n.parse::<u64>().is_ok_and(|n| n > than);
+        // Bun reports attempts across files. Only unittest's timed count
+        // implies passes after subtracting its separate skipped count.
+        if let ["ran", n, "test" | "tests", "in", ..] = words.as_slice() {
+            return more(n, unittest_skipped);
+        }
         words.windows(2).any(|w| {
             let (a, b) = (w[0], w[1]);
             // `3 passed`, `1 passing`, `pass 1`, `Passed: 1`.
@@ -733,10 +740,12 @@ fn shows_passing_test(output: &str) -> bool {
                     "test" | "tests" => has("failures") || has("ok") || has("passed"),
                     _ => false,
                 };
-            let ran_after = matches!(a, "ran" | "executed")
-                && (has("test") || has("tests"))
-                && more(b, skipped + unittest_skipped)
-                || a == "run" && has("failures") && more(b, skipped);
+            let ran_after = more(b, skipped)
+                && match a {
+                    "executed" => has("test") || has("tests"),
+                    "run" => has("failures"),
+                    _ => false,
+                };
             counted || ran || ran_after
         }) || line.contains("all tests passed!") && line.contains('+')
     })
@@ -752,6 +761,8 @@ fn skipped(line: &str, words: &[&str]) -> u64 {
             // `Skipped: 1` has its count after the label.
             let count = if line.contains(&format!("{label}:")) {
                 words.get(at + 1)
+            } else if at >= 2 && matches!(words[at - 1], "test" | "tests") {
+                words.get(at - 2)
             } else {
                 at.checked_sub(1).and_then(|i| words.get(i))
             };
@@ -779,47 +790,6 @@ fn strip_ansi(line: &str) -> String {
         }
     }
     out
-}
-
-/// Whether the file name `name` is one a generator puts at a project's root.
-fn is_manifest(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "package.json",
-        "deno.json",
-        "deno.jsonc",
-        "Cargo.toml",
-        "pyproject.toml",
-        "setup.py",
-        "requirements.txt",
-        "Pipfile",
-        "manage.py",
-        "go.mod",
-        "pom.xml",
-        "build.gradle",
-        "build.gradle.kts",
-        "settings.gradle",
-        "settings.gradle.kts",
-        "build.sbt",
-        "Gemfile",
-        "composer.json",
-        "Makefile",
-        "CMakeLists.txt",
-        "build.zig",
-        "mix.exs",
-        "Package.swift",
-        "pubspec.yaml",
-        "index.html",
-    ];
-    // The project names these itself.
-    const EXTENSIONS: &[&str] = &[".sln", ".slnx", ".csproj", ".fsproj"];
-    NAMES.contains(&name) || EXTENSIONS.iter().any(|e| name.ends_with(e))
-}
-
-/// Whether `path` is a manifest below the root. An `index.html` there is an
-/// ordinary asset.
-fn nested_manifest(path: &str) -> bool {
-    path.rsplit_once('/')
-        .is_some_and(|(_, name)| name != "index.html" && is_manifest(name))
 }
 
 fn foundation_gates<'a>(repo: &Repo, cfg: &'a Config) -> impl Iterator<Item = (&'a str, u64)> {
@@ -1074,6 +1044,8 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "2 examples, 0 failures, 1 pending",
             "Tests run: 3, Failures: 0, Errors: 0, Skipped: 1",
             "Ran 2 tests in 0.000s\n\nOK (skipped=1)",
+            " 1 pass\n 1 skip\nRan 2 tests across 1 file.",
+            "Executed 2 tests, with 1 test skipped and 0 failures",
         ] {
             assert!(shows_passing_test(yes), "{yes}");
         }
@@ -1095,6 +1067,8 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "1 runs, 0 assertions, 0 failures, 0 errors, 1 skips",
             "1 test, 0 failures, 1 skipped",
             "Ran 1 test in 0.000s\n\nOK (skipped=1)",
+            " 0 pass\n 1 skip\nRan 1 test across 1 file.",
+            "Executed 1 test, with 1 test skipped and 0 failures",
         ] {
             assert!(!shows_passing_test(no), "{no}");
         }

@@ -356,7 +356,19 @@ fn a_note_written_but_not_committed_is_committed_by_the_next_pass() {
 }
 
 #[test]
-fn a_project_is_refused_only_when_its_manifest_is_below_the_root() {
+fn a_persons_edit_to_an_uncommitted_note_is_left_alone() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    git(&project.wt, &["reset", "-q", "HEAD~1"]);
+    let note = project.wt.join(NOTE);
+    std::fs::write(&note, "Use Django instead.").unwrap();
+    project.passes(json!([]), 1);
+    assert_eq!(project.events("held").len(), 1);
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "Use Django instead.");
+}
+
+#[test]
+fn a_root_project_can_have_nested_manifests() {
     for (registries, files) in [
         (
             vec!["registry.npmjs.org"],
@@ -365,6 +377,8 @@ fn a_project_is_refused_only_when_its_manifest_is_below_the_root() {
         (vec![], vec!["build.sbt", "project/plugins.sbt"]),
         (vec![], vec!["App.sln", "src/App/App.csproj"]),
         (vec![], vec!["hugo.toml", "static/index.html"]),
+        (vec![], vec!["template.yaml", "hello_world/requirements.txt"]),
+        (vec![], vec!["firebase.json", "functions/package.json"]),
     ] {
         let project = Project::new("Family recipes");
         project.passes(json!([picks_with("Some stack", &registries)]), 1);
@@ -477,6 +491,37 @@ fn an_architect_that_gives_no_stack_is_tried_once_more_then_held() {
 }
 
 #[test]
+fn foundation_registries_require_consent_for_codex() {
+    for primary in [true, false] {
+        let project = Project::new("Family recipes");
+        project.passes(json!([picks("Node")]), 1);
+        let config = if primary {
+            "roles.build.engine = 'codex'"
+        } else {
+            "roles.build.fallback = ['codex:gpt-5']"
+        };
+        std::fs::write(
+            project.dir.join(".hallmark.toml"),
+            format!("base = 'main'\nbuilder = true\n{config}\n"),
+        )
+        .unwrap();
+        let steps = json!([
+            {"role": "builder", "fail": "rate_limit"},
+            {"role": "builder", "result": "Unexpected fallback"}
+        ]);
+        project.passes(steps, 1);
+        if primary {
+            assert!(project.calls("builder").is_empty());
+            let held = &project.events("held")[0];
+            let reason = held["reason"].as_str().unwrap();
+            assert!(reason.contains("allow_codex_foundation"));
+        } else {
+            assert_eq!(project.calls("builder").len(), 1);
+        }
+    }
+}
+
+#[test]
 fn foundation_gate_authorization_follows_each_builder_attempt() {
     let confined = !cfg!(windows);
     let fallback = "roles.build.fallback = ['codex:gpt-5']";
@@ -492,7 +537,9 @@ fn foundation_gate_authorization_follows_each_builder_attempt() {
         project.passes(json!([picks("Node")]), 1);
         std::fs::write(
             project.dir.join(".hallmark.toml"),
-            format!("base = 'main'\nbuilder = true\n{config}\n"),
+            format!(
+                "base = 'main'\nbuilder = true\nsandbox.allow_codex_foundation = true\n{config}\n"
+            ),
         )
         .unwrap();
         let mut steps = vec![];
@@ -536,7 +583,8 @@ fn foundation_gates_require_explicit_consent_on_the_host() {
     project.passes(json!([picks("Node")]), 1);
     let settings = project.dir.join(".hallmark.toml");
     let base = std::fs::read_to_string(&settings).unwrap();
-    std::fs::write(settings, format!("roles.build.engine = \"codex\"\n{base}")).unwrap();
+    let config = "roles.build.engine = 'codex'\nsandbox.allow_codex_foundation = true";
+    std::fs::write(settings, format!("{config}\n{base}")).unwrap();
     let cfg = foundation_config(&[SMOKE, "echo ran > marker"], &["registry.npmjs.org"]);
     let build = json!({
         "role": "builder",
@@ -853,6 +901,12 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     commit("chore: root metadata only");
     refuse("repository root");
 
+    git(wt, &["mv", "myapp", "mysite"]);
+    git(wt, &["mv", "mysite/package.json", "mysite/hugo.toml"]);
+    write_cfg(&["echo ok 1 - site"], &["registry.npmjs.org"]);
+    commit("chore: Hugo site still under mysite");
+    refuse("repository root");
+
     // 2. Leftover committed `_scaffold` directory.
     std::fs::write(wt.join("package.json"), "{}\n").unwrap();
     std::fs::create_dir_all(wt.join("tests")).unwrap();
@@ -912,7 +966,7 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
 
     // 9. No committed test file.
     commit("chore: valid config");
-    git(wt, &["rm", "-rq", "myapp", "tests"]);
+    git(wt, &["rm", "-rq", "mysite", "tests"]);
     git(wt, &["commit", "-qm", "chore: drop tests"]);
     refuse("committed test");
 

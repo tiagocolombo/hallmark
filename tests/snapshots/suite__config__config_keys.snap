@@ -139,6 +139,7 @@ expression: keys
   "repo roles.review.tier choice",
   "repo roles.review.timeout string",
   "repo rules list",
+  "repo sandbox.allow_codex_foundation bool",
   "repo sandbox.allow_read list",
   "repo sandbox.allow_write list",
   "repo sandbox.deny_read list",
