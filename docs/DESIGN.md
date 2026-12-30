@@ -639,8 +639,9 @@ gets `--settings` from `runner::confinement`:
   only the run's directory, the temp dir and the worktree's git directory,
   never its hooks or config. They also start programs, and read the caches,
   under `allow_read` (ADR 0088: toolchains in the home directory, never
-  writable, never overlapping `deny_read`). They reach only the repo's `domains` and
-  `unix_sockets`, can't skip `--allowedTools`, and can't retry unsandboxed.
+  writable, never overlapping `deny_read`). They reach the repo's `domains`
+  and `unix_sockets` plus the foundation exception below, can't skip
+  `--allowedTools`, and can't retry unsandboxed.
 
 Codex uses `read-only` for review and `workspace-write` for the Builder
 and fixer; Antigravity (`agy`) uses `--sandbox`, with `--mode auto` for the
@@ -660,7 +661,15 @@ edits. Codex gets no extra writable directories. Hall checks the lease, worktree
 directory, branch, HEAD and reported paths before it commits the worktree
 changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 
-The widenings: `allow_read` above, (ADR 0071) a fixer run after failed checks
+Only the foundation Builder gets bare `Bash` in `allowed_tools` for the
+generator and file moves before the project has command rules. Hall adds the
+Architect's registries to Claude Code's `sandbox.network.allowedDomains`.
+`PreToolUse` hooks and Hall's `deny_worker` checks still apply. With the
+sandbox enabled, filesystem and network limits remain in force and
+`allowUnsandboxedCommands` stays false. Native Windows in `auto` mode and
+all platforms in `off` mode have no OS sandbox for those commands.
+
+Other widenings include `allow_read` above, (ADR 0071) a fixer run after failed checks
 reading the item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`),
 and a librarian run reading `.git/hallmark/library/learnings` (`--add-dir`,
 when present). `Edit` and `Write` deny rules (for Antigravity, `read_file`
@@ -693,7 +702,12 @@ new` writes). `agents/builder.md`:
 - gets the request, the criteria and the Lead's advice;
 - commits as it goes and ends with `hall propose-ready`. A run that ends
   without it failed, and the second failure in a row holds the item;
-- can never approve, and runs under the fixer's sandbox rules;
+- can never approve, and follows the fixer's sandbox rules with the
+  foundation-only bare `Bash` and registry grants described above;
+- runs foundation gates in the sandbox through
+  `hall propose-ready --allow-foundation-gates`. Mediated writers commit
+  without authorizing host execution. Their foundation needs a human to
+  inspect the branch and explicitly allow the gates before proposal;
 - gives way to a session: binding one ends the Builder's lease
   (`lease::take_over`), and the runner, which looks at that file every two
   seconds, stops the run. No `run_failed` is recorded.

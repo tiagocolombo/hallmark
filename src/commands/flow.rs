@@ -584,10 +584,15 @@ pub fn retry(cwd: &Path, a: RetryArgs) -> Result<Response> {
 
 pub fn propose_ready(cwd: &Path, a: ProposeReadyArgs) -> Result<Response> {
     let repo = Repo::discover(cwd)?;
-    propose_as(&repo, a, actor())
+    propose_as(&repo, a, actor(), None)
 }
 
-pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Result<Response> {
+pub(crate) fn propose_as(
+    repo: &Repo,
+    a: ProposeReadyArgs,
+    actor: String,
+    writer: Option<(&crate::lease::Lease, &str)>,
+) -> Result<Response> {
     let item = repo.resolve(a.id.as_deref())?;
     // A repeat (a lost reply, a retry) after it went straight to review is a
     // no-op, as `hall ready` is.
@@ -625,9 +630,39 @@ pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Res
             )]));
         }
         if crate::architect::designs(repo, &events)? {
-            crate::architect::check_foundation(&item)?;
+            crate::architect::check_foundation(repo, &item, a.allow_foundation_gates)?;
         }
     }
+    if let Some((lease, head)) = writer {
+        // A session could have taken over since the mediated commit. Lock
+        // only the final handoff, after all foundation checks.
+        return repo.hall.with_repo_lock(|| {
+            let item = repo.hall.load_item(item.id)?;
+            let wt = Path::new(&item.worktree);
+            let held = crate::lease::current(&repo.hall, item.id).is_some_and(|l| {
+                l.holder == lease.holder && l.acquired == lease.acquired && l.role == lease.role
+            });
+            if !held
+                || item.state != State::Development
+                || item.attended
+                || item.hold.is_some()
+                || git::current_branch(wt).as_deref() != Some(item.branch.as_str())
+                || git::head(wt)? != head
+            {
+                return Err(HallError::usage("the lease, item or branch changed"));
+            }
+            record_proposal(repo, item, a, actor)
+        });
+    }
+    record_proposal(repo, item, a, actor)
+}
+
+fn record_proposal(
+    repo: &Repo,
+    item: Item,
+    a: ProposeReadyArgs,
+    actor: String,
+) -> Result<Response> {
     // Nothing left to confirm: straight to review (`auto_ready`).
     let wait_for = if a.ask {
         Some("you asked for the human's call".to_string())

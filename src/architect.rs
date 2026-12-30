@@ -41,7 +41,6 @@ const CHOICE_FILE: &str = "architect.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Choice {
-    #[serde(default)]
     registries: Vec<String>,
 }
 
@@ -83,7 +82,8 @@ pub fn unbuilt(wt: &Path, base: &str) -> Result<bool> {
 /// wildcard), returning it normalized to lowercase.
 pub fn valid_domain(raw: &str) -> Option<String> {
     let s = raw.trim().to_ascii_lowercase();
-    if s.is_empty() || s.len() > 253 || !s.contains('.') {
+    let (_, tld) = s.rsplit_once('.')?;
+    if s.len() > 253 || tld.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     for label in s.split('.') {
@@ -102,12 +102,13 @@ pub fn valid_domain(raw: &str) -> Option<String> {
 }
 
 /// The package registry hostnames the Architect chose for `id`, if recorded.
-pub fn registries(repo: &Repo, id: ItemId) -> Vec<String> {
+fn choice(repo: &Repo, id: ItemId) -> Option<Choice> {
     let path = repo.hall.item_dir(id).join(CHOICE_FILE);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(choice) = serde_json::from_str::<Choice>(&raw) else {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+pub fn registries(repo: &Repo, id: ItemId) -> Vec<String> {
+    let Some(choice) = choice(repo, id) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -246,7 +247,7 @@ fn parse_registries(
 /// files kept, project files at the repository root, committed
 /// `.hallmark.toml` with `gates` and `[sandbox] domains`, at least one
 /// committed test, and every committed gate passing (ADR 0080).
-pub fn check_foundation(item: &Item) -> Result<()> {
+pub fn check_foundation(repo: &Repo, item: &Item, allow_gates: bool) -> Result<()> {
     let wt = Path::new(&item.worktree);
     let hint = || crate::commands::propose_ready_hint(item);
     if !wt.is_dir() {
@@ -256,7 +257,7 @@ pub fn check_foundation(item: &Item) -> Result<()> {
         )
         .next([format!("hall drop {} --reason \"worktree gone\"", item.id)]));
     }
-    let dirty = git::dirty_files(wt)?;
+    let dirty = git::changed(wt, true)?;
     if !dirty.is_empty() {
         return Err(HallError::new(
             ErrorCode::DirtyWorktree,
@@ -287,7 +288,8 @@ pub fn check_foundation(item: &Item) -> Result<()> {
         .next([hint()]));
     }
 
-    let base_files = ls_tree_files(wt, &item.base)?;
+    let base = git::merge_base(wt, &item.base, "HEAD");
+    let base_files = ls_tree_files(wt, base.as_deref().unwrap_or(&item.base))?;
     let head_set: HashSet<&str> = head_files.iter().map(String::as_str).collect();
     let mut missing: Vec<&str> = base_files
         .iter()
@@ -351,7 +353,13 @@ pub fn check_foundation(item: &Item) -> Result<()> {
         )
         .next([hint()]));
     }
-    if cfg.sandbox.domains.is_empty() {
+    let stack = choice(repo, item.id);
+    let no_registries = stack.as_ref().is_some_and(|c| c.registries.is_empty());
+    let domains_set = toml::from_str::<toml::Table>(&cfg_text)?
+        .get("sandbox")
+        .and_then(|s| s.get("domains"))
+        .is_some();
+    if !domains_set || (cfg.sandbox.domains.is_empty() && !no_registries) {
         return Err(HallError::new(
             ErrorCode::Usage,
             format!(
@@ -376,6 +384,23 @@ pub fn check_foundation(item: &Item) -> Result<()> {
         }
     }
 
+    if let Some(stack) = stack {
+        for registry in stack.registries {
+            if !cfg
+                .sandbox
+                .domains
+                .iter()
+                .any(|d| d.trim().eq_ignore_ascii_case(&registry))
+            {
+                return Err(HallError::new(
+                    ErrorCode::Usage,
+                    format!("include `{registry}` in the committed `[sandbox] domains`"),
+                )
+                .next([hint()]));
+            }
+        }
+    }
+
     if !has_committed_test(wt, &added)? {
         return Err(HallError::new(
             ErrorCode::Usage,
@@ -388,12 +413,24 @@ pub fn check_foundation(item: &Item) -> Result<()> {
         .next([hint()]));
     }
 
+    if !allow_gates {
+        return Err(HallError::new(
+            ErrorCode::GateDenied,
+            "foundation gates run branch code with your privileges. Inspect the branch before \
+             using --allow-foundation-gates",
+        ));
+    }
+    // Neither a gate's own timeout nor the branch default may disable the limit.
+    let timeout = runner::config_trusted(repo)
+        .then(|| crate::config::parse_duration(&repo.config.gates_timeout))
+        .flatten()
+        .filter(|secs| *secs > 0)
+        .unwrap_or(1200) as u64;
     for g in &cfg.gates {
         let cmd = g.cmd().trim();
         if cmd.is_empty() {
             continue;
         }
-        let timeout = cfg.gate_timeout_secs(g);
         let run = crate::fixer::run_command(cmd, wt, timeout, &[("HALL_NO_HOOKS", "1")]);
         if let Some(why) = run.failure() {
             return Err(HallError::new(
@@ -527,6 +564,8 @@ mod tests {
             "",
             " ",
             "localhost",
+            "127.0.0.1",
+            "169.254.169.254",
             "*",
             "*.npmjs.org",
             "https://registry.npmjs.org",

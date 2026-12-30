@@ -212,17 +212,18 @@ impl RunRequest {
     }
 }
 
-/// A request for `role` with everything the config decides filled in: the
-/// model, effort, `--max-budget-usd`, timeout, the runtime plugin,
-/// `claude_args`, and `HALL_ACTOR`. Callers add the agent, schema, tools
-/// and prompt.
-fn config_trusted(repo: &Repo) -> bool {
+/// Only defaults and settings from the main checkout can set run limits.
+pub(crate) fn config_trusted(repo: &Repo) -> bool {
     repo.config_path
         .as_ref()
         .and_then(|p| p.parent())
         .is_none_or(|d| d == repo.main_root)
 }
 
+/// A request for `role` with everything the config decides filled in: the
+/// model, effort, `--max-budget-usd`, timeout, the runtime plugin,
+/// `claude_args`, and `HALL_ACTOR`. Callers add the agent, schema, tools
+/// and prompt.
 pub fn request(
     repo: &Repo,
     role: crate::config::Role,

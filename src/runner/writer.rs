@@ -100,7 +100,7 @@ impl Writer {
         let tested = report["tested"].as_str().unwrap_or_default().trim();
         let builder = run.role == "builder";
         let wt = &run.cwd;
-        repo.hall.with_repo_lock(|| {
+        let committed = repo.hall.with_repo_lock(|| {
             // Only claims that survive settlement justify committing a
             // partial fix. Other findings stay open for review (ADR 0107).
             if report["complete"] != true {
@@ -191,23 +191,26 @@ impl Writer {
                 }
                 crate::git_hooks::record_commit_for(repo, self.id, wt, &run.role)?;
             }
-            if builder {
-                crate::commands::flow::propose_as(
-                    repo,
-                    crate::cli::ProposeReadyArgs {
-                        id: Some(self.id.to_string()),
-                        summary: summary.into(),
-                        tested: Some(tested.into()),
-                        why: None,
-                        how: None,
-                        revert: None,
-                        ask: report["ask"].as_bool().unwrap_or(true),
-                    },
-                    run.role.clone(),
-                )?;
-            }
-            Ok(())
-        })
+            git::head(wt)
+        })?;
+        if builder {
+            crate::commands::flow::propose_as(
+                repo,
+                crate::cli::ProposeReadyArgs {
+                    id: Some(self.id.to_string()),
+                    summary: summary.into(),
+                    tested: Some(tested.into()),
+                    why: None,
+                    how: None,
+                    revert: None,
+                    ask: report["ask"].as_bool().unwrap_or(true),
+                    allow_foundation_gates: false,
+                },
+                run.role.clone(),
+                Some((&self.lease, &committed)),
+            )?;
+        }
+        Ok(())
     }
 }
 

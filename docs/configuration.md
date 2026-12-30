@@ -435,7 +435,9 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   gives the foundation Builder run those registries in its sandbox, and tells
   it to run the stack's generator in `_scaffold`, move the result up to the
   repository root without deleting existing files, add a passing test, and set
-  `gates` and `[sandbox] domains` in `.hallmark.toml`. `hall propose-ready`
+  `gates` and `[sandbox] domains` in `.hallmark.toml`. Include every registry
+  the Architect chose. An explicit `domains = []` is accepted when the
+  Architect recorded that the stack needs none. `hall propose-ready`
   checks all of those before the foundation can be proposed; once it merges,
   later items use its gates and registries. The Architect runs under
   `[budget.intake]` ($0.50 per run by default), and not again once the note is
@@ -462,9 +464,11 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   can spend the default `800k` before the first review, which holds the item:
   set `per_item = "2M"` when you turn the Builder on yourself.
 - **One item at a time** in each repo.
-- **The same limits as the fixer:** its sandbox, `dev_commands`, the budgets
-  and the pauses. A run may cost $5 and take 60 minutes; `[budget.build]`
-  changes both.
+- **Limits.** The Builder shares the fixer's sandbox, `dev_commands`, budgets
+  and pauses. Only the foundation Builder gets bare `Bash` for the generator
+  and file moves and the Architect's extra registry domains. See
+  [the sandbox](#the-sandbox) for the limits on those commands.
+  A run may cost $5 and take 60 minutes. `[budget.build]` changes both.
 - **When it fails:** a run that fails, or ends without proposing the item, is
   tried once more from its commits. The second failure holds the item.
   `hall retry` lets it try again, unless a session has joined the item since
@@ -707,8 +711,15 @@ change your machine (ADR 0053):
   contains or lies inside a `deny_read` one is refused, so `~/.docker` can't
   be listed but `~/.docker/cli-plugins` can. Name a
   toolchain's `bin` and cache subdirectories, not a directory that also holds
-  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach only `domains` and `unix_sockets`. A command still needs a rule
-  in the run's allowlist, and none may retry outside the sandbox.
+  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach `domains` and
+  `unix_sockets`. Commands need an allowlist rule and cannot retry outside
+  the sandbox (`allowUnsandboxedCommands: false`).
+- **Foundation Builder only.** Hall extends `sandbox.network.allowedDomains`
+  with the Architect's registries and adds bare `Bash` to `allowed_tools`,
+  so commands need no individual rule. `PreToolUse` hooks, Hall's
+  `deny_worker` checks and environment filtering still apply. On native
+  Windows in `auto` mode, or anywhere in `off` mode, bare `Bash` has no OS
+  sandbox to restrict filesystem or network access.
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.
 - **No web tools, no MCP servers.** WebFetch and WebSearch are off.

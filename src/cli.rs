@@ -485,6 +485,10 @@ pub struct ContinueArgs {
 #[derive(Debug, Args)]
 pub struct ProposeReadyArgs {
     pub id: Option<String>,
+    /// Allow this foundation's unreviewed gates to run with this process's
+    /// privileges. Outside a sandbox, inspect the branch first.
+    #[arg(long)]
+    pub allow_foundation_gates: bool,
     /// What was done, for the human deciding. It becomes the What of the PR
     /// description.
     #[arg(long)]

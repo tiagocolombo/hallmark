@@ -103,6 +103,14 @@ The extensions, and what each role gets:
 
 A reason or note you give (`hall retry --reason`, `hall continue --reason` when it releases a hold, retries an escalation or sends the item to review (in development or while it moves on its own it keeps nothing: say it in the session; likewise `hall ready --note` on an item already in review, so `hall pull-back` it first), `hall pull-back --reason`, `hall ready --note`) goes into the next agent's prompt on that item, once, as your words: the reviewer's, the fixer's, the Builder's, a Delivery office run's, a resume run's, or the development session's ([ADR 0044](decisions/0044-your-reasons-reach-the-next-agent.md)).
 
+For a foundation, `hall propose-ready` requires `--allow-foundation-gates`.
+The commands run with the caller's privileges. The sandboxed Claude Builder
+can run them inside its sandbox. For a mediated writer or an MCP session,
+inspect the committed branch, including the scripts its gates call, before
+using this flag yourself in the CLI. The daemon never grants permission on
+the writer's behalf. Each gate uses the main checkout's `gates_timeout`,
+with a 20-minute limit if that setting is missing or zero.
+
 ## Seeing what's happening
 
 | Command | Does |

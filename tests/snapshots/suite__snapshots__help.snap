@@ -658,6 +658,14 @@ expression: v
           "takes_value": true
         },
         {
+          "default": "false",
+          "help": "Allow this foundation's unreviewed gates to run with this process's privileges. Outside a sandbox, inspect the branch first",
+          "name": "allow_foundation_gates",
+          "required": false,
+          "syntax": "--allow-foundation-gates",
+          "takes_value": false
+        },
+        {
           "help": "What was done, for the human deciding. It becomes the What of the PR description",
           "name": "summary",
           "required": true,

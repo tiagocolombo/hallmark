@@ -135,6 +135,12 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
         // inside the sandbox.
         req.allowed_tools.push("Bash".into());
         runner::allow_domains(&mut req, &registries);
+        if req.engine.is_none() && !req.sandbox_off && !cfg!(windows) {
+            req.prompt.push_str(
+                "\nInclude `--allow-foundation-gates` on `hall propose-ready` so the committed \
+                 gates run here inside the command sandbox.\n",
+            );
+        }
     }
     req.env.extend(crate::fixer::path_with_hall());
     req.lease = Some(lease::Watch::new(&repo.hall, held));
@@ -291,7 +297,9 @@ fn prompt(
             ));
         }
         let dir = architect::SCAFFOLD_DIR;
-        let regs = if f.registries.is_empty() {
+        let regs = if f.registries.is_empty() && f.noted {
+            ", using `domains = []` if the stack needs none".into()
+        } else if f.registries.is_empty() {
             String::new()
         } else {
             let list: Vec<String> = f.registries.iter().map(|r| format!("`{r}`")).collect();

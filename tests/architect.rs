@@ -162,7 +162,7 @@ fn builds_with(gates: &[&str], domains: &[&str]) -> Value {
         "run": [
             "git add -A",
             "git commit -qm \"feat: scaffold\"",
-            "{hall} propose-ready --summary Set-up. --tested \"it starts and tests pass\"",
+            "{hall} propose-ready --allow-foundation-gates --summary Set-up. --tested \"it starts and tests pass\"",
         ],
     })
 }
@@ -260,6 +260,7 @@ fn the_architect_picks_the_stack_before_the_builder_starts() {
         .collect();
     assert!(tools.contains(&"Bash"), "{tools:?}");
     if !cfg!(windows) {
+        assert!(prompt.contains("--allow-foundation-gates"));
         assert_eq!(
             run_settings(bcall)["sandbox"]["network"]["allowedDomains"],
             json!(["registry.npmjs.org"])
@@ -328,6 +329,68 @@ fn an_architect_that_gives_no_stack_is_tried_once_more_then_held() {
 }
 
 #[test]
+fn foundation_gates_require_explicit_consent_on_the_host() {
+    let project = Project::new("Family recipes");
+    project.passes(json!([picks("Node")]), 1);
+    let settings = project.dir.join(".hallmark.toml");
+    let base = std::fs::read_to_string(&settings).unwrap();
+    std::fs::write(settings, format!("roles.build.engine = \"codex\"\n{base}")).unwrap();
+    let cfg = foundation_config(&["echo ran > marker"], &["registry.npmjs.org"]);
+    let build = json!({
+        "role": "builder",
+        "files": {
+            "app.js": "main()",
+            "tests/app.test.js": "test()",
+            ".hallmark.toml": format!("gates_timeout = \"0s\"\n{cfg}"),
+        },
+        "structured": {
+            "complete": true, "summary": "feat: scaffold", "tested": "test", "ask": false,
+            "files": ["app.js", "tests/app.test.js", ".hallmark.toml"]
+        }
+    });
+    let did = project.passes(json!([build]), 1);
+    let wt = &project.wt;
+    assert_eq!(git(wt, &["show", "HEAD:app.js"]), "main()");
+    assert!(!wt.join("marker").exists(), "{did:?}");
+    assert_eq!(project.state("H-0001"), "development");
+
+    // A plain CLI call must not authorize the same gate either.
+    let args = ["propose-ready", "--summary", "App", "--tested", "test"];
+    let r = project.env.hall(wt, &args);
+    assert!(!wt.join("marker").exists());
+    assert_eq!(r.json["error"]["code"], "GATE_DENIED");
+    assert_eq!(project.state("H-0001"), "development");
+}
+
+#[test]
+fn foundation_accepts_inline_tests_and_explicitly_empty_registry_choices() {
+    for (path, test) in [
+        ("src/lib.rs", "#[test] fn smoke() {}"),
+        ("src/lib.rs", "#[tokio::test] async fn smoke() {}"),
+        ("src/main.zig", "test \"smoke\" {}"),
+    ] {
+        let project = Project::new("Family recipes");
+        project.passes(json!([picks_with("No dependencies", &[])]), 1);
+        let wt = &project.wt;
+        crate::common::commit_file(wt, "Makefile", "all:");
+        crate::common::commit_file(wt, path, test);
+        let cfg = foundation_config(&["git --version"], &[]);
+        crate::common::commit_file(wt, ".hallmark.toml", &cfg);
+        ok(project.env.hall(
+            wt,
+            &[
+                "propose-ready",
+                "--allow-foundation-gates",
+                "--summary",
+                "App",
+                "--tested",
+                "smoke",
+            ],
+        ));
+    }
+}
+
+#[test]
 fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     let project = Project::new("Family recipes in SvelteKit");
     project.passes(json!([picks("SvelteKit")]), 1);
@@ -338,6 +401,7 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
             wt,
             &[
                 "propose-ready",
+                "--allow-foundation-gates",
                 "--summary",
                 "Scaffolded the stack.",
                 "--tested",
@@ -409,6 +473,9 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     write_cfg(&["git --version"], &[]);
     commit("chore: empty domains");
     refuse("domains");
+    write_cfg(&["git --version"], &["crates.io"]);
+    commit("chore: unrelated registry");
+    refuse("registry.npmjs.org");
 
     // 7. Invalid wildcard domain in committed `[sandbox] domains`.
     write_cfg(&["git --version"], &["*"]);
@@ -433,7 +500,15 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
 
     // 10. Failing gate prevents proposal (`CHECKS_FAILED`).
     std::fs::create_dir_all(wt.join("tests")).unwrap();
+    std::fs::write(wt.join("tests/empty.test.js"), "").unwrap();
+    commit("chore: empty test");
+    refuse("committed test");
     std::fs::write(wt.join("tests/app.test.js"), "ok\n").unwrap();
+    write_cfg(&["git hash-object helper.js"], &["registry.npmjs.org"]);
+    commit("chore: gate depends on a missing helper");
+    std::fs::write(wt.join("helper.js"), "helper()").unwrap();
+    assert_eq!(propose().json["error"]["code"], "DIRTY_WORKTREE");
+    std::fs::remove_file(wt.join("helper.js")).unwrap();
     write_cfg(&["exit 1"], &["registry.npmjs.org"]);
     commit("chore: failing gate");
     let red = propose();
@@ -444,6 +519,7 @@ fn foundation_propose_ready_checks_scaffold_layout_files_config_and_tests() {
     // 11. Everything in place: proposal succeeds and sends the item to review.
     write_cfg(&["git --version"], &["registry.npmjs.org"]);
     commit("chore: green gate");
+    crate::common::commit_file(&project.dir, "docs/notes.md", "Added after branching");
     let good = propose();
     assert_eq!(good.code, 0, "{}", good.stdout);
     assert_eq!(project.state("H-0001"), "checks");
