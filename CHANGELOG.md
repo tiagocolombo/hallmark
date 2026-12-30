@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.86](https://github.com/tiagocolombo/hallmark/compare/v0.3.85...v0.3.86) - 2026-12-30
+
+### Added
+
+- Add hooks, skills, MCP, and setup parity for all engines ([#332](https://github.com/tiagocolombo/hallmark/pull/332))
+
 ## [0.3.85](https://github.com/tiagocolombo/hallmark/compare/v0.3.84...v0.3.85) - 2026-12-30
 
 ### Fixed
