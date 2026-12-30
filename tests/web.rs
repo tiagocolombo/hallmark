@@ -1424,6 +1424,37 @@ global.hall = async (args) => {{
   SU.entries = [{{ key: 'roles.review.effort', value: 'high', source: 'repo' }}];
   assert(roleCard(reviewer).includes('Automatic'));
 
+  // 8a. A job, and one AI for every job, can use an exact Claude model.
+  SU.checks[0].models = [{{ id: 'opus', label: 'Latest Opus' }}, {{ id: 'claude-opus-5-6', label: 'Opus 5.6' }}];
+  global.hall = async (args) => {{ calls.push(args); return {{ reply: {{}} }}; }};
+  const pick = (where, part, value) => change({{ pick: where, part }}, {{ value }});
+  const wrote = () => took().filter((c) => c[1] === 'set').map((c) => `${{c[2]}} ${{c[4]}}`);
+  assert(roleCard(reviewer).includes('Opus 5.6'));
+  took();
+  await pick('role-review', 'model', 'claude-opus-5-6');
+  assert.deepEqual(wrote(), ['roles.review.model claude:claude-opus-5-6']);
+  const quickPick = async (model) => {{
+    SU.checks = [{{ name: 'claude', title: 'Claude Code', kind: 'cli', state: 'ready', access: 'read+write', models: [{{ id: 'claude-opus-5-6', label: 'Opus 5.6' }}] }}];
+    SU.pick = {{}};
+    SU.err = {{}};
+    domById['quick-engine'] = {{ value: 'claude' }};
+    await pick('quick', 'engine', 'claude');
+    assert(rolesStep().includes('Recommended mix'));
+    if (model) await pick('quick', 'model', model);
+    took();
+    await quickSetup();
+    return wrote();
+  }};
+  const mix = await quickPick('');
+  assert(mix.includes('roles.review.model claude:opus') && mix.includes('roles.fix.model claude:sonnet'), String(mix));
+  const all = await quickPick('claude-opus-5-6');
+  assert.equal(all.length, JOBS.length);
+  assert(all.every((c) => c.endsWith(' claude:claude-opus-5-6')), String(all));
+  assert.deepEqual(await quickPick('*other'), []);
+  assert(SU.err.quick);
+  SU.pick = {{}};
+  SU.err = {{}};
+
   // 8b. A card says what the engine has of Hallmark; its button sets it up
   // and asks again, and a failure is shown on the card.
   SU.checks = [integrationCard('outdated', 'calls a different hall binary')];

@@ -46,9 +46,41 @@ impl Price {
     }
 }
 
-/// Anthropic first-party list prices (cached 2026-10-06). Prefix match on
+/// Anthropic first-party list prices (read 2026-12-29). Prefix match on
 /// the model ID; the most specific prefix wins.
 const PRICES: &[(&str, Price)] = &[
+    (
+        "claude-fable-5-2",
+        Price {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "claude-mythos-5-2",
+        Price {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "claude-opus-5-6",
+        Price {
+            input: 4.0,
+            output: 20.0,
+            cache_read: 0.20,
+        },
+    ),
+    (
+        "claude-sonnet-5-6",
+        Price {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.10,
+        },
+    ),
     (
         "claude-fable-5-1",
         Price {
@@ -110,7 +142,7 @@ const PRICES: &[(&str, Price)] = &[
         Price {
             input: 2.0,
             output: 10.0,
-            cache_read: 0.20,
+            cache_read: 0.10,
         },
     ),
     (
@@ -648,6 +680,9 @@ mod tests {
     #[test]
     fn prices_pick_the_most_specific_prefix() {
         assert_eq!(price("claude-opus-5-5").unwrap().input, 4.0);
+        assert_eq!(price("claude-opus-5-6").unwrap().input, 4.0);
+        assert_eq!(price("claude-fable-5-2").unwrap().input, 8.0);
+        assert_eq!(price("claude-sonnet-5-6").unwrap().cache_read, 0.10);
         assert_eq!(price("claude-opus-5").unwrap().input, 5.0);
         assert_eq!(price("claude-opus-4-8").unwrap().input, 5.0);
         assert_eq!(price("claude-sonnet-4-6").unwrap().input, 3.0);

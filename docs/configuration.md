@@ -16,7 +16,10 @@ You never need to edit the TOML by hand
   with *All settings* and *System* beside it
   ([ADR 0104](decisions/0104-the-setup-wizard.md)). The engines step checks
   installed CLIs and sign-in status without running a model, and shows
-  copyable install/sign-in commands when anything is missing. Every setting
+  copyable install/sign-in commands when anything is missing. For Claude, pick
+  an exact model (Opus 5.6) or the latest of a kind (`opus`, which moves to
+  each new version); *Another model…* takes any name. *One AI for everything*
+  offers the same list, or a mix that suits each job. Every setting
   saves automatically on change, blur or Enter (Escape restores the saved
   value, clearing a field returns it to the default, and invalid values stay
   visible with a plain message without touching the file).
