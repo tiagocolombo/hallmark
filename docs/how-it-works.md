@@ -512,10 +512,10 @@ development session ([ADR 0044](decisions/0044-your-reasons-reach-the-next-agent
 
 When an agent asks a question, its session ID is saved. When you answer
 (`hall answer`, the terminal app, the web app, or just telling Claude), the daemon resumes
-that session with your answer, so the agent keeps its context. Claude Code and Antigravity
-sessions resume. Gemini CLI and OpenCode can't, so an item's question starts a new run with the
-request and the answer. For Codex, and for a Gemini CLI or OpenCode question about no item, no
-run starts: the inbox shows the answer for you to pass to your session.
+Claude Code and Antigravity sessions with your answer. Gemini CLI and OpenCode start a new run
+with the request and answer only if the item still has a separate worktree in this repository
+on its recorded branch. If that check fails or there's no item, the inbox shows the answer
+for you to pass to your session. Codex always uses this manual handoff.
 
 A fixer that is stuck on one finding still submits the ones it fixed or
 disputes; the rest stay open for the next round.

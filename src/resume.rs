@@ -298,15 +298,15 @@ fn gated_words(
 }
 
 /// How an answered question's answer reaches its engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
     /// The daemon resumes the asking session natively (Claude Code, Antigravity).
     Resume,
     /// The daemon starts a new run with the item's request and the answer
     /// (Gemini CLI, OpenCode on an item).
-    Restart,
+    Restart(PathBuf),
     /// No run starts: the answer is left in the inbox for you to pass on
-    /// (Codex, or Gemini CLI / OpenCode without an item).
+    /// (Codex, or Gemini CLI / OpenCode without a valid item worktree).
     HandBack,
 }
 
@@ -314,50 +314,44 @@ pub enum Delivery {
 /// can't commit or submit what such a run would do (ADR 0099), and without
 /// an item, a tool that can't resume a session would start knowing only the
 /// answer.
-pub fn delivery(engine: Harness, item: Option<ItemId>) -> Delivery {
+pub fn delivery(repo: &Repo, engine: Harness, item: Option<&crate::item::Item>) -> Delivery {
     match engine {
         Harness::Claude | Harness::Antigravity => Delivery::Resume,
         Harness::Codex => Delivery::HandBack,
-        Harness::Gemini | Harness::OpenCode => {
-            if item.is_some() {
-                Delivery::Restart
-            } else {
-                Delivery::HandBack
-            }
-        }
+        Harness::Gemini | Harness::OpenCode => item
+            .and_then(|i| restart_dir(repo, i))
+            .map_or(Delivery::HandBack, Delivery::Restart),
     }
+}
+
+fn restart_dir(repo: &Repo, item: &crate::item::Item) -> Option<PathBuf> {
+    let cwd = crate::paths::normalize(item.worktree.as_ref());
+    if !cwd.is_dir() || cwd == repo.main_root {
+        return None;
+    }
+    let place = crate::git::place(&cwd).ok()?;
+    (place.common_dir == repo.common_dir
+        && place.toplevel == cwd
+        && crate::git::current_branch(&cwd).as_deref() == Some(item.branch.as_str()))
+    .then_some(cwd)
 }
 
 /// Only native session resumes may fall back to the main checkout.
 /// Return None when the answer must be handed back to the user.
 pub fn request(repo: &Repo, p: &Pending) -> Result<Option<RunRequest>> {
-    let mode = delivery(p.engine, p.q.item);
+    let item = p.q.item.and_then(|id| repo.hall.load_item(id).ok());
+    let mode = delivery(repo, p.engine, item.as_ref());
     if mode == Delivery::HandBack {
         return Ok(None);
     }
-    let item = p.q.item.and_then(|id| repo.hall.load_item(id).ok());
-    let worktree = item
-        .as_ref()
-        .map(|i| PathBuf::from(&i.worktree))
-        .filter(|w| w.is_dir());
     let native = mode == Delivery::Resume;
     let mut message = prompt(p);
     // Adapters without session resume start clean with the work order (ADR 0086).
-    let cwd = if native {
-        worktree.unwrap_or_else(|| repo.main_root.clone())
-    } else {
-        let (Some(item), Some(cwd)) = (item, worktree) else {
+    let cwd = if let Delivery::Restart(cwd) = mode {
+        let Some(item) = item else {
             return Ok(None);
         };
         let id = item.id;
-        let cwd = crate::paths::normalize(&cwd);
-        if cwd == repo.main_root
-            || !crate::git::place(&cwd)
-                .is_ok_and(|place| place.common_dir == repo.common_dir && place.toplevel == cwd)
-            || crate::git::current_branch(&cwd).as_deref() != Some(item.branch.as_str())
-        {
-            return Ok(None);
-        }
         let events = repo.hall.read_item(id)?;
         let request = crate::event::request_with_criteria(&events).unwrap_or_default();
         message = format!(
@@ -365,6 +359,10 @@ pub fn request(repo: &Repo, p: &Pending) -> Result<Option<RunRequest>> {
             item.title, item.branch
         );
         cwd
+    } else {
+        item.map(|i| PathBuf::from(i.worktree))
+            .filter(|w| w.is_dir())
+            .unwrap_or_else(|| repo.main_root.clone())
     };
     let confined = runner::confinement(repo);
     Ok(Some(RunRequest {

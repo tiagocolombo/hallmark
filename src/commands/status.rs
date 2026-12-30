@@ -605,16 +605,16 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                     None => repo.hall.read(&repo.hall.repo_events()).unwrap_or_default(),
                 };
                 let engine = crate::resume::origin(q, &events);
-                (engine, crate::resume::delivery(engine, q.item))
+                (engine, crate::resume::delivery(repo, engine, item.as_ref()))
             });
-            let then = match (&plan, delivery) {
+            let then = match (&plan, &delivery) {
                 (Some(_), _) => {
                     "its story is planned again once the plan's questions are answered".to_string()
                 }
                 (None, Some((_, crate::resume::Delivery::Resume)) | None) => {
                     "the asking agent resumes with it".to_string()
                 }
-                (None, Some((engine, crate::resume::Delivery::Restart))) => {
+                (None, Some((engine, crate::resume::Delivery::Restart(_)))) => {
                     format!("a new {} run starts with it", engine.label())
                 }
                 (None, Some((engine, crate::resume::Delivery::HandBack))) => {
@@ -659,7 +659,7 @@ pub fn explain(repo: &Repo, ix: &Index, entry: InboxEntry, number: usize) -> Res
                     "An agent asked you this and waits for the answer; its session resumes once you answer."
                         .into()
                 }
-                (None, Some((engine, crate::resume::Delivery::Restart))) => format!(
+                (None, Some((engine, crate::resume::Delivery::Restart(_)))) => format!(
                     "A {} session asked you this and waits for the answer; a new {} run starts \
                      with the request and your answer once you answer.",
                     engine.label(),

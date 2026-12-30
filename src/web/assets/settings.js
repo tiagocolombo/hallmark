@@ -334,8 +334,9 @@ async function checkEngines(name) {
   const key = name || '*';
   if (SU.checking.has(key)) return;
   SU.checking.add(key);
+  const checking = SU.checking;
   const r = await hall(['engines', 'check', ...(name ? [name] : [])]);
-  if (repo !== SU.repo) return;
+  if (repo !== SU.repo || checking !== SU.checking) return;
   SU.checking.delete(key);
   const e = errorOf(r);
   if (e) {
@@ -657,7 +658,14 @@ document.addEventListener('click', async (ev) => {
   } else if ('fix' in d) {
     const repo = SU.repo;
     const fixed = await run(d.fix, { button: b, noRefresh: true });
-    if (!fixed || errorOf(fixed)) return;
+    if (!fixed || errorOf(fixed) || SU.repo !== repo) return;
+    if (d.fix.startsWith('hall setup ')) {
+      // Discard in-flight results too. Recheck when Engines next opens.
+      SU.checking = new Set();
+      SU.checks = null;
+      SU.checkErr = null;
+      delete SU.setupErr[d.fix.slice('hall setup '.length)];
+    }
     // The checks on screen are from before the fix.
     const result = await hall(['doctor']);
     if (SU.repo === repo) {

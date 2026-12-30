@@ -14,6 +14,14 @@ use crate::error::{ErrorCode, HallError, Result};
 use crate::event::{self, Body, Event};
 use crate::item::{Item, ItemId};
 
+#[cfg(test)]
+type SessionProbe = std::cell::Cell<Option<std::sync::mpsc::Sender<&'static str>>>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SESSION_PROBE: SessionProbe = const { std::cell::Cell::new(None) };
+}
+
 /// The layout of the journal directory.
 #[derive(Debug, Clone)]
 pub struct Hall {
@@ -315,11 +323,23 @@ impl Hall {
     /// Lock a stable sibling because saving replaces the JSON file.
     pub(crate) fn lock_session(&self, id: &str) -> Result<File> {
         let file = open_journal(&self.session_path(id).with_extension("lock"))?;
+        #[cfg(test)]
+        if let Some(tx) = SESSION_PROBE.take() {
+            assert!(matches!(
+                FileExt::try_lock(&file),
+                Err(fs4::TryLockError::WouldBlock)
+            ));
+            tx.send("contended").unwrap();
+        }
         FileExt::lock(&file)?;
         Ok(file)
     }
 
     pub fn session(&self, id: &str) -> SessionState {
+        #[cfg(test)]
+        if let Some(tx) = SESSION_PROBE.take() {
+            tx.send("read").unwrap();
+        }
         let p = self.session_path(id);
         fs::read_to_string(p)
             .ok()

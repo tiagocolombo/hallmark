@@ -1342,6 +1342,21 @@ global.hall = async (args) => {{
   assert.deepEqual(calls.at(-1), ['doctor']);
   assert.equal(checksRun().length, 0);
   // A fix that worked checks again; one that failed leaves the checks.
+  const integrationCard = (state, detail) => ({{ name: 'codex', title: 'OpenAI Codex', state: 'ready', detail: '', steps: [], integration: {{ ok: state === 'ok', parts: ['hooks', 'plugin', 'mcp'].map((name) => ({{ name, state, detail }})) }} }});
+  const originalHall = global.hall;
+  let repaired = false;
+  global.hall = async (args) => {{
+    const result = await originalHall(args);
+    if (args[0] === 'engines' && args[1] === 'check') {{
+      result.reply.checks = [integrationCard(repaired ? 'ok' : 'missing', '')];
+    }}
+    return result;
+  }};
+  await settings('engines');
+  await tick();
+  assert.deepEqual(checksRun(), [['engines', 'check']]);
+  assert.equal(checkOf('codex').integration.ok, false);
+  await settings('system');
   calls.length = 0;
   global.run = async (cmd) => {{ calls.push(['run', cmd]); return {{ reply: {{}} }}; }};
   const allowed = ['claude', 'antigravity', 'codex', 'gemini', 'opencode'].map(e => 'hall setup ' + e);
@@ -1353,12 +1368,16 @@ global.hall = async (args) => {{
   const fix = () => fire('click', {{ target: {{ closest: () => ({{ dataset: {{ fix: buttons[2] }} }}) }} }});
   await fix();
   assert.deepEqual(took(), [['run', 'hall setup codex'], ['doctor']]);
+  repaired = true;
+  assert.equal(SU.checks, null);
   assert.deepEqual(SU.doctor, {{ reply: {{}} }});
   global.run = async () => ({{ error: {{ message: 'no' }} }});
   await fix();
   assert.deepEqual(took(), []);
   await settings('engines');
   await tick();
+  assert.equal(checkOf('codex').integration.ok, true);
+  global.hall = originalHall;
   await settings('engines');
   await tick();
   assert.deepEqual(checksRun(), [['engines', 'check']]);
@@ -1378,7 +1397,6 @@ global.hall = async (args) => {{
 
   // 8b. A card says what the engine has of Hallmark; its button sets it up
   // and asks again, and a failure is shown on the card.
-  const integrationCard = (state, detail) => ({{ name: 'codex', title: 'OpenAI Codex', state: 'ready', detail: '', steps: [], integration: {{ ok: state === 'ok', parts: ['hooks', 'plugin', 'mcp'].map((name) => ({{ name, state, detail }})) }} }});
   SU.checks = [integrationCard('outdated', 'calls a different hall binary')];
   for (const w of ['Hooks', 'Plugin and skills', 'MCP tools', 'calls a different hall binary', 'data-setup-engine="codex"']) assert(engineCard(SU.checks[0]).includes(w), w);
   let ran = [];

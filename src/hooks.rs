@@ -212,6 +212,8 @@ pub fn run(event: HookEvent, engine: Option<Harness>, cwd: &Path) -> Result<Resp
 }
 
 struct Ctx {
+    #[cfg(test)]
+    before_save: Option<Box<dyn FnOnce() + Send>>,
     repo: Repo,
     input: HookInput,
     dir: PathBuf,
@@ -256,6 +258,8 @@ impl Ctx {
     fn new(repo: Repo, input: HookInput, dir: PathBuf, harness: Harness) -> Result<Ctx> {
         let items = repo.index()?.items(false)?;
         Ok(Ctx {
+            #[cfg(test)]
+            before_save: None,
             repo,
             input,
             dir: paths::normalize(&dir),
@@ -752,6 +756,10 @@ impl Ctx {
                     sess.steps.insert(step.clone(), run);
                 } else {
                     sess.running = Some(run);
+                }
+                #[cfg(test)]
+                if let Some(pause) = self.before_save.take() {
+                    pause();
                 }
                 self.repo.hall.save_session(sess)?;
             }
@@ -1495,15 +1503,28 @@ mod tests {
             };
             Ctx::new(repo.clone(), input, root.clone(), Harness::Antigravity).unwrap()
         };
-        // Both contexts exist before either writes, on both sides of the calls.
-        let mut before = [context("2", true), context("3", true)];
-        for ctx in &mut before {
-            ctx.handle(HookEvent::PreToolUse).unwrap();
-        }
+        // Pause step 2 after reading. Step 3 must encounter the held lock
+        // before it can read, even though both contexts already exist.
+        let mut first = context("2", true);
+        let mut second = context("3", true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ready, start) = std::sync::mpsc::channel();
+        first.before_save = Some(Box::new(move || {
+            ready.send(()).unwrap();
+            assert_eq!(rx.recv().unwrap(), "contended");
+        }));
+        std::thread::scope(move |scope| {
+            scope.spawn(move || {
+                start.recv().unwrap();
+                crate::journal::SESSION_PROBE.set(Some(tx));
+                second.handle(HookEvent::PreToolUse).unwrap();
+            });
+            first.handle(HookEvent::PreToolUse).unwrap();
+        });
         assert_eq!(repo.hall.session("agy").steps.len(), 2);
-        for step in ["2", "3"] {
+        for (id, step) in [("2", "2"), ("3", "3"), ("4", "4"), ("5", "4")] {
             let question = Body::Question {
-                qid: format!("Q-{step}"),
+                qid: format!("Q-{id}"),
                 text: format!("q{step}"),
                 options: vec![],
                 default: None,
@@ -1530,6 +1551,25 @@ mod tests {
                     .any(|e| matches!(&e.body, Body::QuestionSession { qid, .. } if qid == id))
             );
         }
+
+        // A repeated callback cannot steal an already linked question.
+        // Two unlinked questions with the same words are ambiguous too.
+        for step in ["2", "4"] {
+            let mut pre = context(step, true);
+            let mut post = context(step, false);
+            pre.input.session_id = Some("other".into());
+            post.input.session_id = Some("other".into());
+            pre.handle(HookEvent::PreToolUse).unwrap();
+            post.handle(HookEvent::PostToolUse).unwrap();
+        }
+        let events = repo.hall.read(&repo.hall.repo_events()).unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e.body, Body::QuestionSession { .. }))
+                .count(),
+            2
+        );
     }
 
     #[test]

@@ -114,12 +114,21 @@ pub fn init(cwd: &Path, a: InitArgs, mode: Mode) -> Result<Response> {
 }
 
 pub(super) fn adoption_command(created: &[String]) -> String {
+    adoption_hint(created, cfg!(windows))
+}
+
+fn adoption_hint(created: &[String], windows: bool) -> String {
+    // Neither cmd nor PowerShell treats arbitrary double-quoted paths literally.
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    if windows && created.iter().any(|p| !p.chars().all(safe)) {
+        return "Stage the listed files manually and commit them to adopt Hallmark.".into();
+    }
     let paths = created
         .iter()
         .map(|p| super::new::shell_quote(p))
         .collect::<Vec<_>>()
         .join(" ");
-    format!("git add -- {paths} && git commit -m \"Adopt Hallmark\"")
+    format!("git --literal-pathspecs add -- {paths} && git commit -m \"Adopt Hallmark\"")
 }
 
 /// [`init`], with the choice of leaving the registry alone: `hall project`
@@ -530,6 +539,13 @@ fn register(root: &Path, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_adoption_omits_unsafe_commands() {
+        let hint = adoption_hint(&["team $(Get-Date).md".into()], true);
+        assert!(!hint.contains("Get-Date"));
+        assert!(!hint.contains("git commit"));
+    }
 
     #[test]
     fn section_is_added_once_and_refreshed() {

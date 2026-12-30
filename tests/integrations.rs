@@ -364,6 +364,8 @@ fn adoption_quotes_link_targets() {
     ] {
         let env = Env::new();
         let name = "team rules;$(whoami).md";
+        let glob = ":(glob)**";
+        std::os::unix::fs::symlink(glob, env.repo.join("GEMINI.md")).unwrap();
         let link = env.repo.join("CLAUDE.md");
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(name, link).unwrap();
@@ -371,7 +373,9 @@ fn adoption_quotes_link_targets() {
         assert!(
             out.json["next"].as_array().unwrap().iter().any(|c| {
                 let cmd = c.as_str().unwrap();
-                cmd.starts_with("git add -- ") && cmd.contains(&format!("'{name}'"))
+                cmd.starts_with("git --literal-pathspecs add -- ")
+                    && cmd.contains(&format!("'{name}'"))
+                    && cmd.contains(&format!("'{glob}'"))
             }),
             "{}",
             out.stdout
@@ -381,9 +385,17 @@ fn adoption_quotes_link_targets() {
 
 #[test]
 fn foreign_questions_never_restart_in_main() {
-    for engine in ["gemini", "opencode"] {
+    use crate::common::git;
+    let check = |engine: &str, case: &str| {
         let env = Env::initialized();
-        let (id, wt) = env.new_item("missing");
+        let (id, wt) = if case == "main" {
+            git(&env.repo, &["switch", "-c", "feature/adopted"]);
+            let out = env.hall(&env.repo, &["adopt"]);
+            let id = out.json["id"].as_str().unwrap().to_owned();
+            (id, env.repo.clone())
+        } else {
+            env.new_item(case)
+        };
         let ask = env.hall(&wt, &["ask", "which?"]);
         let qid = ask.json["qid"].as_str().unwrap();
         hook(
@@ -393,7 +405,24 @@ fn foreign_questions_never_restart_in_main() {
                 "tool_input":{"command":"hall ask which"}, "tool_response":ask.stdout}),
             &[],
         );
-        fs::rename(&wt, wt.with_extension("gone")).unwrap();
+        match case {
+            "missing" => fs::rename(&wt, wt.with_extension("gone")).unwrap(),
+            "wrong branch" => {
+                git(&wt, &["switch", "-c", "other"]);
+            }
+            "foreign" => {
+                let branch = git(&wt, &["branch", "--show-current"]);
+                fs::rename(&wt, wt.with_extension("gone")).unwrap();
+                git(&env.repo, &["clone", "-b", &branch, ".", &p(&wt)]);
+            }
+            "main" => {}
+            _ => unreachable!(),
+        }
+        let detail = env.hall(&env.repo, &["inbox", qid]);
+        let why = detail.json["why"].as_str().unwrap();
+        let does = detail.json["actions"][0]["does"].as_str().unwrap();
+        assert!(why.contains("no run starts"), "{case}: {why}");
+        assert!(does.contains("left in the inbox"), "{case}: {does}");
         assert_eq!(env.hall(&env.repo, &["answer", qid, "blue"]).code, 0);
         assert_eq!(resume_tick(&env), "worked");
         assert!(env.fake_calls().is_empty(), "{engine}");
@@ -402,6 +431,11 @@ fn foreign_questions_never_restart_in_main() {
                 .iter()
                 .any(|e| e["notification_type"] == "answer_handed_back")
         );
+    };
+    for engine in ["gemini", "opencode"] {
+        for case in ["missing", "wrong branch", "foreign", "main"] {
+            check(engine, case);
+        }
     }
 }
 
