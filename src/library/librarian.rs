@@ -878,11 +878,12 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
     if let Some(item) = next_candidate(repo)? {
         let ttl = SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Librarian) + 300);
-        if crate::lease::claim(&repo.hall, item.id, "librarian", &ctx.holder, ttl).is_err() {
+        let Ok(claim) = crate::lease::claim(&repo.hall, item.id, "librarian", &ctx.holder, ttl)
+        else {
             return Ok(Progress::Idle);
-        }
+        };
         let r = distill(repo, ctx.runner, item.id);
-        let _ = crate::lease::release(&repo.hall, item.id, &ctx.holder);
+        let _ = crate::lease::release_claim(&repo.hall, &claim);
         return Ok(match r? {
             Distill::Done { applied, .. } => {
                 if applied.learnings.is_empty() && applied.retired.is_empty() {

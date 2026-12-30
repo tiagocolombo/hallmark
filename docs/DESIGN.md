@@ -659,9 +659,13 @@ permitted none of those commands gets only the read rules
 `nix develop --command` gate, Hall loads the dev shell on the host first, only
 from the main checkout and only when the worktree's flake is identical; the
 gate itself runs in the sandbox
-([ADR 0110](decisions/0110-agy-gets-the-dev-shell-from-hall.md)). When the
-sandbox still refuses a gate, a writer's run fails and the next engine goes on from its
-edits. Codex gets no extra writable directories. Hall checks the lease, worktree, Git
+([ADR 0110](decisions/0110-agy-gets-the-dev-shell-from-hall.md)). Every sandboxed run may
+read its worktree's `.git` and the main checkout's, never write them
+([ADR 0112](decisions/0112-agy-runs-read-the-git-directory.md)). When the sandbox still
+refuses a gate, a writer's run fails and the next engine goes on from its
+edits, as it does after any other failure of an engine (launch, harness,
+sandbox, permission or rate limit). Hall never undoes them
+([ADR 0113](decisions/0113-self-healing-workers-and-engine-failover.md)). Codex gets no extra writable directories. Hall checks the lease, worktree, Git
 directory, branch, HEAD and reported paths before it commits the worktree
 changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 

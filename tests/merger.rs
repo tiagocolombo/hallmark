@@ -1729,6 +1729,8 @@ fn a_held_pr_that_starts_to_conflict_says_so_and_stays_held() {
         "inbox": inbox.value,
     });
     insta::assert_json_snapshot!("held_conflict", replies, {
+        ".status.hold.hall_version" => "[version]",
+        ".status.recent[].hall_version" => "[version]",
         ".status.created_at" => "[time]",
         ".status.state_since" => "[time]",
         ".status.hold.since" => "[time]",
@@ -2461,10 +2463,7 @@ fn hold(env: &Env, id: &str) {
         env,
         id,
         "test",
-        Body::Held {
-            kind: hallmark::item::HoldKind::Budget,
-            reason: "capped".into(),
-        },
+        Body::held(hallmark::item::HoldKind::Budget, "capped".into()),
     );
 }
 

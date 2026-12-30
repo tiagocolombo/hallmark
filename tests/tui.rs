@@ -817,10 +817,7 @@ fn go_on_lifts_a_budget_hold_without_changing_the_budget() {
         &hall,
         2,
         "assayer",
-        Body::Held {
-            kind: HoldKind::Budget,
-            reason: "H-0002 reached its 800k token cap".into(),
-        },
+        Body::held(HoldKind::Budget, "H-0002 reached its 800k token cap".into()),
     );
     app.reload_active();
     let before = before + 1;
@@ -1472,6 +1469,7 @@ fn hold(env: &Env, id: u32) {
         holder: "daemon:1".into(),
         acquired: "2026-10-12T21:00:00Z".parse().unwrap(),
         expires: "2099-01-01T00:00:00Z".parse().unwrap(),
+        claim: String::new(),
     };
     std::fs::create_dir_all(hall.leases_dir()).unwrap();
     std::fs::write(

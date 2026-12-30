@@ -131,11 +131,9 @@ impl Writer {
             } else {
                 State::Fixing
             };
-            if !lease::current(&repo.hall, self.id).is_some_and(|l| {
-                l.holder == self.lease.holder
-                    && l.acquired == self.lease.acquired
-                    && l.role == run.role
-            }) || item.state != state
+            if !lease::current(&repo.hall, self.id).is_some_and(|l| l.same_claim(&self.lease))
+                || self.lease.role != run.role
+                || item.state != state
                 || item.hold.is_some()
                 || (builder && item.attended)
                 || Path::new(&item.worktree) != wt

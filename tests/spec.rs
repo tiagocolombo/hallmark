@@ -73,15 +73,36 @@ fn hall_spec_checks_hallmarks_own_tla_spec_and_mutation() {
     let v: Value = serde_json::from_slice(&out.stdout).expect("valid json");
     assert_eq!(v["passed"], true);
     assert_eq!(v["runner"], "builtin");
-    let check = &v["checks"][0];
-    assert_eq!(check["name"], "HallmarkLoop");
-    assert_eq!(check["passed"], true);
-    assert_eq!(check["status"], "ok");
-    assert!(check["generated"].as_u64().unwrap() > 100);
-    // Anti-vacuity mutation automatically ran and caught HallmarkMatchesHead
-    let mut_res = &v["mutations"][0];
-    assert_eq!(mut_res["passed"], true);
-    assert_eq!(mut_res["caught"], "HallmarkMatchesHead");
+    let named = |list: &str, name: &str| {
+        let all = v[list].as_array().unwrap();
+        let found = all.iter().find(|x| x["name"] == name);
+        found
+            .unwrap_or_else(|| panic!("no {name} in {all:?}"))
+            .clone()
+    };
+    // Each spec holds, and its anti-vacuity mutation ran and was caught.
+    for (spec, mutations) in [
+        ("HallmarkLoop", vec![("neg", "HallmarkMatchesHead")]),
+        (
+            "FailoverClaim",
+            vec![
+                ("neg", "FallbackHoldsItsClaim"),
+                ("neg.holder", "FallbackHoldsItsClaim"),
+                ("neg.release", "EndsOnlyItsClaim"),
+                ("neg.unlocked", "OnlyTheLatestClaim"),
+            ],
+        ),
+    ] {
+        let check = named("checks", spec);
+        assert_eq!(check["passed"], true);
+        assert_eq!(check["status"], "ok");
+        assert!(check["generated"].as_u64().unwrap() > 100);
+        for (mutation, caught) in mutations {
+            let mut_res = named("mutations", &format!("{spec}.{mutation}"));
+            assert_eq!(mut_res["passed"], true);
+            assert_eq!(mut_res["caught"], caught, "{mutation}");
+        }
+    }
 }
 
 #[test]
@@ -917,9 +938,10 @@ fn hallmark_own_spec_passes_audit_and_explain() {
         .expect("run hall spec explain");
     assert!(out.status.success());
     let ex: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(ex["specs"][0]["name"], "HallmarkLoop");
+    let specs = ex["specs"].as_array().unwrap();
+    let hl = specs.iter().find(|s| s["name"] == "HallmarkLoop").unwrap();
     assert!(
-        ex["specs"][0]["mermaid"]
+        hl["mermaid"]
             .as_str()
             .unwrap()
             .contains("Development --> Checks: Ready")

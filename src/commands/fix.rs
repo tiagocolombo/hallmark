@@ -257,7 +257,7 @@ pub fn submit(
         if let Some(l) = crate::lease::current(&repo.hall, item.id)
             && l.role == "fixer"
         {
-            let _ = crate::lease::release(&repo.hall, item.id, &l.holder);
+            let _ = crate::lease::release_claim(&repo.hall, &l);
         }
         repo.hall.live(&format!(
             "{} fix submitted at {} by {actor}",

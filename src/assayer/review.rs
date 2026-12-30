@@ -108,7 +108,7 @@ pub fn run(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
                 return Ok(p);
             }
             // The pass is a second run: the lease covers it too.
-            let _ = crate::lease::claim(
+            let _ = crate::lease::renew(
                 &repo.hall,
                 item.id,
                 super::ROLE,
@@ -432,10 +432,10 @@ fn invalid(repo: &Repo, item: &Item, why: &str) -> Result<Progress> {
     })?;
     let held = attempt >= 2;
     if held {
-        append(Body::Held {
-            kind: HoldKind::RunFailed,
-            reason: format!("the reviewer run failed twice: {why}"),
-        })?;
+        append(Body::held(
+            HoldKind::RunFailed,
+            format!("the reviewer run failed twice: {why}"),
+        ))?;
     }
     Ok(Progress::worked(format!(
         "{} review failed: {why}{}",

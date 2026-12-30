@@ -409,6 +409,17 @@ pub enum Body {
     Held {
         kind: HoldKind,
         reason: String,
+        /// Whether this hold was caused by a recoverable infra/engine failure
+        /// eligible for bounded auto-release (ADR 0113).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recoverable: Option<bool>,
+        /// The `hall` version that recorded this hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hall_version: Option<String>,
+        /// Configured fallback engines that were already available when this
+        /// hold was recorded.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        available_fallbacks: Vec<String>,
     },
     /// The hold is lifted.
     Released {
@@ -616,6 +627,20 @@ pub enum Body {
     WorktreeRemoved {
         path: String,
     },
+    /// Self-healing recovered the item's worktree: archived a diff of what an
+    /// interrupted run left before the next run goes on from it, or recreated
+    /// a missing worktree from its branch (ADR 0113).
+    WorktreeRecovered {
+        /// `delivery_rebase`, `delivery_leftovers`, or `recreated`.
+        action: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        /// Archived diff relative to the item's journal directory
+        /// (`recovery/<stamp>-<action>.diff`), when edits were archived.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
+        reason: String,
+    },
     /// With `sweep_branches`, the sweeper moved the branch of an item that
     /// is over out of `refs/heads/` (ADR 0091): `to` holds `sha`, the commit
     /// the branch was at.
@@ -687,6 +712,33 @@ pub struct FailingCheck {
 }
 
 impl Body {
+    /// Constructs a human-decision (non-recoverable) hold event.
+    pub fn held(kind: HoldKind, reason: String) -> Body {
+        Body::Held {
+            kind,
+            reason,
+            recoverable: Some(false),
+            hall_version: Some(crate::recovery::hall_version().to_string()),
+            available_fallbacks: Vec::new(),
+        }
+    }
+
+    /// Constructs a recoverable infra/engine hold event eligible for bounded
+    /// auto-release (ADR 0113).
+    pub fn held_recoverable(
+        kind: HoldKind,
+        reason: String,
+        available_fallbacks: Vec<String>,
+    ) -> Body {
+        Body::Held {
+            kind,
+            reason,
+            recoverable: Some(true),
+            hall_version: Some(crate::recovery::hall_version().to_string()),
+            available_fallbacks,
+        }
+    }
+
     /// The event's name as written in the journal.
     pub fn name(&self) -> &'static str {
         match self {
@@ -749,6 +801,7 @@ impl Body {
             Body::Accepted { .. } => "accepted",
             Body::Reverted { .. } => "reverted",
             Body::WorktreeRemoved { .. } => "worktree_removed",
+            Body::WorktreeRecovered { .. } => "worktree_recovered",
             Body::BranchSwept { .. } => "branch_swept",
             Body::Attached { .. } => "attached",
             Body::FeedbackRequested { .. } => "feedback_requested",
@@ -934,7 +987,7 @@ impl Body {
             Body::SessionBound {} => "session joined".into(),
             Body::GateDenied { tool, code, .. } => format!("gate denied {tool} · {code}"),
             Body::AnswerDelivered { qid } => format!("answer {qid} sent to the asking session"),
-            Body::Held { kind, reason } => {
+            Body::Held { kind, reason, .. } => {
                 format!("held ({}) · {}", kind.as_str(), c(reason, 60))
             }
             Body::Released {
@@ -1112,6 +1165,22 @@ impl Body {
                 c(subject, 50)
             ),
             Body::WorktreeRemoved { path } => format!("worktree removed · {path}"),
+            Body::WorktreeRecovered {
+                action,
+                files,
+                reason,
+                ..
+            } => {
+                if files.is_empty() {
+                    format!("worktree recovered ({action}) · {}", c(reason, 60))
+                } else {
+                    format!(
+                        "worktree recovered ({action}) · {} · {}",
+                        c(&files.join(", "), 40),
+                        c(reason, 40)
+                    )
+                }
+            }
             Body::BranchSwept { branch, to, .. } => format!("branch swept · {branch} → {to}"),
             Body::Attached { path, caption } => match caption {
                 Some(c) => format!("attached {path}: {c}"),
@@ -1412,7 +1481,13 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 item.needs_person = needs_person.clone();
             }
             Body::Hallmarked { sha, .. } => item.hallmark_sha = Some(sha.clone()),
-            Body::Held { kind, reason } => {
+            Body::Held {
+                kind,
+                reason,
+                recoverable,
+                hall_version,
+                available_fallbacks,
+            } => {
                 if *kind == HoldKind::MergeFailed {
                     item.pending_merge = None;
                 }
@@ -1420,6 +1495,9 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                     kind: *kind,
                     reason: reason.clone(),
                     since: e.t,
+                    recoverable: *recoverable,
+                    hall_version: hall_version.clone(),
+                    available_fallbacks: available_fallbacks.clone(),
                 })
             }
             Body::Released { .. } => {
@@ -1571,6 +1649,9 @@ pub fn fold(id: ItemId, events: &[Event]) -> Result<Item> {
                 })
             }
             Body::WorktreeRemoved { .. } => item.swept = true,
+            Body::WorktreeRecovered { action, .. } if action == "recreated" => {
+                item.swept = false;
+            }
             Body::BranchSwept { to, .. } => item.branch_ref = Some(to.clone()),
             Body::FeedbackRequested { comments, .. } => {
                 item.feedback = Some(crate::item::FeedbackRequest {
@@ -1738,12 +1819,7 @@ mod tests {
         if let Body::Created { pr_head, .. } = &mut c.body {
             *pr_head = Some("abc".into());
         }
-        let held = |reason: String| {
-            ev(Body::Held {
-                kind: HoldKind::Lit,
-                reason,
-            })
-        };
+        let held = |reason: String| ev(Body::held(HoldKind::Lit, reason));
         let released = |actor: &str| {
             Event::new(
                 actor,
@@ -1907,12 +1983,7 @@ mod tests {
         e.extend([ev(Body::PulledBack { reason: None }), ready()]);
         assert_eq!(count(&e), 0);
         // Releasing a checks hold resets; releasing a budget hold keeps it.
-        let held = |kind| {
-            ev(Body::Held {
-                kind,
-                reason: "r".into(),
-            })
-        };
+        let held = |kind| ev(Body::held(kind, "r".into()));
         let released = || {
             ev(Body::Released {
                 reason: None,
@@ -2123,10 +2194,7 @@ mod tests {
                 round: 1,
                 note: None,
             }),
-            ev(Body::Held {
-                kind: HoldKind::Budget,
-                reason: "800k cap".into(),
-            }),
+            ev(Body::held(HoldKind::Budget, "800k cap".into())),
         ];
         let item = fold(ItemId(1), &events).unwrap();
         assert_eq!(item.hold.as_ref().unwrap().kind, HoldKind::Budget);
@@ -2135,10 +2203,7 @@ mod tests {
             granted_tokens: None,
         }));
         assert!(fold(ItemId(1), &events).unwrap().hold.is_none());
-        events.push(ev(Body::Held {
-            kind: HoldKind::RunFailed,
-            reason: "timeout twice".into(),
-        }));
+        events.push(ev(Body::held(HoldKind::RunFailed, "timeout twice".into())));
         events.push(ev(Body::PulledBack { reason: None }));
         assert!(
             fold(ItemId(1), &events).unwrap().hold.is_none(),

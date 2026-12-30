@@ -115,6 +115,24 @@ pub fn log_path() -> PathBuf {
     dir().join("daemon.log")
 }
 
+/// Records the last `hall` version that ran the daemon loop, so restarts on a
+/// newer version are detected without altering `DaemonState`'s JSON contract.
+pub fn record_version(current: &str) -> Option<String> {
+    let _ = std::fs::create_dir_all(dir());
+    let p = dir().join("version");
+    let prev = std::fs::read_to_string(&p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let upgraded = prev
+        .as_deref()
+        .is_some_and(|v| crate::recovery::is_newer_version(current, v));
+    if prev.as_deref() != Some(current) {
+        let _ = std::fs::write(&p, format!("{current}\n"));
+    }
+    upgraded.then_some(prev).flatten()
+}
+
 pub fn load() -> Option<DaemonState> {
     serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()
 }

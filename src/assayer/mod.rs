@@ -41,7 +41,8 @@ pub const ROLE: &str = "assayer";
 /// checks, or review. The lease is released when the step ends.
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
-    let Some((item, _)) = lease::claim_next(repo, ROLE, &ctx.holder, lease_ttl(repo), None)? else {
+    let Some((item, claim)) = lease::claim_next(repo, ROLE, &ctx.holder, lease_ttl(repo), None)?
+    else {
         return Ok(Progress::Idle);
     };
     let out = match item.state {
@@ -53,7 +54,7 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
         State::Review => review::run(ctx, &item),
         _ => Ok(Progress::Idle),
     };
-    if let Err(e) = lease::release(&repo.hall, item.id, &ctx.holder) {
+    if let Err(e) = lease::release_claim(&repo.hall, &claim) {
         repo.hall
             .live(&format!("{} assayer lease not released: {e}", item.id));
     }

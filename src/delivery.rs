@@ -246,48 +246,83 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
 fn rebase_next(ctx: &WorkerCtx) -> Result<Option<Progress>> {
     let repo = ctx.repo;
     let ttl = SignedDuration::from_secs(repo.config.budget.timeout_secs(Role::Fixer).max(60) + 600);
-    let Some((item, _)) = lease::claim_next(repo, ACTOR, &ctx.holder, ttl, None)? else {
+    let Some((item, held_lease)) = lease::claim_next(repo, ACTOR, &ctx.holder, ttl, None)? else {
         return Ok(None);
     };
-    let r = work(ctx, &item);
-    let _ = lease::release(&repo.hall, item.id, &ctx.holder);
+    let r = work(ctx, &item, &held_lease);
+    let _ = lease::release_claim(&repo.hall, &held_lease);
     r.map(Some)
 }
 
-fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
+fn work(ctx: &WorkerCtx, item: &Item, held_lease: &lease::Lease) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
     if item.rebase.is_none() && item.feedback.is_none() && item.ci_fix.is_none() {
         return Ok(Progress::Idle);
     }
     let wt = PathBuf::from(&item.worktree);
-    if !wt.is_dir() {
-        return held(
-            repo,
-            id,
-            format!(
-                "the worktree {} is missing; nothing to rebase",
-                item.worktree
-            ),
-        );
+    match crate::recovery::ensure_worktree(repo, item, ACTOR)? {
+        crate::recovery::WorktreeStatus::Present | crate::recovery::WorktreeStatus::Recreated => {}
+        crate::recovery::WorktreeStatus::MissingBranch => {
+            return hold(
+                repo,
+                id,
+                HoldKind::Other,
+                format!(
+                    "the worktree {} is missing and branch {} does not exist in git; \
+                     nothing to rebase",
+                    item.worktree, item.branch
+                ),
+            );
+        }
+        crate::recovery::WorktreeStatus::Failed(why) => {
+            return held(repo, id, why);
+        }
     }
     let events = repo.hall.read_item(id)?;
-    let mut left = crate::leftovers::sort(repo, item)?;
-    if left.died && git::rebase_in_progress(&wt) {
-        // Hallmark died during its own run: that rebase is started again.
-        abort(&wt);
-        left = crate::leftovers::sort(repo, item)?;
-    }
+    let left = crate::leftovers::sort(repo, item)?;
     if git::rebase_in_progress(&wt) {
-        return held(
+        // Ours when Hallmark died during the run, or when a tracked file is
+        // still just as the run left it.
+        let tracked = git::changed(&wt, false)?;
+        let ours =
+            left.theirs.is_empty() && (left.died || left.ours.iter().any(|f| tracked.contains(f)));
+        let target = item
+            .rebase
+            .as_ref()
+            .filter(|_| ours)
+            .and_then(|r| base_ref(&wt, &r.onto));
+        let Some(target) = target else {
+            return held(
+                repo,
+                id,
+                format!(
+                    "a rebase is already in progress in {}; finish it (`git rebase --continue`) \
+                     or abort it, then `hall retry {id}`",
+                    item.worktree
+                ),
+            );
+        };
+        // Finished, not aborted: since the run stopped, a person may have
+        // resolved some of the conflicts, and nothing can tell.
+        let conflicted = git::conflicted(&wt);
+        let mut files = conflicted.clone();
+        files.extend(
+            left.ours
+                .iter()
+                .filter(|f| !conflicted.contains(f))
+                .cloned(),
+        );
+        crate::recovery::archive_worktree_diff(
             repo,
             id,
-            format!(
-                "a rebase is already in progress in {}; finish it (`git rebase --continue`) \
-                 or abort it, then `hall retry {id}`",
-                item.worktree
-            ),
-        );
+            ACTOR,
+            "delivery_rebase",
+            &wt,
+            &files,
+            "archived an interrupted delivery rebase before finishing it".into(),
+        )?;
+        return resolve(ctx, item, held_lease, &wt, &target, &conflicted, true);
     }
     if !left.theirs.is_empty() {
         // Held as what the item was doing, so the inbox explains the right
@@ -322,18 +357,36 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         crate::leftovers::refuse(repo, &now, &left.theirs)?;
         return Ok(res);
     }
+    if !left.ours.is_empty() {
+        let mode = if item.rebase.is_some() {
+            "rebase"
+        } else if item.feedback.is_some() {
+            "feedback"
+        } else {
+            "ci_fix"
+        };
+        crate::recovery::archive_worktree_diff(
+            repo,
+            id,
+            ACTOR,
+            "delivery_leftovers",
+            &wt,
+            &left.ours,
+            format!("archived interrupted delivery ({mode}) edits before retrying"),
+        )?;
+    }
     // Conflicts first: comments and CI are addressed on top of the current
     // base.
     let Some(req) = item.rebase.clone() else {
         if let Some(fb) = item.feedback.clone() {
-            return address(ctx, item, &wt, &fb.comments, &left.ours);
+            return address(ctx, item, held_lease, &wt, &fb.comments, &left.ours);
         }
         let ci = item.ci_fix.clone().expect("checked above");
-        return fix_ci(ctx, item, &wt, &ci, &left.ours);
+        return fix_ci(ctx, item, held_lease, &wt, &ci, &left.ours);
     };
     // A rebase needs a clean worktree, so earlier edits are finished first.
     if !left.ours.is_empty() || !git::dirty_files(&wt)?.is_empty() {
-        return finish(ctx, item, &wt, &events, &left.ours);
+        return finish(ctx, item, held_lease, &wt, &events, &left.ours);
     }
     let Some(target) = base_ref(&wt, &req.onto) else {
         return held(
@@ -352,17 +405,21 @@ fn work(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             send_to_review(repo, id, &wt, &format!("rebased onto {}", target.name))
         }
         Rebased::Failed(why) => held(repo, id, format!("the rebase couldn't start: {why}")),
-        Rebased::Conflict { files } => resolve(ctx, item, &wt, &target, &files),
+        Rebased::Conflict { files } => resolve(ctx, item, held_lease, &wt, &target, &files, false),
     }
 }
 
 /// The headless dev run: resolve the conflicts and finish the rebase.
+/// `resumed`: an earlier run began it. A failure then leaves it as it is
+/// instead of aborting it, since some of the work may be a person's.
 fn resolve(
     ctx: &WorkerCtx,
     item: &Item,
+    held_lease: &lease::Lease,
     wt: &Path,
     target: &Target,
     files: &[String],
+    resumed: bool,
 ) -> Result<Progress> {
     let repo = ctx.repo;
     let id = item.id;
@@ -372,7 +429,19 @@ fn resolve(
     ));
     let events = repo.hall.read_item(id)?;
     let words = crate::words::pending(&events, "delivery");
-    let task = prompt(repo, item, &events, target, files);
+    let undo = || {
+        if !resumed {
+            abort(wt);
+        }
+    };
+    let mut task = prompt(repo, item, &events, target, files);
+    if resumed {
+        task.push_str(
+            "\nAn earlier run was interrupted during this rebase. Go on from where it is: \
+             `git status` shows what is left. Keep what is already resolved, since a person may \
+             have done it, and never abort or restart the rebase.\n",
+        );
+    }
     let task = match &words {
         Some(w) => w.after(task),
         None => task,
@@ -387,27 +456,35 @@ fn resolve(
     }
     req.env.push(("GIT_EDITOR".into(), "true".into()));
     req.env.extend(crate::fixer::path_with_hall());
+    req.lease = Some(lease::Watch::new(&repo.hall, held_lease));
     let outcome = runner::run_metered(repo, ctx.runner, Some(id), &req)?;
     match outcome {
         Metered::Blocked(stop) => {
-            abort(wt);
+            undo();
             Ok(stop.progress())
         }
         Metered::Failed {
             failure: Failure::RateLimited { until },
             ..
         } => {
-            abort(wt);
+            undo();
             Ok(Progress::Pause {
                 reason: "configured engines reached their limits".into(),
                 until,
             })
         }
+        Metered::Failed {
+            failure: Failure::TakenOver,
+            ..
+        } => Ok(Progress::worked(format!(
+            "{id} rebase run stopped: {}",
+            Failure::TakenOver.describe()
+        ))),
         // The runner counted the failure (and held the item on the second).
         Metered::Failed {
             failure, held: h, ..
         } => {
-            abort(wt);
+            undo();
             Ok(Progress::worked(format!(
                 "{id} rebase run failed{}: {}",
                 if h { " (held)" } else { "" },
@@ -417,14 +494,14 @@ fn resolve(
         // Whatever the run said, the worktree decides.
         Metered::Done(_) => {
             crate::words::delivered(repo, id, ACTOR, words.as_ref(), &events)?;
-            settle(repo, id, wt, target)
+            settle(repo, id, wt, target, resumed)
         }
     }
 }
 
 /// After the dev run: done only if the rebase finished cleanly on top of
 /// the target.
-fn settle(repo: &Repo, id: ItemId, wt: &Path, target: &Target) -> Result<Progress> {
+fn settle(repo: &Repo, id: ItemId, wt: &Path, target: &Target, resumed: bool) -> Result<Progress> {
     let why = if git::rebase_in_progress(wt) {
         Some(format!(
             "the rebase is still in progress (conflicts left: {})",
@@ -433,6 +510,13 @@ fn settle(repo: &Repo, id: ItemId, wt: &Path, target: &Target) -> Result<Progres
     } else if !git::dirty_files(wt)?.is_empty() {
         Some("the run left uncommitted changes".to_string())
     } else if !git::is_ancestor(wt, &target.git_ref, &git::head(wt)?) {
+        // The base can have moved on since the interrupted rebase began.
+        if resumed {
+            return Ok(Progress::worked(format!(
+                "{id} interrupted rebase finished; next it is rebased onto {}",
+                target.name
+            )));
+        }
         Some(format!("HEAD isn't on top of {}", target.name))
     } else {
         None
@@ -442,7 +526,7 @@ fn settle(repo: &Repo, id: ItemId, wt: &Path, target: &Target) -> Result<Progres
         Some(why) => {
             // Back to where it was, so a retry (or you) starts clean.
             // Uncommitted changes are kept for the next run.
-            if git::rebase_in_progress(wt) {
+            if !resumed {
                 abort(wt);
             }
             failed(repo, id, "rebase", HoldKind::Conflict, why)
@@ -531,14 +615,7 @@ fn held(repo: &Repo, id: ItemId, reason: String) -> Result<Progress> {
 }
 
 fn hold(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<Progress> {
-    append(
-        repo,
-        id,
-        Body::Held {
-            kind,
-            reason: reason.clone(),
-        },
-    )?;
+    append(repo, id, Body::held(kind, reason.clone()))?;
     repo.hall
         .live(&format!("{id} held ({}): {reason}", kind.as_str()));
     Ok(Progress::worked(format!("{id} held: {reason}")))
@@ -551,6 +628,7 @@ fn hold(repo: &Repo, id: ItemId, kind: HoldKind, reason: String) -> Result<Progr
 fn address(
     ctx: &WorkerCtx,
     item: &Item,
+    held_lease: &lease::Lease,
     wt: &Path,
     comments: &[PrComment],
     left: &[String],
@@ -568,6 +646,7 @@ fn address(
     dev_run(
         ctx,
         item,
+        held_lease,
         wt,
         prompt,
         &events,
@@ -593,6 +672,7 @@ fn address(
 fn fix_ci(
     ctx: &WorkerCtx,
     item: &Item,
+    held_lease: &lease::Lease,
     wt: &Path,
     req: &CiFixRequest,
     left: &[String],
@@ -645,6 +725,7 @@ fn fix_ci(
     dev_run(
         ctx,
         item,
+        held_lease,
         wt,
         prompt,
         &events,
@@ -663,6 +744,7 @@ fn fix_ci(
 fn finish(
     ctx: &WorkerCtx,
     item: &Item,
+    held_lease: &lease::Lease,
     wt: &Path,
     events: &[Event],
     left: &[String],
@@ -689,6 +771,7 @@ fn finish(
     dev_run(
         ctx,
         item,
+        held_lease,
         wt,
         s,
         events,
@@ -846,6 +929,7 @@ struct Task {
 fn dev_run(
     ctx: &WorkerCtx,
     item: &Item,
+    held_lease: &lease::Lease,
     wt: &Path,
     prompt: String,
     events: &[Event],
@@ -871,6 +955,7 @@ fn dev_run(
         }
     }
     req.env.extend(crate::fixer::path_with_hall());
+    req.lease = Some(lease::Watch::new(&repo.hall, held_lease));
     let said = match runner::run_metered(repo, ctx.runner, Some(id), &req)? {
         Metered::Blocked(stop) => return Ok(stop.progress()),
         Metered::Failed {

@@ -38,6 +38,11 @@ fn next_claims_with_a_lease() {
     let r = env.hall(&env.repo, &["next", "--role", "assayer", "--holder", "a"]);
     assert_eq!(r.json["work"]["id"], id.as_str(), "{}", r.stdout);
     assert_eq!(r.json["work"]["lease"]["holder"], "a");
+    let claim = r.json["work"]["lease"]["claim"].as_str().unwrap();
+    assert_eq!(claim.len(), 32, "{claim}");
+    insta::assert_json_snapshot!("next_lease", r.json["work"]["lease"], {
+        ".acquired" => "[time]", ".expires" => "[time]", ".claim" => "[random]",
+    });
     // Someone else asking for that item gets CLAIMED (exit 7).
     let r = env.hall(
         &env.repo,

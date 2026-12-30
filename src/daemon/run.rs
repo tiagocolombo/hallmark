@@ -273,10 +273,15 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
         log("the restart was withdrawn: not starting");
         return Ok(st);
     }
+    let current_ver = crate::recovery::hall_version();
+    let upgraded_from = state::record_version(current_ver);
     log(&format!(
-        "daemon started (pid {pid}, a pass every {}ms)",
+        "daemon started (pid {pid}, hall {current_ver}, a pass every {}ms)",
         opts.poll.as_millis()
     ));
+    if let Some(prev) = upgraded_from {
+        log(&format!("upgraded hall from {prev} to {current_ver}"));
+    }
     if let Some((from, to)) = raised {
         log(&format!("raised the open-file limit from {from} to {to}"));
     }

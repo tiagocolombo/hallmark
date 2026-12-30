@@ -1193,9 +1193,21 @@ fn an_agy_fixer_whose_gate_the_sandbox_refuses_hands_over_to_the_fallback() {
             assert_eq!(before, head);
             let reason = failed[0].to_string();
             assert!(reason.contains("operation not permitted: nix"), "{reason}");
-            // The next run is told why, and finishes the edits.
+            // While antigravity is in per-engine backoff, it is skipped without
+            // spawning its CLI; once the cooldown expires, the next run is told
+            // why it failed and finishes the edits.
             let next = json!([{"role": "fixer", "structured": report}]);
-            fixer_pass(&env, &env.script(next));
+            let script = env.script(next);
+            fixer_pass(&env, &script);
+            assert!(env.fake_calls().is_empty(), "skipped during engine backoff");
+            let after = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(6);
+            let r = env.hall_fake_at(
+                &env.repo,
+                &script,
+                after,
+                &["daemon", "run", "--once", "--only", "fixer"],
+            );
+            assert_eq!(r.code, 0, "{}", r.stdout);
             let call = env.fake_calls()[0].to_string();
             assert!(call.contains("operation not permitted: nix"), "{call}");
             assert_eq!(state(&env, &id), "checks");

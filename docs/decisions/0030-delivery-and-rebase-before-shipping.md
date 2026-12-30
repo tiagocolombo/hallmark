@@ -5,6 +5,7 @@ rewrite its description; the review goes in a new comment. Amended by 0043:
 `hall ready` waits while a rebase is pending. Amended by 0105: what a dev run
 left uncommitted goes to the next one. Amended by 0048: the merger
 merges ready PRs, and reopens the next one in line when it is behind.
+Amended by 0113: the next run finishes an interrupted Delivery run's rebase, and missing worktrees are recreated when the branch exists.
 
 ## Context
 

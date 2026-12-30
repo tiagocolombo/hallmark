@@ -564,6 +564,9 @@ pub fn settings(s: &crate::config::Sandbox, windows: bool) -> serde_json::Value 
     v
 }
 
+/// How the failure starts when headless `agy` needed an approval nobody could
+/// give. The next engine takes over (ADR 0112).
+pub(crate) const PERMISSION_DENIED: &str = "agy permission denied in headless mode: ";
 /// How the failure starts when a writer's engine couldn't run a gate or dev
 /// command. The next engine takes over, edits and all.
 pub(crate) const GATE_BLOCKED: &str = "could not run a gate in the engine's sandbox: ";
@@ -1396,6 +1399,15 @@ impl Runner for FakeRunner {
                 until: Some(Timestamp::now() + SignedDuration::from_hours(1)),
             }),
             Some("no_structured") => Some(Failure::NoStructuredOutput),
+            Some("permission_denied") => Some(Failure::Error {
+                message: format!("{PERMISSION_DENIED}read_file"),
+            }),
+            Some("sandbox_blocked") => Some(Failure::Error {
+                message: "sandbox error: operation not permitted".into(),
+            }),
+            Some("launch_error") => Some(Failure::Error {
+                message: "could not run engine: No such file or directory".into(),
+            }),
             Some(other) => Some(Failure::Error {
                 message: format!("fake failure: {other}"),
             }),
@@ -1541,10 +1553,7 @@ pub fn run_metered(
                 repo,
                 Some(id),
                 actor,
-                Body::Held {
-                    kind: HoldKind::Budget,
-                    reason: stop.reason.clone(),
-                },
+                Body::held(HoldKind::Budget, stop.reason.clone()),
             )?;
         }
         return Ok(Metered::Blocked(stop));
@@ -1596,6 +1605,8 @@ pub fn run_metered(
     };
     let mut attempts = 0;
     let mut unpaid = None;
+    // Whether the last writer was refused at submission: it ran, and said no.
+    let refused = std::cell::Cell::new(false);
     let outcome = routing::run(repo, item, req, |candidate| {
         if let Some(Err(stop)) = payer.as_ref().map(crate::bench::Payer::check) {
             let e = HallError::new(ErrorCode::BudgetExceeded, stop.reason.clone());
@@ -1610,10 +1621,22 @@ pub fn run_metered(
             }
             run.prompt.push_str(&crate::leftovers::section(&left));
         }
+        // The Builder has no record of leftovers: whatever is uncommitted was
+        // its own when it started (ADR 0084).
+        if attempts > 0 && item.is_some() && req.role == crate::builder::ACTOR {
+            let left = crate::git::changed(&req.cwd, true)?;
+            run.prompt.push_str(&crate::leftovers::section(&left));
+        }
         attempts += 1;
+        refused.set(false);
         run.env.extend(cache_env(&run));
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
+        // A mediated writer needs a clean index, and an engine that commits
+        // for itself may have staged its edits. `around` sees to the others.
+        if writer.is_some() && req.role == crate::builder::ACTOR {
+            crate::leftovers::unstage(&run.cwd, &crate::git::changed(&run.cwd, false)?)?;
+        }
         // Recorded before the report is checked: a refused one leaves its
         // edits to the next run (ADR 0105).
         let (mut result, snap) = match &fixing {
@@ -1629,6 +1652,7 @@ pub fn run_metered(
             && let Some(report) = result.structured()
             && let Err(e) = writer.finish(repo, &run, report)
         {
+            refused.set(true);
             result.failure = Some(Failure::Error {
                 message: e.to_string(),
             });
@@ -1685,28 +1709,43 @@ pub fn run_metered(
     )?;
     let held = attempt >= 2 && item.is_some() && !req.no_hold;
     if held {
-        record(
-            repo,
-            item,
-            actor,
-            Body::Held {
-                kind: HoldKind::RunFailed,
-                reason: match (&failure, req.max_budget_usd) {
-                    (Failure::Budget, Some(usd)) => {
-                        let key = crate::budget::role_of(&req.role)
-                            .map(crate::budget::table_key)
-                            .unwrap_or(&req.role);
-                        format!(
-                            "the {role} run failed twice: reached its ${usd:.2} per-run cap; \
-                             raise it with `hall budget --set {key}.max_usd=<usd>` \
-                             ([budget.{key}] max_usd)",
-                            role = req.role
-                        )
-                    }
-                    _ => format!("the {} run failed twice: {}", req.role, failure.describe()),
-                },
-            },
-        )?;
+        let hold_body = match (&failure, req.max_budget_usd) {
+            (Failure::Budget, Some(usd)) => {
+                let key = crate::budget::role_of(&req.role)
+                    .map(crate::budget::table_key)
+                    .unwrap_or(&req.role);
+                Body::held(
+                    HoldKind::RunFailed,
+                    format!(
+                        "the {role} run failed twice: reached its ${usd:.2} per-run cap; \
+                         raise it with `hall budget --set {key}.max_usd=<usd>` \
+                         ([budget.{key}] max_usd)",
+                        role = req.role
+                    ),
+                )
+            }
+            // The engine did its part and the writer said it can't go on.
+            // Running it again on its own won't settle that.
+            _ if refused.get() => Body::held(
+                HoldKind::RunFailed,
+                format!("the {} run failed twice: {}", req.role, failure.describe()),
+            ),
+            (Failure::Budget, None) => Body::held(
+                HoldKind::RunFailed,
+                format!("the {} run failed twice: {}", req.role, failure.describe()),
+            ),
+            _ => {
+                let avail = crate::budget::role_of(&req.role)
+                    .map(|r| routing::available_fallbacks(repo, r, crate::worker::now()))
+                    .unwrap_or_default();
+                Body::held_recoverable(
+                    HoldKind::RunFailed,
+                    format!("the {} run failed twice: {}", req.role, failure.describe()),
+                    avail,
+                )
+            }
+        };
+        record(repo, item, actor, hold_body)?;
     }
     Ok(Metered::Failed {
         outcome,
@@ -1784,10 +1823,10 @@ pub fn failed(
             repo,
             Some(id),
             role,
-            Body::Held {
-                kind: HoldKind::RunFailed,
-                reason: format!("the {role} failed twice: {reason}"),
-            },
+            Body::held(
+                HoldKind::RunFailed,
+                format!("the {role} failed twice: {reason}"),
+            ),
         )?;
         return Ok(Progress::worked(format!("{id} held: {reason}")));
     }

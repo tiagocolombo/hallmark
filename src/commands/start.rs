@@ -232,7 +232,7 @@ fn hold(repo: &Repo, id: ItemId, e: &HallError) -> Result<String> {
         }
         let kind = HoldKind::Other;
         let actor = crate::autopilot::ACTOR;
-        let held = ev(actor, Some(id), Body::Held { kind, reason });
+        let held = ev(actor, Some(id), Body::held(kind, reason));
         repo.hall.append_item(id, &held)?;
         Ok(())
     })?;

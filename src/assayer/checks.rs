@@ -41,7 +41,7 @@ pub fn run(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
         let forced = bench.forced(&gates);
         for (i, g) in gates.iter().enumerate() {
             // Renew the lease: each gate may take up to its timeout.
-            let _ = crate::lease::claim(
+            let _ = crate::lease::renew(
                 &repo.hall,
                 item.id,
                 super::ROLE,
@@ -91,13 +91,13 @@ pub fn run(ctx: &WorkerCtx, item: &Item) -> Result<Progress> {
             events.push(ev(
                 super::ROLE,
                 Some(cur.id),
-                Body::Held {
-                    kind: HoldKind::Checks,
-                    reason: format!(
+                Body::held(
+                    HoldKind::Checks,
+                    format!(
                         "the checks failed {in_a_row} times in a row (max_check_failures = {max}): {}",
                         failed.join(", ")
                     ),
-                },
+                ),
             ));
         }
         Ok((events, (true, held, in_a_row)))

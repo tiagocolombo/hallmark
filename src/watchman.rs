@@ -36,6 +36,7 @@ pub fn is_stuck(item: &Item, after: SignedDuration, now: Timestamp) -> bool {
 
 pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
     let repo = ctx.repo;
+    let released = crate::recovery::auto_release_holds(repo)?;
     let after = SignedDuration::from_secs(
         parse_duration(&repo.config.stuck_after).unwrap_or(DEFAULT_STUCK_AFTER_SECS),
     );
@@ -71,10 +72,17 @@ pub fn tick(ctx: &WorkerCtx) -> Result<Progress> {
             flagged.push(cand.id.to_string());
         }
     }
-    Ok(if flagged.is_empty() {
+    let mut parts = Vec::new();
+    if !released.is_empty() {
+        parts.push(format!("auto-released {}", released.join(", ")));
+    }
+    if !flagged.is_empty() {
+        parts.push(format!("flagged {} as stuck", flagged.join(", ")));
+    }
+    Ok(if parts.is_empty() {
         Progress::Idle
     } else {
-        Progress::worked(format!("flagged {} as stuck", flagged.join(", ")))
+        Progress::worked(parts.join("; "))
     })
 }
 
@@ -162,6 +170,9 @@ mod tests {
             kind: HoldKind::Budget,
             reason: "over".into(),
             since: now,
+            recoverable: Some(false),
+            hall_version: None,
+            available_fallbacks: Vec::new(),
         });
         assert!(!is_stuck(&held, after, now), "held items are in the inbox");
     }
