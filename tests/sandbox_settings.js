@@ -36,9 +36,10 @@ const KEYS = ['allow_write', 'allow_read', 'deny_read', 'domains', 'unix_sockets
   assert.deepEqual(Object.keys(rows).sort(), ['mode', ...KEYS].map((k) => `sandbox.${k}`).sort());
   const modeText = words(rows['sandbox.mode']);
   assert(modeText.includes('Keep AI commands in a sandbox'));
-  assert.match(rows['sandbox.mode'], /<option value="auto" selected>Yes, except on Windows without WSL<\/option>/);
-  assert(modeText.includes('Default: Yes, except on Windows without WSL'), modeText);
-  assert(modeText.includes('In automatic mode, native Windows runs commands without the sandbox unless hall itself runs inside WSL'), modeText);
+  assert.match(rows['sandbox.mode'], /<option value="auto" selected>Yes, except for Claude on Windows outside WSL<\/option>/);
+  assert(modeText.includes('Default: Yes, except for Claude on Windows outside WSL'), modeText);
+  assert(modeText.includes('In automatic mode, Claude runs commands without the sandbox on Windows when hall runs outside WSL'), modeText);
+  assert(modeText.includes('Antigravity requires its own working sandbox in automatic mode, even on Windows'), modeText);
   assert(modeText.includes('Where a sandbox is needed and can’t start, the run fails'), modeText);
   const about = words(html.slice(0, html.indexOf('<div class="set-row"')));
   for (const w of ['working copy', 'temp folder', 'git directory', 'hosts and sockets you list',

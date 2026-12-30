@@ -698,7 +698,16 @@ fn shows_passing_test(output: &str) -> bool {
             .and_then(|r| r.strip_prefix(char::is_whitespace))
             .and_then(|r| r.split_whitespace().next())
             .is_some_and(positive);
-        if go || tap || tap_pass || line.starts_with("--- pass:") {
+        // A standalone summary such as Node's `ℹ pass 1`.
+        let summary = line.trim_start();
+        let pass_count = summary
+            .strip_prefix('ℹ')
+            .unwrap_or(summary)
+            .trim_start()
+            .strip_prefix("pass")
+            .and_then(|r| r.strip_prefix(char::is_whitespace))
+            .is_some_and(|n| positive(n.trim()));
+        if go || tap || tap_pass || pass_count || line.starts_with("--- pass:") {
             return true;
         }
         let words: Vec<&str> = line
@@ -715,7 +724,7 @@ fn shows_passing_test(output: &str) -> bool {
         }
         words.windows(2).any(|w| {
             let (a, b) = (w[0], w[1]);
-            // Only a colon puts the count after the label. In `0 passed, 1
+            // In multi-status summaries, look for a colon. In `0 passed, 1
             // skipped`, the 1 belongs to skipped, even after tokenization.
             let counted = match (a, b) {
                 ("passed", n) if line.contains("passed:") => positive(n),
@@ -1052,6 +1061,9 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "      \u{1b}[32mTests \u{1b}[39m 1 passed (1)",
             "  1 passing (4ms)",
             "# pass 1",
+            "Pass: 1",
+            "ℹ tests 1\nℹ pass 1\nℹ fail 0",
+            "pass 1",
             "Passed!  - Failed:     0, Passed:     1, Skipped:     0",
             "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0",
             "1 example, 0 failures",
@@ -1079,6 +1091,9 @@ gates = ["test", { cmd = "lint", timeout = "99m" }, { cmd = "build", timeout = "
             "Ran 0 tests in 0.000s",
             "0 passing",
             "# pass 0",
+            "ℹ tests 1\nℹ pass 0\nℹ skipped 1",
+            "0 pass, 1 skip",
+            "Skipped: 1, Pass: 0",
             "ok 1 - project # SKIP",
             "?   \texample.com/app\t[no test files]",
             "ok  \texample.com/app\t0.2s [no tests to run]",
