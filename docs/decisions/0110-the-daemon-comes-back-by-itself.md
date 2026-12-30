@@ -17,7 +17,8 @@ Twice in one day the daemon stayed off until a person noticed.
 
 - **A restart is a request in the daemon's state, not a stop and a start.**
   - `hall update` sets `restart` to the new hall's path, and only while the
-    daemon is `wanted`. `wanted` stays true: it is what the person asked for.
+    daemon is `wanted`. For a loop that understands the request, `wanted`
+    stays true throughout the handoff.
   - The loop starts no new jobs once `restart` is set, waits for its runs as
     it does for a stop, releases its lock, and starts the new hall with
     `hall daemon run --restart`.
@@ -29,8 +30,18 @@ Twice in one day the daemon stayed off until a person noticed.
   - On Unix the old process becomes the new one (`exec`, same pid). Two can't
     run, and systemd, which stops whatever a finished unit leaves behind,
     keeps it. On Windows it is a new detached process.
-  - A daemon from before this decision drops the request with its next
-    heartbeat. The update sees that, and stops and starts it as it used to.
+  - A daemon from before this decision drops the request on its next
+    heartbeat. If the request has disappeared or no heartbeat has arrived
+    by the end of the update's wait, the updater launches a detached
+    `hall daemon run --restart` and records its pid in `daemon/replacement`
+    under `state.lock`. This waiter can outlive the updater.
+  - Only once the old loop drops `restart` does the waiter temporarily set
+    `wanted` to false so the loop finishes its runs and exits. The separate
+    pid file keeps the request alive across legacy state writes. The waiter
+    takes the instance lock, claims the marker under `state.lock` and sets
+    `wanted` back to true. A person's stop removes the marker under the
+    same lock and cancels the restart. A slow loop that keeps `restart`
+    performs its own handoff with its original worker and repo options.
 - **Only the person's own hall touches the login service.** A `hall` whose
   home isn't the default one, that runs with another `HOME`, or that is a
   build inside a linked worktree doesn't write, load, remove or read it. The

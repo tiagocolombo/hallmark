@@ -466,17 +466,23 @@ impl Drop for Busy {
 #[cfg(unix)]
 #[test]
 fn legacy_restart_waits_for_the_old_lock() {
-    legacy_restart(false);
+    legacy_restart(false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_restart_survives_a_heartbeat_after_update_exits() {
+    legacy_restart(false, true);
 }
 
 #[cfg(unix)]
 #[test]
 fn legacy_restart_can_be_cancelled() {
-    legacy_restart(true);
+    legacy_restart(true, false);
 }
 
 #[cfg(unix)]
-fn legacy_restart(cancel: bool) {
+fn legacy_restart(cancel: bool, delayed: bool) {
     let b = Busy::prepared();
     let dir = b.env.home.join("daemon");
     std::fs::create_dir_all(&dir).unwrap();
@@ -489,13 +495,29 @@ fn legacy_restart(cancel: bool) {
         started_at: Some(jiff::Timestamp::now()),
         ..Default::default()
     };
-    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let publish = |state: &hallmark::daemon::state::DaemonState| {
+        let guard = std::fs::File::create(dir.join("state.lock")).unwrap();
+        fs4::FileExt::lock(&guard).unwrap();
+        let tmp = path.with_extension("json.legacy.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(state).unwrap()).unwrap();
+        std::fs::rename(tmp, &path).unwrap();
+    };
+    publish(&state);
     std::thread::scope(|scope| {
         let update = scope.spawn(|| b.update());
         b.until("restart requested", || b.state()["restart"].is_string());
+        if delayed {
+            b.until("updater exited", || update.is_finished());
+        }
+        let snapshot = std::fs::File::open(&path).unwrap();
         // An old heartbeat drops the unknown request.
         state.heartbeat = Some(jiff::Timestamp::now());
-        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        publish(&state);
+        let previous: serde_json::Value = serde_json::from_reader(snapshot).unwrap();
+        assert!(
+            previous["restart"].is_string(),
+            "heartbeat overwrote an open reader"
+        );
         b.until("old daemon draining", || b.state()["wanted"] == false);
         hallmark::daemon::nap(std::time::Duration::from_secs(11));
         let step = update.join().unwrap();
@@ -507,7 +529,7 @@ fn legacy_restart(cancel: bool) {
         state.wanted = false;
         state.heartbeat = None;
         state.stopped_at = Some(jiff::Timestamp::now());
-        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        publish(&state);
         drop(lock);
     });
     b.release();

@@ -558,10 +558,10 @@ pub(crate) enum Restart {
 /// a little for it. The request is in the state file, so it needs neither
 /// this process nor the person (ADR 0110).
 pub(crate) fn restart_on(exe: &Path) -> Result<Restart> {
-    let Some(before) = state::update(|s| {
+    let Some((before, heartbeat)) = state::update(|s| {
         s.wanted.then(|| {
             s.restart = Some(exe.to_string_lossy().into_owned());
-            s.started_at
+            (s.started_at, s.heartbeat)
         })
     })?
     else {
@@ -578,19 +578,22 @@ pub(crate) fn restart_on(exe: &Path) -> Result<Restart> {
             return Ok(Restart::Done);
         }
         if Instant::now() >= deadline {
-            return Ok(match (running, s.restart) {
-                (false, _) => Restart::Failed,
-                (true, Some(_)) => Restart::Waiting,
-                (true, None) => return replace_legacy(exe, before),
-            });
+            if !running {
+                return Ok(Restart::Failed);
+            }
+            return replace_legacy(exe, before, heartbeat);
         }
         crate::daemon::nap(Duration::from_millis(100));
     }
 }
 
-/// A pre-request daemon dropped the field. Start a detached waiter before
-/// asking it to drain. Stop and the waiter's claim use this same lock.
-fn replace_legacy(exe: &Path, before: Option<Timestamp>) -> Result<Restart> {
+/// Only a heartbeat that preserved the request proves the loop understands
+/// it. If the first heartbeat is still to come, let the waiter watch for it.
+fn replace_legacy(
+    exe: &Path,
+    before: Option<Timestamp>,
+    heartbeat: Option<Timestamp>,
+) -> Result<Restart> {
     state::update(|s| {
         if !s.wanted {
             return Ok(Restart::Stopped);
@@ -598,10 +601,9 @@ fn replace_legacy(exe: &Path, before: Option<Timestamp>) -> Result<Restart> {
         if s.started_at != before {
             return Ok(Restart::Done);
         }
-        if s.restart.is_none() {
+        if s.restart.is_none() || s.heartbeat == heartbeat {
             let child = spawn::launch_on(exe, true)?;
             std::fs::write(state::replacement(), child.id().to_string())?;
-            s.wanted = false;
         }
         Ok(Restart::Waiting)
     })?

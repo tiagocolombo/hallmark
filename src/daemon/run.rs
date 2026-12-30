@@ -210,8 +210,29 @@ pub fn run_loop(opts: &Options) -> Result<DaemonState> {
     // Synchronize with the updater publishing the waiting child's pid.
     // A legacy loop may still be draining long after the updater exits.
     if opts.restart && state::update(|_| state::awaiting_replacement())? {
-        while state::instance_running() && state::awaiting_replacement() {
+        // A slow modern loop still owns its restart (including its repo
+        // and worker options). Only drain a loop that dropped the request.
+        while state::update(|s| -> Result<bool> {
+            if !state::awaiting_replacement() {
+                return Ok(false);
+            }
+            if s.restart.is_none() {
+                s.wanted = false;
+                return Ok(false);
+            }
+            if s.stopped_at.is_some() || !state::instance_running() {
+                state::cancel_replacement()?;
+                return Ok(false);
+            }
+            Ok(true)
+        })?? {
+            super::nap(CHECK);
+        }
+        while state::awaiting_replacement() && state::instance_running() {
             super::nap(Duration::from_millis(200));
+        }
+        if !state::awaiting_replacement() {
+            return Ok(DaemonState::default());
         }
     }
     let lock = acquire()?;
