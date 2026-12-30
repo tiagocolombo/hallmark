@@ -145,6 +145,7 @@ expression: keys
   "repo sandbox.domains list",
   "repo sandbox.local_binding bool",
   "repo sandbox.mode choice",
+  "repo sandbox.private_caches bool",
   "repo sandbox.remove_env list",
   "repo sandbox.unix_sockets list",
   "repo security_review list",

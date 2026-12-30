@@ -755,6 +755,10 @@ pub struct Sandbox {
     pub deny_read: Vec<String>,
     /// Hosts a run's commands may reach ("crates.io"). Empty: none.
     pub domains: Vec<String>,
+    /// Package managers in the runs that write code download into the item's
+    /// own folder, not your shared caches (ADR 0109). A sandboxed Codex can
+    /// write neither, so it doesn't use the folder.
+    pub private_caches: bool,
     /// Unix sockets a run's commands may connect to, such as the Nix daemon's.
     pub unix_sockets: Vec<String>,
     /// A run's commands may listen on localhost, for tests that start a server.
@@ -810,6 +814,7 @@ impl Default for Sandbox {
                 "~/.claude/.credentials.json",
             ]),
             domains: Vec::new(),
+            private_caches: false,
             unix_sockets: Vec::new(),
             local_binding: true,
             remove_env: s(&[

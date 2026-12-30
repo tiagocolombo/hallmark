@@ -132,6 +132,13 @@ pub struct RunRequest {
     /// which opens its sandbox for those `allowed_tools` permits.
     #[serde(skip)]
     pub commands: Vec<String>,
+    /// Never fall back to another engine: only Claude Code's sandbox limits
+    /// the hosts a foundation run reaches (ADR 0109).
+    #[serde(skip)]
+    pub claude_only: bool,
+    /// Where the run's package managers download to ([`private_caches`]).
+    #[serde(skip)]
+    pub cache_dir: Option<PathBuf>,
     /// Custom `[prices]` overrides from `.hallmark.toml`.
     #[serde(skip)]
     pub prices: BTreeMap<String, crate::config::PriceOverride>,
@@ -212,17 +219,18 @@ impl RunRequest {
     }
 }
 
-/// A request for `role` with everything the config decides filled in: the
-/// model, effort, `--max-budget-usd`, timeout, the runtime plugin,
-/// `claude_args`, and `HALL_ACTOR`. Callers add the agent, schema, tools
-/// and prompt.
-fn config_trusted(repo: &Repo) -> bool {
+/// Only defaults and settings from the main checkout can set run limits.
+pub(crate) fn config_trusted(repo: &Repo) -> bool {
     repo.config_path
         .as_ref()
         .and_then(|p| p.parent())
         .is_none_or(|d| d == repo.main_root)
 }
 
+/// A request for `role` with everything the config decides filled in: the
+/// model, effort, `--max-budget-usd`, timeout, the runtime plugin,
+/// `claude_args`, and `HALL_ACTOR`. Callers add the agent, schema, tools
+/// and prompt.
 pub fn request(
     repo: &Repo,
     role: crate::config::Role,
@@ -268,7 +276,8 @@ pub fn request(
     let engine_opt = (resolved.engine != "claude").then_some(resolved.engine);
     let system_prompt = agent.and_then(crate::engine::render_agent_instructions);
     let sandbox_off = safe_cfg.sandbox.mode == crate::config::SandboxMode::Off;
-    Ok(RunRequest {
+    let private = safe_cfg.sandbox.private_caches && !read_only;
+    let mut req = RunRequest {
         role: role.as_str().into(),
         room: role.room().into(),
         engine: engine_opt,
@@ -312,11 +321,17 @@ pub fn request(
         } else {
             Vec::new()
         },
+        claude_only: false,
+        cache_dir: None,
         prices: safe_cfg.prices,
         providers: safe_cfg.engines.providers,
         custom_engines: safe_cfg.engines.custom,
         lease: None,
-    })
+    };
+    if private {
+        private_caches(&mut req)?;
+    }
+    Ok(req)
 }
 
 /// What confines every run (ADR 0053): `claude_args`, then no MCP servers,
@@ -411,6 +426,85 @@ fn deny_read(s: &crate::config::Sandbox) -> Vec<String> {
     }
     paths
 }
+
+/// Whether the run's commands are confined to the files and hosts it was
+/// given: Claude Code, with its command sandbox on in the run's settings.
+pub fn confines_foundation(req: &RunRequest) -> bool {
+    let raw = req
+        .extra_args
+        .iter()
+        .position(|a| a == "--settings")
+        .and_then(|i| req.extra_args.get(i + 1));
+    req.engine.is_none()
+        && raw
+            .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+            .is_some_and(|v| v["sandbox"]["enabled"] == true)
+}
+
+/// Adds `domains` to the run's sandbox `network.allowedDomains`, without
+/// duplicates. Used for a new project's foundation run, before its
+/// `.hallmark.toml` is on the base (ADR 0080).
+pub fn allow_domains(req: &mut RunRequest, domains: &[String]) {
+    if let Some(i) = req.extra_args.iter().position(|a| a == "--settings")
+        && let Some(raw) = req.extra_args.get_mut(i + 1)
+        && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(raw)
+        && let Some(arr) = v
+            .pointer_mut("/sandbox/network/allowedDomains")
+            .and_then(|d| d.as_array_mut())
+    {
+        for d in domains {
+            let dv = serde_json::Value::String(d.clone());
+            if !arr.contains(&dv) {
+                arr.push(dv);
+            }
+        }
+        *raw = v.to_string();
+    }
+}
+
+/// Gives the run its own package caches: a folder in the worktree's own git
+/// directory. What one item downloads never reaches your caches or another
+/// item, and it goes when the worktree does (ADR 0109).
+pub fn private_caches(req: &mut RunRequest) -> Result<()> {
+    let git_dir = crate::git::run(&req.cwd, &["rev-parse", "--absolute-git-dir"])?;
+    req.cache_dir = Some(Path::new(&git_dir).join("hall-cache"));
+    Ok(())
+}
+
+/// What points the package managers at the run's own caches, on the engine
+/// this attempt uses. Codex's sandbox can't write there, and writes no shared
+/// cache either.
+fn cache_env(req: &RunRequest) -> Vec<(String, String)> {
+    let Some(root) = &req.cache_dir else {
+        return Vec::new();
+    };
+    if req.engine.as_deref() == Some("codex") && !req.sandbox_off {
+        return Vec::new();
+    }
+    let at = |dir: &str| crate::paths::display(&root.join(dir));
+    [
+        ("npm_config_cache", at("npm")),
+        ("YARN_CACHE_FOLDER", at("yarn")),
+        ("CARGO_HOME", at("cargo")),
+        ("PIP_CACHE_DIR", at("pip")),
+        ("UV_CACHE_DIR", at("uv")),
+        ("GOPATH", at("go")),
+        ("GOCACHE", at("go-build")),
+        ("GRADLE_USER_HOME", at("gradle")),
+        ("NUGET_PACKAGES", at("nuget")),
+        ("NUGET_HTTP_CACHE_PATH", at("nuget-http")),
+        ("DOTNET_CLI_HOME", at("dotnet")),
+        ("MAVEN_ARGS", format!("-Dmaven.repo.local={}", at("maven"))),
+        // Go's module cache is read-only by default, and couldn't be removed.
+        ("GOFLAGS", "-modcacherw".into()),
+    ]
+    .map(|(k, v)| (k.to_string(), v))
+    .into()
+}
+
+/// Set on a foundation's Builder run, which is always in a sandbox: its
+/// `hall propose-ready` runs the new gates there (ADR 0109).
+pub const FOUNDATION_GATES_ENV: &str = "HALL_FOUNDATION_GATES";
 
 /// The `--settings` for a run. File tools read only inside the run's
 /// directories and never `deny_read`; commands run in the sandbox unless
@@ -1501,6 +1595,7 @@ pub fn run_metered(
             run.prompt.push_str(&crate::leftovers::section(&left));
         }
         attempts += 1;
+        run.env.extend(cache_env(&run));
         run.stream = dir.as_deref().and_then(|d| claim_stream(d, &req.role));
         let writer = writer::Writer::prepare(repo, item, &mut run)?;
         // Recorded before the report is checked: a refused one leaves its
@@ -1765,6 +1860,114 @@ mod tests {
         };
         allow_read_dir(&mut bad, PathBuf::from("/x/checks"));
         assert!(bad.add_dirs.is_empty());
+    }
+
+    #[test]
+    fn private_caches_reach_the_runs_that_write_and_only_when_asked() {
+        use crate::config::Role;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        crate::git::run(&root, &["init", "-q", "-b", "main"]).unwrap();
+        let mut repo = Repo::discover(&root).unwrap();
+        let env = |repo: &Repo, role| {
+            let req = request(repo, role, None, String::new(), &root).unwrap();
+            cache_env(&req)
+        };
+        assert!(env(&repo, Role::Builder).is_empty());
+        repo.config.sandbox.private_caches = true;
+        for role in [Role::Reviewer, Role::Intake, Role::Librarian] {
+            assert!(env(&repo, role).is_empty());
+        }
+        let git_dir = crate::git::run(&root, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        let cache = crate::paths::display(&Path::new(&git_dir).join("hall-cache"));
+        for role in [Role::Builder, Role::Fixer] {
+            let got = env(&repo, role);
+            let names: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "npm_config_cache",
+                    "YARN_CACHE_FOLDER",
+                    "CARGO_HOME",
+                    "PIP_CACHE_DIR",
+                    "UV_CACHE_DIR",
+                    "GOPATH",
+                    "GOCACHE",
+                    "GRADLE_USER_HOME",
+                    "NUGET_PACKAGES",
+                    "NUGET_HTTP_CACHE_PATH",
+                    "DOTNET_CLI_HOME",
+                    "MAVEN_ARGS",
+                    "GOFLAGS",
+                ]
+            );
+            for (name, value) in &got {
+                assert!(
+                    name == "GOFLAGS" || value.contains(&cache),
+                    "{name}={value}"
+                );
+            }
+            assert_eq!(got[12].1, "-modcacherw");
+        }
+        // A linked worktree's own config can't ask for anything.
+        repo.config_path = Some(root.join("linked").join(".hallmark.toml"));
+        assert!(env(&repo, Role::Builder).is_empty());
+    }
+
+    #[test]
+    fn a_sandboxed_codex_run_keeps_the_caches_it_can_read() {
+        let mut req = RunRequest {
+            cache_dir: Some("/repo/.git/worktrees/x/hall-cache".into()),
+            engine: Some("codex".into()),
+            ..Default::default()
+        };
+        assert!(cache_env(&req).is_empty());
+        req.sandbox_off = true;
+        assert_eq!(cache_env(&req).len(), 13);
+        req.sandbox_off = false;
+        for engine in [None, Some("antigravity".to_string())] {
+            req.engine = engine;
+            assert_eq!(cache_env(&req).len(), 13);
+        }
+    }
+
+    #[test]
+    fn allow_domains_extends_sandbox_network_without_duplicates() {
+        let s = crate::config::Sandbox {
+            domains: vec!["existing.example".into()],
+            ..Default::default()
+        };
+        let mut req = RunRequest {
+            extra_args: vec!["--settings".into(), settings(&s, false).to_string()],
+            ..Default::default()
+        };
+        allow_domains(
+            &mut req,
+            &[
+                "registry.npmjs.org".into(),
+                "existing.example".into(),
+                "registry.npmjs.org".into(),
+            ],
+        );
+        let v: serde_json::Value = serde_json::from_str(&req.extra_args[1]).unwrap();
+        assert_eq!(
+            v["sandbox"]["network"]["allowedDomains"],
+            serde_json::json!(["existing.example", "registry.npmjs.org"])
+        );
+        assert_eq!(v["sandbox"]["allowUnsandboxedCommands"], false);
+
+        // No-op when sandbox is off (no `sandbox` section in settings).
+        let off = crate::config::Sandbox {
+            mode: crate::config::SandboxMode::Off,
+            ..Default::default()
+        };
+        let raw = settings(&off, false).to_string();
+        let mut off_req = RunRequest {
+            extra_args: vec!["--settings".into(), raw.clone()],
+            ..Default::default()
+        };
+        allow_domains(&mut off_req, &["registry.npmjs.org".into()]);
+        assert_eq!(off_req.extra_args[1], raw);
     }
 
     #[test]

@@ -43,3 +43,11 @@ Under one page of Markdown, in plain words, with `##` headings and no title:
 
 Don't design the product's features: each is an item of its own. Don't state
 version numbers you aren't sure of.
+
+## Registries
+
+List in `registries` the package registry hostnames the stack's generator and
+package manager need so the Builder can reach them in the sandbox (for example
+`registry.npmjs.org` for Node, `crates.io`, `index.crates.io` and
+`static.crates.io` for Rust, `pypi.org` and `files.pythonhosted.org` for
+Python). Give bare hostnames only: no scheme, no path, no wildcards.

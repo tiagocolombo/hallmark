@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::architect;
-use crate::config::Role;
+use crate::config::{Role, Sandbox};
 use crate::error::Result;
 use crate::event::{Body, Event, short};
 use crate::item::{HoldKind, Item, ItemId, State};
@@ -87,8 +87,11 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     // any written after its last run here ended.
     let dirty = crate::git::changed(&wt, true)?;
     let last = last_run(repo, id, item.state_since);
+    // A note left uncommitted by an interrupted Architect step is its own.
+    let resumable = |f: &String| f == architect::NOTE && architect::own_note(repo, id, &wt);
     let theirs: Vec<&str> = dirty
         .iter()
+        .filter(|f| !resumable(f))
         .filter(|f| last.is_none_or(|end| written(&wt, f).is_none_or(|t| t > end)))
         .map(String::as_str)
         .collect();
@@ -107,19 +110,42 @@ fn work(ctx: &WorkerCtx, item: &Item, held: &lease::Lease) -> Result<Progress> {
     let designed = architect::designs(repo, &events)?;
     let noted = designed && architect::noted(&wt)?;
     // Uncommitted files here are an earlier Builder run's: code already.
-    if designed && !noted && dirty.is_empty() && architect::unbuilt(&wt, &item.base)? {
+    if designed && !noted && dirty.iter().all(resumable) && architect::unbuilt(&wt, &item.base)? {
         return architect::work(ctx, item, held, &events);
     }
 
+    let registries = if designed {
+        architect::registries(repo, id)
+    } else {
+        Vec::new()
+    };
+    let foundation = designed.then_some(Foundation {
+        noted,
+        registries: &registries,
+    });
     let mut req = runner::request(
         repo,
         Role::Builder,
         Some(ACTOR),
-        prompt(repo, item, &events, &dirty, noted),
+        prompt(repo, item, &events, &dirty, foundation),
         &wt,
     )?;
     req.permission_mode = Some("acceptEdits".into());
     req.allowed_tools = tools(&repo.config.run_commands());
+    if designed {
+        // Nobody has reviewed what the generator and the new gates run, so
+        // they run only where a sandbox limits files and hosts (ADR 0109).
+        if !runner::confines_foundation(&req) {
+            return hold(repo, item, UNCONFINED.into());
+        }
+        req.claude_only = true;
+        req.allowed_tools.extend(architect::commands(&registries));
+        architect::save_allow_read(repo, id, &sandbox(repo).allow_read)?;
+        runner::allow_domains(&mut req, &registries);
+        runner::private_caches(&mut req)?;
+        req.env
+            .extend([(runner::FOUNDATION_GATES_ENV.into(), "1".into())]);
+    }
     req.env.extend(crate::fixer::path_with_hall());
     req.lease = Some(lease::Watch::new(&repo.hall, held));
     let run = runner::run_metered(repo, ctx.runner, Some(id), &req)?;
@@ -228,6 +254,12 @@ fn hold(repo: &Repo, item: &Item, reason: String) -> Result<Progress> {
     Ok(Progress::worked(what))
 }
 
+/// Why a new project's foundation isn't built here.
+const UNCONFINED: &str = "a new project's first item is built only by Claude Code in its command \
+     sandbox, which limits the files and hosts a generator reaches. Set the Builder's engine to \
+     claude with [sandbox] mode on (on Windows, use WSL) and `hall retry` it, or build it \
+     yourself in a session";
+
 /// The fixer's tools, with `hall propose-ready` in place of its commands.
 pub(crate) fn tools(commands: &[String]) -> Vec<String> {
     let mut t = crate::fixer::tools(commands);
@@ -239,10 +271,30 @@ pub(crate) fn tools(commands: &[String]) -> Vec<String> {
     t
 }
 
+/// The sandbox settings a run gets: a linked worktree's are not trusted.
+pub(crate) fn sandbox(repo: &Repo) -> Sandbox {
+    if runner::config_trusted(repo) {
+        repo.config.sandbox.clone()
+    } else {
+        Sandbox::default()
+    }
+}
+
+struct Foundation<'a> {
+    noted: bool,
+    registries: &'a [String],
+}
+
 /// The run's prompt: everything it needs, since the agent replaces the
-/// default system prompt (docs/spikes.md, spike 3). `noted`: the item is a
-/// new project's foundation, and the Architect's note is on its branch.
-fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String], noted: bool) -> String {
+/// default system prompt (docs/spikes.md, spike 3). `foundation`: present
+/// only for a new project's foundation item (ADR 0080).
+fn prompt(
+    repo: &Repo,
+    item: &Item,
+    events: &[Event],
+    dirty: &[String],
+    foundation: Option<Foundation<'_>>,
+) -> String {
     let id = item.id;
     let mut s = format!(
         "Build Hallmark item {id} \"{}\".\n\n\
@@ -255,11 +307,50 @@ fn prompt(repo: &Repo, item: &Item, events: &[Event], dirty: &[String], noted: b
         Some(r) => s.push_str(&format!("\n## The request\n\n{}\n", r.trim())),
         None => s.push_str("\nThe title is the whole request.\n"),
     }
-    if noted {
+    if let Some(f) = foundation {
+        if f.noted {
+            s.push_str(&format!(
+                "\n## The stack\n\nThe Architect picked it. Read its design note, `{}`, committed \
+                 on this branch, and build on that stack.\n",
+                architect::NOTE
+            ));
+        }
+        let dir = architect::SCAFFOLD_DIR;
+        let regs = if f.registries.is_empty() && f.noted {
+            ", using `domains = []` if the stack needs none".into()
+        } else if f.registries.is_empty() {
+            String::new()
+        } else {
+            let list: Vec<String> = f.registries.iter().map(|r| format!("`{r}`")).collect();
+            format!("; your sandbox can currently reach {}", list.join(", "))
+        };
+        let note = if f.noted {
+            format!(", `{}`", architect::NOTE)
+        } else {
+            String::new()
+        };
         s.push_str(&format!(
-            "\n## The stack\n\nThe Architect picked it. Read its design note, `{}`, committed on \
-             this branch, and build on that stack.\n",
-            architect::NOTE
+            "\n## Scaffolding the foundation\n\n\
+             This is a new project's foundation. Follow these rules before you call \
+             `hall propose-ready`:\n\n\
+             1. Run the stack's own generator in a temporary subdirectory (`{dir}`), because this \
+             worktree already has files and generators refuse a non-empty directory.\n\
+             2. Move everything the generator creates (including dotfiles, except any `.git` \
+             directory) up to the repository root, fix any package or project name that took \
+             `{dir}`, and remove `{dir}` completely so no leftover subdirectory remains.\n\
+             3. Keep every file already in the repository (`.hallmark.toml`, `.hallmark/`, \
+             `CLAUDE.md`/`AGENTS.md`, `README.md`{note}): update `README.md` with how to start \
+             and test the project rather than deleting existing files.\n\
+             4. Add at least one test and make sure it passes. The test gate must print how many \
+             tests passed (turn on test logging where the runner is quiet), and must rerun them \
+             every time rather than report them up to date (for Gradle, `test --rerun`).\n\
+             5. Set the project's `gates` (the test command and any format, lint or type checks) \
+             and `[sandbox] domains` (the package registries the stack needs{regs}) in \
+             `.hallmark.toml`, keeping its existing settings, and commit everything. If it has \
+             any domain, also set `private_caches = true` under `[sandbox]`.\n\n\
+             Only this stack's generator, package manager and test commands are permitted. If you \
+             need another, stop and name it in your last message: a person can add it to \
+             `dev_commands`. `hall propose-ready` runs the gates here, in your sandbox.\n"
         ));
     }
     if let Some(w) = crate::words::pending(events, ACTOR) {

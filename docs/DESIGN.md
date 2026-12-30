@@ -660,6 +660,21 @@ edits. Codex gets no extra writable directories. Hall checks the lease, worktree
 directory, branch, HEAD and reported paths before it commits the worktree
 changes and records a proposal or settles a fix ([ADR 0099](decisions/0099-codex-writers.md)).
 
+A new project's foundation is built only by Claude Code in this sandbox
+([ADR 0109](decisions/0109-foundations-stay-in-the-sandbox.md)): with another
+engine or no sandbox the item is held, and the run never falls back. It may
+reach the registries the Architect named, gets rules for that stack's
+generator, package manager and tests, and downloads into `hall-cache` in the
+worktree's git directory.
+
+`[sandbox] private_caches` does that last part for later Builder, fixer and
+Delivery office runs, by the engine of each attempt. Claude Code's sandbox
+lets commands write there already. Antigravity gets `read_file` and
+`write_file` rules for `hall-cache` only, never for the git directory above
+it, and loses its write rules for `~/.cargo/registry` and `~/.cargo/git`.
+Codex in `workspace-write` can write neither that folder nor your caches, so
+it doesn't get the variables; with `mode = "off"` it does.
+
 The widenings: `allow_read` above, (ADR 0071) a fixer run after failed checks
 reading the item's `.git/hallmark/items/<id>/checks` directory (`--add-dir`),
 and a librarian run reading `.git/hallmark/library/learnings` (`--add-dir`,
@@ -694,6 +709,9 @@ new` writes). `agents/builder.md`:
 - commits as it goes and ends with `hall propose-ready`. A run that ends
   without it failed, and the second failure in a row holds the item;
 - can never approve, and runs under the fixer's sandbox rules;
+- runs a foundation's new gates from `hall propose-ready`, inside its sandbox.
+  Called anywhere else, that command runs nothing from the branch and leaves
+  the item waiting for a person;
 - gives way to a session: binding one ends the Builder's lease
   (`lease::take_over`), and the runner, which looks at that file every two
   seconds, stops the run. No `run_failed` is recorded.
@@ -703,10 +721,20 @@ new` writes). `agents/builder.md`:
 
 - runs on a tick of the Builder's worker, before the Builder's first run, and
   only on the item that a plan's `foundation` decision made;
-- gets the foundation's request, which holds the brief, and returns a stack
-  and a short design note. A stack the brief names is the one it picks;
+- gets the foundation's request, which holds the brief, and returns a stack,
+  a short design note and the stack's package registry hostnames. A stack the
+  brief names is the one it picks;
 - writes nothing: Hallmark commits the note as `docs/stack.md` on the item's
-  branch. While the branch's history has that file, it doesn't run again;
+  branch. It first records the stack, note and registries under the item's
+  journal directory, so the foundation Builder run gets the registries in its
+  sandbox before `.hallmark.toml` is on the base, and an
+  interrupted commit is redone without another run. While the branch's history
+  has `docs/stack.md`, it doesn't run again;
+- the foundation Builder's prompt adds the scaffold rules (generate into
+  `_scaffold`, move up to the root, keep existing files, add a passing test,
+  set `gates`, `[sandbox] domains` and `private_caches` in
+  `.hallmark.toml`), and
+  `hall propose-ready` checks those conditions before proposing;
 - is isolated and budgeted as intake is, and gives way to a session as the
   Builder does.
 

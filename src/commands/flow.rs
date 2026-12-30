@@ -603,8 +603,11 @@ pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Res
     }
     // The Product Manager's acceptance criteria (ADR 0068): each one must be
     // accounted for in `--tested` before the item is proposed.
+    let mut checked = None;
+    let mut unrun = false;
     if item.state == State::Development {
-        let criteria = crate::event::criteria_of(&repo.hall.read_item(item.id)?);
+        let events = repo.hall.read_item(item.id)?;
+        let criteria = crate::event::criteria_of(&events);
         if !criteria.is_empty() && a.tested.as_deref().is_none_or(|t| t.trim().is_empty()) {
             return Err(HallError::new(
                 ErrorCode::Usage,
@@ -623,16 +626,39 @@ pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Res
                 item.id
             )]));
         }
+        if crate::architect::designs(repo, &events)? {
+            let confined = in_foundation_sandbox(&actor);
+            checked = Some(crate::architect::check_foundation(repo, &item, confined)?);
+            unrun = !confined;
+        }
     }
     // Nothing left to confirm: straight to review (`auto_ready`).
     let wait_for = if a.ask {
         Some("you asked for the human's call".to_string())
+    } else if unrun {
+        Some(
+            "Hallmark runs a new project's gates only in the Builder's sandbox, so it did not \
+             run these"
+                .to_string(),
+        )
     } else {
         left_to_confirm(repo, &item)?
     };
     let head = (wait_for.is_none())
         .then(|| git::head(Path::new(&item.worktree)).ok())
         .flatten();
+    if let (Some(head), Some(checked)) = (&head, &checked)
+        && head != checked
+    {
+        return Err(HallError::new(
+            ErrorCode::WrongState,
+            format!(
+                "{}'s commit changed during its checks; propose again",
+                item.id
+            ),
+        )
+        .next([crate::commands::propose_ready_hint(&item)]));
+    }
     let (item, (changed, sent)) = repo.hall.transact(item.id, |item, _| match item.state {
         State::Development => {
             let mut events = vec![ev(
@@ -694,6 +720,13 @@ pub(crate) fn propose_as(repo: &Repo, a: ProposeReadyArgs, actor: String) -> Res
         ),
     };
     Ok(reply(&item, changed, Some(note)))
+}
+
+/// Whether this runs inside a foundation Builder's sandbox (ADR 0109).
+fn in_foundation_sandbox(actor: &str) -> bool {
+    actor == crate::builder::ACTOR
+        && std::env::var_os("HALL_HEADLESS").is_some()
+        && std::env::var_os(crate::runner::FOUNDATION_GATES_ENV).is_some()
 }
 
 /// Why a finished item still needs the human before review, if it does:

@@ -569,16 +569,30 @@ fn applying_a_plan_through_the_web_runs_once_even_concurrently() {
 #[test]
 fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     let env = env();
+    let smoke = if cfg!(windows) {
+        "tests\\smoke.test.cmd"
+    } else {
+        "sh tests/smoke.test.sh"
+    };
+    let config = format!(
+        "base = \"main\"\nbuilder = true\ngates = [{}]\n\n[sandbox]\ndomains = []\n",
+        json!(smoke)
+    );
     let mut steps = questioned(&[]);
     steps.as_array_mut().unwrap().extend([
         json!({"role": "architect", "structured": {
-            "stack": "HTML", "note": "A static recipe site."
+            "stack": "HTML", "note": "A static recipe site.", "registries": []
         }}),
         json!({
             "role": "builder",
-            "files": {"app.txt": "hello\n"},
+            "files": {
+                "app.txt": "hello\n",
+                "tests/smoke.test.sh": "git grep -q hello -- app.txt && echo ok 1 - app\n",
+                "tests/smoke.test.cmd": "@git grep -q hello -- app.txt && echo ok 1 - app\n",
+                ".hallmark.toml": config,
+            },
             "run": [
-                "git add app.txt",
+                "git add -A",
                 "git commit -qm \"feat: start the app\"",
                 "{hall} propose-ready --summary Built. --tested \"It starts.\""
             ]
@@ -621,6 +635,12 @@ fn welcome_to_an_accepted_story_uses_only_the_web_api() {
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
     let id = r["reply"]["items"][0]["id"].as_str().unwrap().to_string();
 
+    // Native Windows has no sandbox in `auto`, so no foundation is built.
+    if cfg!(windows) {
+        let text = std::fs::read_to_string(dir.join(".hallmark.toml")).unwrap();
+        let text = format!("{text}\n[sandbox]\nmode = \"required\"\n");
+        crate::common::commit_file(&dir, ".hallmark.toml", &text);
+    }
     let (code, r) = web.run(&repo, &["start", &id]);
     assert_eq!((code, r["exit"].as_i64()), (200, Some(0)), "{r}");
     let (code, r) = web.run(&repo, &["daemon", "start"]);

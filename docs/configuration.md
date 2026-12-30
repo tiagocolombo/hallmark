@@ -130,6 +130,7 @@ deny_read     = ["~/.ssh", "~/.aws", "~/.azure", "~/.config/gcloud", "~/.config/
                  "~/.docker/config.json", "~/.gnupg", "~/.kube", "~/.netrc", "~/.npmrc",
                  "~/.claude.json", "~/.claude/.credentials.json"]
 domains       = []          # hosts its commands may reach; none by default
+private_caches = false      # true: packages download into the item's own folder, not your caches (not for a sandboxed Codex)
 unix_sockets  = []          # sockets its commands may connect to
 local_binding = true        # its commands may listen on localhost
 remove_env    = ["SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
@@ -430,12 +431,36 @@ there ([ADR 0084](decisions/0084-the-builder-autopilot-and-acceptance.md)).
   `per_item = "2M"`; `hall init` and `hall project add` leave it off.
 - **A new project's first item:** before the Builder starts on the foundation
   of a brief's plan, the Architect, a read-only run, picks the stack (the one
-  the brief names, or the simplest that suits it). Hallmark commits its design
-  note to the item's branch as `docs/stack.md`, and the Builder builds on it.
-  It runs under `[budget.intake]` ($0.50 per run by default), and not again
-  once the note is committed. A foundation that already has code gets no run,
-  and neither does any other item or a repository you added
-  ([ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
+  the brief names, or the simplest that suits it) and its package registries.
+  Hallmark commits its design note to the item's branch as `docs/stack.md`,
+  gives the foundation Builder run those registries in its sandbox, and tells
+  it to run the stack's generator in `_scaffold`, move the result up to the
+  repository root without deleting existing files, add a passing test, and set
+  `gates` and `[sandbox] domains` in `.hallmark.toml`. Include every registry
+  the Architect chose. An explicit `domains = []` is accepted when the
+  Architect recorded that the stack needs none. The run downloads
+  packages into the item's own folder, never your caches, and the committed
+  file must set `[sandbox] private_caches = true` when it names a registry, so
+  later runs do too. It may keep a list of `allow_read` only with every entry
+  the run had. The run gets the commands of its stack (npm, Cargo, Python,
+  Go, Maven, Gradle or .NET), not all of `Bash`; for another stack, list its
+  commands in your `dev_commands` and `hall retry` the item.
+  `hall propose-ready`
+  checks all of those before the foundation can be proposed. Hall ignores
+  dotfiles, hidden directories, `docs/` and ancillary root files such as
+  `README` and `LICENSE` when checking the layout. It refuses
+  a project if all remaining new files are under one top-level directory or
+  there are none. One gate must print which
+  or how many tests passed, not counting skipped ones. It must rerun them every
+  time: a quiet runner such as Gradle needs test logging turned on and
+  `test --rerun`. Only Claude Code in [its sandbox](#the-sandbox) builds this item:
+  with another engine, or no sandbox, it is held. Once it merges,
+  later items use its gates and registries. The Architect runs under
+  `[budget.intake]` ($0.50 per run by default), and not again once the note is
+  committed. A foundation that already has code gets no Architect run, and no
+  other item or added repository gets the Architect, the scaffold rules or the
+  extra registries ([ADR 0080](decisions/0080-projects.md),
+  [ADR 0100](decisions/0100-the-architect-picks-the-stack.md)).
 - **You can take over:** open a Claude Code session in the item's worktree
   while the Builder works on it, and its run stops within seconds. Its commits
   stay on the branch, and what it hadn't committed stays in the worktree. It
@@ -700,8 +725,21 @@ change your machine (ADR 0053):
   contains or lies inside a `deny_read` one is refused, so `~/.docker` can't
   be listed but `~/.docker/cli-plugins` can. Name a
   toolchain's `bin` and cache subdirectories, not a directory that also holds
-  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach only `domains` and `unix_sockets`. A command still needs a rule
-  in the run's allowlist, and none may retry outside the sandbox.
+  credentials (`~/.cargo/bin`, never `~/.cargo`). They reach only
+  `domains` and `unix_sockets`. A command still needs a rule in the run's
+  allowlist, and none may retry outside the sandbox.
+- **Private package caches.** With `private_caches = true`, npm, Yarn, Cargo,
+  pip, uv, Go, Gradle, Maven and NuGet in the runs that write code download
+  into `hall-cache` in the worktree's git directory. Nothing reaches your own
+  caches or another item, and the folder goes with the worktree. Each item
+  downloads its packages again. Codex in its sandbox doesn't use the folder:
+  it can write neither there nor to your caches. With `mode = "off"`, Codex
+  uses it too.
+- **A new project's first item** is built only by Claude Code in this sandbox,
+  with the registries of its stack and always with private caches. With another
+  engine, `mode = "off"`, or native Windows in `auto` (use WSL), it is held,
+  and no setting changes that. Its new gates run only there too
+  ([ADR 0109](decisions/0109-foundations-stay-in-the-sandbox.md)).
 - **Edits stay in the worktree.** Dev runs accept edits inside their worktree
   only.
 - **No web tools, no MCP servers.** WebFetch and WebSearch are off.

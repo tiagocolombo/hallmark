@@ -371,9 +371,8 @@ pub fn assert_confined(call: &Value) {
     );
     let deny = s["permissions"]["deny"].to_string();
     assert!(deny.contains("Read(~/.ssh/**)"), "{deny}");
-    if cfg!(windows) {
-        assert!(s.get("sandbox").is_none(), "{s}");
-    } else {
+    // Windows has a sandbox only when the config requires one.
+    if !cfg!(windows) || s.get("sandbox").is_some() {
         assert_eq!(s["sandbox"]["enabled"], true, "{s}");
         assert_eq!(s["sandbox"]["autoAllowBashIfSandboxed"], false, "{s}");
         assert_eq!(s["sandbox"]["allowUnsandboxedCommands"], false, "{s}");
